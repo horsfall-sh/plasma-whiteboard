@@ -145,8 +145,9 @@ pub trait Host {
     fn scene(&mut self) -> &Scene;
     /// Show `o` over the live canvas until the next call; `None` clears it.
     fn overlay(&mut self, o: Option<Overlay>);
-    /// The selection changed: whether Group and Ungroup would do anything now.
-    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool);
+    /// The selection changed: whether Group and Ungroup would do anything now, and whether
+    /// there is `any` selection at all (which is what Delete needs).
+    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool, any: bool);
 }
 
 /// What the page draws over the live canvas during a shape gesture: ghosts of the result, and
@@ -181,8 +182,10 @@ pub enum Gest {
     Marquee { pointer: i32, base: Vec<String>, x0: f64, y0: f64, x1: f64, y1: f64 },
     /// The selection being dragged. `corner` is the top-left of its shapes, lines and text,
     /// which is what lands on the grid when snap is on. A selection of handwriting alone has
-    /// none, and moves freely.
-    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)> },
+    /// none, and moves freely. `slop` is how far the pointer must travel before the drag begins
+    /// (board units; `TAP_SLOP_PX` for a pen or a finger, nothing for a mouse); it is zero once
+    /// the drag has begun.
+    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)>, slop: f64 },
 }
 
 impl Gest {
@@ -1227,6 +1230,10 @@ impl Input {
 
 /// A click picks this much past an item's edge, screen px.
 const PICK_PX: f64 = 6.0;
+/// A pen or a finger that picks something has to travel this far (screen px) before it drags
+/// it. A tap with a Pencil rolls a little, and without this the tap moved what it picked
+/// (A-185). A mouse stays still when it clicks and needs none.
+const TAP_SLOP_PX: f64 = 6.0;
 /// Two clicks on one item this close together (ms) are a double-click.
 const DOUBLE_MS: f64 = 400.0;
 
@@ -1341,7 +1348,7 @@ impl Input {
         c
     }
 
-    /// Show the selection's box (and `extra`), and tell the toolbar what Group can do.
+    /// Show the selection's box (and `extra`), and tell the toolbar what Group and Delete can do.
     fn show_sel(&mut self, h: &mut impl Host, extra: Overlay) {
         let items = self.sel_items(h);
         self.sel.retain(|id| items.iter().any(|s| &s.id == id));
@@ -1362,7 +1369,7 @@ impl Input {
         let units = self.units(&items);
         let can_group = units.len() >= 2;
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
-        h.sel_changed(can_group, can_ungroup);
+        h.sel_changed(can_group, can_ungroup, !items.is_empty());
         let o = Overlay { sel: if extra.ghosts.is_empty() { bb } else { None }, ..extra };
         let empty = o.ghosts.is_empty() && o.dots.is_empty() && o.sel.is_none() && o.marquee.is_none();
         self.show(h, (!empty).then_some(o));
@@ -1430,7 +1437,9 @@ impl Input {
             self.sel = Self::members(h, &unit);
         }
         let corner = self.sel_corner(h);
-        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner });
+        // a mouse click keeps still; a pen or a finger rolls as it taps (A-185)
+        let slop = if e.kind == Kind::Mouse { 0.0 } else { TAP_SLOP_PX * Self::per_px(h) };
+        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner, slop });
         self.show_sel(h, Overlay::default());
     }
 
@@ -1449,12 +1458,20 @@ impl Input {
                 }
                 Overlay { marquee: Some(r), ..Overlay::default() }
             }
-            Gest::MoveSel { sx, sy, dx, dy, corner, .. } => {
-                (*dx, *dy) = (x - *sx, y - *sy);
-                if let Some((ox, oy)) = *corner {
-                    (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
+            Gest::MoveSel { sx, sy, dx, dy, corner, slop, .. } => {
+                let (mx, my) = (x - *sx, y - *sy);
+                if mx.hypot(my) < *slop {
+                    // still a tap: nothing moves, and no ghost is drawn
+                    Overlay::default()
+                } else {
+                    // the drag has begun, and it is measured from where the pointer went down
+                    *slop = 0.0;
+                    (*dx, *dy) = (mx, my);
+                    if let Some((ox, oy)) = *corner {
+                        (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
+                    }
+                    self.sel_ghost(h, *dx, *dy)
                 }
-                self.sel_ghost(h, *dx, *dy)
             }
             _ => Overlay::default(),
         };
@@ -1557,8 +1574,8 @@ impl Input {
         self.sel = keep.into_iter().chain(ids).collect();
     }
 
-    /// Delete or Backspace: the selection goes, as one edit.
-    fn delete_sel(&mut self, h: &mut impl Host) {
+    /// Delete or Backspace, or the toolbar's Delete: the selection goes, as one edit.
+    pub fn delete_sel(&mut self, h: &mut impl Host) {
         let old = self.sel_items(h);
         if old.is_empty() || self.gest.is_some() {
             return;
@@ -1914,8 +1931,8 @@ mod tests {
             self.log.push(format!("overlay {}", o.as_ref().map_or("off".into(), |o| format!("{} ghosts {} dots", o.ghosts.len(), o.dots.len()))));
             self.over = o;
         }
-        fn sel_changed(&mut self, g: bool, u: bool) {
-            self.log.push(format!("sel {g} {u}"));
+        fn sel_changed(&mut self, g: bool, u: bool, any: bool) {
+            self.log.push(format!("sel {g} {u} {any}"));
         }
     }
 
@@ -2623,7 +2640,7 @@ mod tests {
         assert_eq!(i.sel.len(), 1);
         click(&mut h, &mut i, b.0, b.1, true);
         assert_eq!(i.sel.len(), 2, "shift-click adds");
-        assert_eq!(h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str), Some("sel true false"));
+        assert_eq!(h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str), Some("sel true false true"));
         let sent = h.sent.len();
         i.key(&mut h, Key::Group);
         let parts = batch(&h.sent[sent]);
@@ -2702,6 +2719,198 @@ mod tests {
         assert!(i.sel.is_empty());
         i.key(&mut h, Key::Delete);
         assert!(h.sent.is_empty() && h.board.has("theirs"));
+    }
+
+    /// A pen at board point `(bx, by)`.
+    fn pen_at(h: &Rec, bx: f64, by: f64) -> Ptr {
+        Ptr { kind: Kind::Pen, id: 4, ..at(h, bx, by) }
+    }
+
+    /// A select-tool tap with a pen that rolls `(rx, ry)` screen px between touching and lifting.
+    fn pen_tap(h: &mut Rec, i: &mut Input, bx: f64, by: f64, (rx, ry): (f64, f64)) {
+        let p = pen_at(h, bx, by);
+        i.down(h, &p);
+        let q = Ptr { x: p.x + rx, y: p.y + ry, ..p };
+        i.moved(h, &q, &[]);
+        i.end(h, &q, true);
+    }
+
+    /// What the toolbar last heard about the selection.
+    fn last_sel(h: &Rec) -> Option<&str> {
+        h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str)
+    }
+
+    /// A-185: a Pencil rolls a few pixels as it taps. With the Select tool that used to move
+    /// what the tap picked: new ids, an undo step, and no double-tap into a group.
+    #[test]
+    fn a_pen_tap_that_rolls_picks_and_moves_nothing_while_a_mouse_is_as_before() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let before: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        let first = h.mine[0].clone();
+        let sent = h.sent.len();
+        // the pen comes down on the first box and rolls 3 px before it lifts
+        let p = pen_at(&h, x + 0.02, y + 0.02);
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty() && o.sel.is_some()), "a tap shows the pick, never a ghost");
+        i.end(&mut h, &q, true);
+        assert_eq!(i.sel, vec![first.clone()], "the box is picked");
+        assert_eq!(h.sent.len(), sent, "and nothing was sent: {:?}", h.frames());
+        let after: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        assert_eq!(after, before, "nothing moved and nothing was renamed");
+        assert_eq!(h.mine.len(), 4, "a tap leaves nothing to undo");
+        // a finger rolls as well
+        i.deselect(&mut h);
+        let p = Ptr { kind: Kind::Touch, id: 7, ..at(&h, x + 0.02, y + 0.02) };
+        i.pen_seen = false;
+        h.now += 1000.0;
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x - 4.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        i.end(&mut h, &q, true);
+        assert_eq!((i.sel.clone(), h.sent.len()), (vec![first.clone()], sent), "a finger's tap picks and moves nothing");
+        // a mouse is as it was: the same 3 px with the button down is a move
+        i.deselect(&mut h);
+        let p = at(&h, x + 0.02, y + 0.02);
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| !o.ghosts.is_empty()), "a mouse drags from the first pixel");
+        i.end(&mut h, &q, true);
+        assert_eq!(h.sent.len(), sent + 1, "{:?}", h.frames());
+        assert!(!h.board.has(&first), "the moved box has a new id");
+    }
+
+    /// The slop only decides whether a drag has begun. Once it has, the arrow is under the pen:
+    /// it moves by the whole distance from where the pen came down, as one edit.
+    #[test]
+    fn a_pen_past_the_slop_drags_an_arrow_by_the_whole_distance_as_one_edit() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x, y), (x + 0.2, y));
+        let old = h.board.strokes[0].clone();
+        assert!(old.sh.as_ref().is_some_and(Shape::is_line));
+        h.pen.tool = Tool::Select;
+        let sent = h.sent.len();
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let p = pen_at(&h, x + 0.1, y);
+        i.down(&mut h, &p);
+        assert_eq!(i.sel, vec![old.id.clone()]);
+        // under the slop nothing follows the pen
+        i.moved(&mut h, &Ptr { y: p.y + 5.0, ..p }, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty()), "5 px is still a tap");
+        // past it the ghost is under the pen
+        i.moved(&mut h, &Ptr { y: p.y + 7.0, ..p }, &[]);
+        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "7 px is a drag");
+        // and the drag stays begun when the pen comes back near where it started
+        i.moved(&mut h, &Ptr { y: p.y + 3.0, ..p }, &[]);
+        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "there is no second dead zone");
+        let q = Ptr { x: p.x + 4.0, y: p.y + 20.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        i.end(&mut h, &q, true);
+        assert_eq!(h.sent.len(), sent + 1, "one edit: {:?}", h.frames());
+        assert_eq!(batch(&h.sent[sent]).len(), 2, "the old line off and the new one on");
+        let new = h.board.strokes[0].clone();
+        assert_ne!(new.id, old.id);
+        for k in [0, 3] {
+            let (dx, dy) = (new.pts[k] - old.pts[k], new.pts[k + 1] - old.pts[k + 1]);
+            assert!((dx - 4.0 * px).abs() < 2e-5 && (dy - 20.0 * px).abs() < 2e-5, "all 20 px, the first 6 included: {dx} {dy} at {px} a px");
+        }
+        assert_eq!(i.sel, vec![new.id.clone()], "the moved arrow stays selected");
+        // one undo puts it back where it was
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes[0].pts, old.pts);
+    }
+
+    /// The double-tap that enters a group is two taps on one item. When the first tap moved
+    /// the group, the second met an item with a new id and was a first tap again.
+    #[test]
+    fn a_pen_double_tap_that_rolls_enters_a_group() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let (a, b) = ((x + 0.02, y + 0.09), (x + 0.22, y + 0.09));
+        click(&mut h, &mut i, a.0, a.1, false);
+        click(&mut h, &mut i, b.0, b.1, true);
+        i.key(&mut h, Key::Group);
+        i.deselect(&mut h);
+        let sent = h.sent.len();
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, a.0, a.1, (3.0, 0.0));
+        assert_eq!(i.sel.len(), 2, "the first tap picks the group");
+        assert!(i.group_path.is_empty());
+        h.now += 150.0;
+        pen_tap(&mut h, &mut i, a.0, a.1, (-4.0, 2.0));
+        assert_eq!(i.group_path.len(), 1, "the second enters it");
+        assert_eq!(i.sel.len(), 1, "and picks the one box inside");
+        assert_eq!(h.sent.len(), sent, "neither tap moved anything: {:?}", h.frames());
+    }
+
+    /// A-185: the toolbar's Delete takes exactly what is selected. One line of three goes as
+    /// one edit, the others are untouched, and Undo brings it back. Each time the selection
+    /// changes the toolbar hears whether there is anything to delete.
+    #[test]
+    fn delete_takes_one_line_of_several_and_the_toolbar_hears_when_there_is_a_selection() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Line;
+        for k in 0..3 {
+            let y0 = y + 0.05 * k as f64;
+            drag(&mut h, &mut i, (x, y0), (x + 0.2, y0));
+        }
+        // and a line drawn by hand, which the Select tool picks as well
+        h.pen.tool = Tool::Pen;
+        drag(&mut h, &mut i, (x, y + 0.2), (x + 0.2, y + 0.22));
+        let ids: Vec<String> = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+        h.pen.tool = Tool::Select;
+        assert_eq!(last_sel(&h), None, "nothing has been selected yet");
+        // a pen tap on the middle line picks it alone
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y + 0.05, (2.0, -2.0));
+        assert_eq!(i.sel, vec![ids[1].clone()]);
+        assert_eq!(last_sel(&h), Some("sel false false true"), "one thing: nothing to group, something to delete");
+        let sent = h.sent.len();
+        i.delete_sel(&mut h);
+        assert_eq!(h.sent.len(), sent + 1);
+        assert!(matches!(&h.sent[sent], Out::Undo { id } if *id == ids[1]), "one u for the one line: {:?}", h.frames());
+        let left: Vec<String> = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(left, [ids[0].clone(), ids[2].clone(), ids[3].clone()], "the others are untouched");
+        assert!(i.sel.is_empty() && h.over.is_none());
+        assert_eq!(last_sel(&h), Some("sel false false false"), "nothing is left to delete");
+        // with nothing selected Delete does nothing
+        i.delete_sel(&mut h);
+        assert_eq!(h.sent.len(), sent + 1);
+        // Undo brings the line back
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 4);
+        // the line drawn by hand goes the same way
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y + 0.21, (-2.0, 1.0));
+        assert_eq!(i.sel, vec![ids[3].clone()]);
+        i.delete_sel(&mut h);
+        assert!(!h.board.has(&ids[3]) && h.board.strokes.len() == 3);
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 4);
+        // while the pen holds a pick, Delete leaves it alone
+        h.now += 1000.0;
+        let p = pen_at(&h, x + 0.1, y);
+        i.down(&mut h, &p);
+        let sent = h.sent.len();
+        i.delete_sel(&mut h);
+        assert_eq!((h.sent.len(), i.sel.clone()), (sent, vec![ids[0].clone()]));
+        i.end(&mut h, &p, true);
+        // Escape and Undo both empty the selection, and the toolbar hears of each
+        assert_eq!(last_sel(&h), Some("sel false false true"));
+        i.deselect(&mut h);
+        assert_eq!(last_sel(&h), Some("sel false false false"));
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y, (0.0, 0.0));
+        assert_eq!(last_sel(&h), Some("sel false false true"));
+        i.undo(&mut h);
+        assert_eq!(last_sel(&h), Some("sel false false false"));
     }
 
     #[test]

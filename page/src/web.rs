@@ -1811,10 +1811,13 @@ impl Page {
         toggle(&self.d.body, "move", self.tool == Tool::Move);
         toggle(&self.d.body, "select", self.tool == Tool::Select);
         toggle(&self.d.body, "bucket", self.tool == Tool::Bucket);
-        if let Some(b) = html("groupBtn") {
-            attr(&b, "hidden", "");
-            if self.tool == Tool::Select {
-                let _ = b.remove_attribute("hidden");
+        // Group and Delete act on a selection, so they show with the select tool only
+        for id in ["groupBtn", "delBtn"] {
+            if let Some(b) = html(id) {
+                attr(&b, "hidden", "");
+                if self.tool == Tool::Select {
+                    let _ = b.remove_attribute("hidden");
+                }
             }
         }
         if let Ok(all) = doc().query_selector_all("#widthMenu [data-w]") {
@@ -2134,8 +2137,15 @@ impl input::Host for Page {
         &self.scene
     }
 
-    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool) {
+    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool, any: bool) {
         (self.can_group, self.can_ungroup) = (can_group, can_ungroup);
+        // a tablet has no Delete key, so the toolbar has one for the selection (A-185)
+        if let Some(b) = html("delBtn") {
+            let t = if any { "Delete the selection (Delete key)" } else { "Delete: select something first" };
+            attr(&b, "title", t);
+            attr(&b, "aria-label", t);
+            attr(&b, "aria-disabled", if any { "false" } else { "true" });
+        }
         if let Some(b) = html("groupBtn") {
             let (t, on) = match (can_group, can_ungroup) {
                 (true, _) => ("Group the selection (Ctrl+G)", true),
@@ -2571,6 +2581,12 @@ impl App {
             } else if page.can_ungroup {
                 inp.ungroup_sel(page);
             }
+            return;
+        }
+        if b.id() == "delBtn" {
+            // with nothing selected this does nothing, like the key
+            let App { inp, page, .. } = self;
+            inp.delete_sel(page);
             return;
         }
         {

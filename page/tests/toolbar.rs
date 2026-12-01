@@ -3,6 +3,7 @@
 //! with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
 //! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
 //! And the pen lag meter's readout (`lag`): on the page, hidden, and off the toolbar.
+//! And the select tool's Delete: beside Group, and like it shown with the select tool only.
 
 use wb_page::hold::{menu_of, HOLDS, MENUS};
 use wb_page::shape::{Dash, Heads};
@@ -257,4 +258,32 @@ fn the_pen_lag_readout_is_served_hidden_off_the_toolbar_and_lets_the_pen_through
     // showing it must not change what it times: it does not fade or move while a stroke is drawn
     assert!(!lag.contains("transition") && !lag.contains("filter"), "{lag}");
     assert!(CSS.lines().filter(|l| l.contains("body.drawing")).all(|l| !l.contains("#lag")), "it is no part of the fade");
+}
+
+/// A-185: a tablet has no Delete key, so the select tool has a Delete button. It sits with
+/// Group, the page shows both with the select tool only, and both start disabled: nothing is
+/// selected when the page opens.
+#[test]
+fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
+    let ids = bar_ids();
+    let at = ids.iter().position(|&i| i == "groupBtn").expect("Group is on the bar");
+    assert_eq!(ids.get(at + 1), Some(&"delBtn"), "Delete comes straight after Group: {ids:?}");
+    let (group, del) = (bar_button("groupBtn"), bar_button("delBtn"));
+    for b in [group, del] {
+        let tag = &b[..b.find('>').unwrap() + 1];
+        assert!(tag.ends_with(" hidden>"), "the page shows it with the select tool: {tag}");
+        assert_eq!(attr(b, "aria-disabled"), Some("true"), "nothing is selected yet: {tag}");
+        assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");
+        // the page rewrites the title as the selection changes, and this is one of its own
+        let title = attr(b, "title").unwrap();
+        assert_eq!(attr(b, "aria-label"), Some(title));
+        assert!(include_str!("../src/web.rs").contains(&format!("\"{title}\"")), "the page never writes {title:?}");
+    }
+    assert_eq!(attr(del, "title"), Some("Delete: select something first"));
+    assert!(rule("#groupBtn[aria-disabled=\"true\"], #delBtn[aria-disabled=\"true\"]").contains("opacity: .4"), "a disabled one is dimmed");
+    // Crumple's bin throws the whole board away: Delete must not look like it, or like anything else
+    let same = buttons(bar()).into_iter().filter(|b| b.contains("<svg") && svg(b) == svg(del)).count();
+    assert_eq!(same, 1, "Delete's icon is its own");
+    assert!(!svg(del).contains("M4 7h16"), "and it is not the bin: {}", svg(del));
+    assert!(svg(bar_button("crumpleBtn")).contains("M4 7h16"), "which is Crumple's");
 }
