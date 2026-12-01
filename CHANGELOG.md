@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.4 (unreleased)
+## v0.3.2
 
 Pencil-first fixes, the first part: the eraser, press and hold, and the line ripple. Page only.
 The relay is unchanged, and the wire format gains one thing, a second eraser colour (see
