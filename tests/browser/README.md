@@ -19,5 +19,7 @@ Each script drives the page in a headless browser against a local relay and prin
   Remove the `"delBtn"` case from `bar` in `page/src/web.rs` and it fails.
 - `shapes`: line style, thickness and arrowheads sit right after the shape picker, with no separator between, whatever the tool, and each opens its own menu under itself; Dotted, Large and green, then the Square tool, draw one green dotted square that thick, and it is saved so; Solid and Small draw a plain thin square beside it and leave the first as it was; a Dashed line has a head at both ends with Both and none with None (Chromium).
   Remove `a.page.style.d = d;` from the line style menu's listener in `page/src/web.rs` and it fails.
+- `anchors`: a shape's corners are anchors for an arrow as well as its side middles; all eight show the moment the Line tool comes near a shape, dragging or not, and a corner lights the moment an end is within its reach; the drawn end then glides onto the anchor with no further move of the pointer; an end dropped by a corner, or started by one, is saved on it, follows its shape and is there again after a reload (Chromium).
+  Remove the `queue_flush` call from `line_ghost` in `page/src/input.rs` and it fails.
 
 They are not part of `make test`: they need node, playwright-core and the browsers.

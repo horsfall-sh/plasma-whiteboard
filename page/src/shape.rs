@@ -20,7 +20,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::FRAC_PI_2;
 
-/// Sub-anchors on an expanded side sit at `k / SUBS` for `k` in `1..SUBS`: 15 per side.
+/// Sub-anchors on an expanded side sit at `k / SUBS` for `k` in `1..SUBS`: 15 per side, after
+/// the corner the side starts at (A-185).
 pub const SUBS: u32 = 16;
 /// How long the pointer rests on a side's anchor before moving off it expands the side.
 pub const DWELL_MS: f64 = 1600.0;
@@ -371,12 +372,17 @@ pub fn anchor_point(kind: BoxKind, bb: &[f64; 4], s: u8, t: f64) -> (f64, f64) {
     }
 }
 
-/// The anchors a side offers: its middle, or every sub-anchor once it is expanded.
+/// The anchors a side offers: the corner it starts at and its middle, or that corner and every
+/// sub-anchor once it is expanded.
+///
+/// A-185: a corner is its side's `t` 0, which the wire has always allowed. The side before it
+/// ends there, at its own `t` 1, and does not offer it, so a shape shows each corner once. An
+/// ellipse has no corners: its sides meet on the diagonals, and those four points stand in.
 pub fn side_ts(expanded: bool) -> Vec<f64> {
     if expanded {
-        (1..SUBS).map(|k| k as f64 / SUBS as f64).collect()
+        (0..SUBS).map(|k| k as f64 / SUBS as f64).collect()
     } else {
-        vec![0.5]
+        vec![0.0, 0.5]
     }
 }
 
@@ -690,8 +696,8 @@ pub fn round_t(t: f64) -> f64 {
     (t * 1e4).round() / 1e4
 }
 
-/// Every anchor a shape shows: each side's middle, or its sub-anchors when `expanded` is that
-/// side.
+/// Every anchor a shape shows: each side's corner and middle, and the sub-anchors of the side
+/// `expanded` names.
 pub fn anchors(nd: &Node, expanded: Option<u8>) -> Vec<(u8, f64, (f64, f64))> {
     let mut out = vec![];
     for s in 0..nd.kind.sides() {
@@ -707,13 +713,16 @@ pub fn anchors(nd: &Node, expanded: Option<u8>) -> Vec<(u8, f64, (f64, f64))> {
 /// it).
 ///
 /// `grab_inside` false asks only for an anchor within snap distance (resting on one).
+///
+/// A-185: a corner snaps from the full distance on an expanded side as well. Only that side's
+/// sub-anchors, which sit closer together, use the shorter one.
 pub fn snap(nd: &Node, expanded: Option<u8>, x: f64, y: f64, snap: f64, sub_snap: f64, grab_inside: bool) -> Option<(u8, f64)> {
     let [x0, y0, x1, y1] = nd.bb;
     let inside = grab_inside && x >= x0 && x <= x1 && y >= y0 && y <= y1;
     let mut best: Option<(f64, u8, f64)> = None;
     for (s, t, (ax, ay)) in anchors(nd, expanded) {
         let d = (ax - x).hypot(ay - y);
-        let lim = if expanded == Some(s) { sub_snap } else { snap };
+        let lim = if expanded == Some(s) && t > 0.0 { sub_snap } else { snap };
         if (inside || d <= lim) && best.is_none_or(|b| d < b.0) {
             best = Some((d, s, t));
         }
@@ -841,8 +850,8 @@ mod tests {
         // moved and stretched, the same anchor is at the same relative place
         let moved = [1.0, 1.0, 5.0, 3.0];
         assert_eq!(anchor_point(BoxKind::Rect, &moved, 2, 0.25), (4.0, 3.0));
-        assert_eq!(anchors(&Node { kind: BoxKind::Tri, bb }, None).len(), 3);
-        assert_eq!(anchors(&Node { kind: BoxKind::Rect, bb }, Some(2)).len(), 3 + 15);
+        assert_eq!(anchors(&Node { kind: BoxKind::Tri, bb }, None).len(), 3 + 3);
+        assert_eq!(anchors(&Node { kind: BoxKind::Rect, bb }, Some(2)).len(), 4 + 3 + 15);
     }
 
     #[test]
@@ -988,6 +997,94 @@ mod tests {
         let ops = line_ops(&p, 0.004, Heads::End, &[], Dash::Dot, bw);
         let clear = ops.iter().position(|o| *o == Op::Dash(0.0, 0.0)).unwrap();
         assert!(ops.iter().rposition(|o| *o == Op::Fill).unwrap() > clear);
+    }
+
+    #[test]
+    fn corners_are_anchors_as_well_as_the_side_middles() {
+        let bb = [0.0, 0.0, 2.0, 1.0];
+        let of = |kind| anchors(&Node { kind, bb }, None).into_iter().map(|(s, t, p)| ((s, t), p)).collect::<Vec<_>>();
+        // a square: each side's corner and then its middle, clockwise from the top left
+        assert_eq!(
+            of(BoxKind::Rect),
+            [
+                ((0, 0.0), (0.0, 0.0)),
+                ((0, 0.5), (1.0, 0.0)),
+                ((1, 0.0), (2.0, 0.0)),
+                ((1, 0.5), (2.0, 0.5)),
+                ((2, 0.0), (2.0, 1.0)),
+                ((2, 0.5), (1.0, 1.0)),
+                ((3, 0.0), (0.0, 1.0)),
+                ((3, 0.5), (0.0, 0.5)),
+            ]
+        );
+        // a triangle: its top, then the two ends of its base
+        assert_eq!(
+            of(BoxKind::Tri),
+            [((0, 0.0), (1.0, 0.0)), ((0, 0.5), (1.5, 0.5)), ((1, 0.0), (2.0, 1.0)), ((1, 0.5), (1.0, 1.0)), ((2, 0.0), (0.0, 1.0)), ((2, 0.5), (0.5, 0.5))]
+        );
+        // a circle has no corners: the four points on its diagonals stand in, between the middles
+        let e = of(BoxKind::Ellipse);
+        assert_eq!(e.len(), 8);
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+            let ((s, t), (x, y)) = e[2 * k];
+            assert_eq!((s, t), (k as u8, 0.0));
+            assert!((x - (1.0 + dx * r)).abs() < 1e-12 && (y - (0.5 + dy * 0.5 * r)).abs() < 1e-12, "{k}: {x} {y}");
+        }
+        // no two anchors of a shape share a point: each corner is offered by one side only
+        for kind in [BoxKind::Rect, BoxKind::Tri, BoxKind::Ellipse] {
+            let a = of(kind);
+            for (i, (_, p)) in a.iter().enumerate() {
+                assert!(a[..i].iter().all(|(_, q)| (p.0 - q.0).hypot(p.1 - q.1) > 1e-6), "{kind:?} {i}");
+            }
+        }
+        // an expanded side keeps its corner and adds the 15 in between; the other sides stay as they were
+        let open = anchors(&Node { kind: BoxKind::Rect, bb }, Some(1));
+        assert_eq!(open.len(), 4 + 3 + 15);
+        assert_eq!(open.iter().filter(|(s, _, _)| *s == 1).count(), 16);
+        assert_eq!(open[2], (1, 0.0, (2.0, 0.0)));
+    }
+
+    #[test]
+    fn a_corner_snaps_like_a_middle_and_keeps_its_reach_on_an_expanded_side() {
+        let nd = Node { kind: BoxKind::Rect, bb: [0.0, 0.0, 1.0, 1.0] };
+        let at = |exp, x, y, inside| snap(&nd, exp, x, y, 0.1, 0.05, inside);
+        // just outside the top right corner, and too far from it
+        assert_eq!(at(None, 1.04, -0.03, false), Some((1, 0.0)));
+        assert_eq!(at(None, 1.2, -0.2, false), None);
+        // inside the shape the nearest of them all takes the end, corner or middle
+        assert_eq!(at(None, 0.9, 0.2, true), Some((1, 0.0)));
+        assert_eq!(at(None, 0.9, 0.45, true), Some((1, 0.5)));
+        assert_eq!(at(None, 0.9, 0.2, false), None);
+        // the right side expanded: its corner and the next side's corner still snap from the full
+        // distance, its sub-anchors from the shorter one
+        assert_eq!(at(Some(1), 1.08, 0.0, false), Some((1, 0.0)));
+        assert_eq!(at(Some(1), 1.08, 1.0, false), Some((2, 0.0)));
+        assert_eq!(at(Some(1), 1.08, 0.5, false), None);
+        assert_eq!(at(Some(1), 1.03, 0.0625, false), Some((1, 0.0625)));
+        // resting on a corner never expands a side: only a middle does
+        let mut h = Hover::default();
+        h.step(Some("A"), Some((1, 0.0)), 0.0);
+        h.step(Some("A"), Some((1, 0.0)), 5000.0);
+        h.step(Some("A"), None, 5100.0);
+        assert_eq!(h, Hover::default());
+    }
+
+    #[test]
+    fn a_line_on_a_corner_stays_on_that_corner_when_its_shape_moves() {
+        let a = item("a1", vec![0.0, 0.0, 0.5, 2.0, 1.0, 0.5], json!({"k": "rect", "n": "A"}));
+        let t = item("t1", vec![4.0, 0.0, 0.5, 6.0, 2.0, 0.5], json!({"k": "tri", "n": "T"}));
+        let v = json!({"k": "line", "h": "end", "a": {"n": "A", "s": 2, "t": 0}, "b": {"n": "T", "s": 0, "t": 0}});
+        let l = item("l1", vec![2.0, 1.0, 0.5, 5.0, 0.0, 0.5], v.clone());
+        // the wire keeps a corner as t 0, as it always could
+        assert_eq!(serde_json::from_str::<Value>(&l.sh.as_ref().unwrap().to_json().stringify()).unwrap(), v);
+        let sc = Scene::build([&a, &t, &l], |_| false);
+        assert_eq!(sc.seg("l1").unwrap().p, [2.0, 1.0, 5.0, 0.0]);
+        // both shapes move and change size: the ends are on the same corners
+        let a2 = item("a2", vec![1.0, 1.0, 0.5, 2.0, 4.0, 0.5], json!({"k": "rect", "n": "A"}));
+        let t2 = item("t2", vec![4.0, 3.0, 0.5, 8.0, 4.0, 0.5], json!({"k": "tri", "n": "T"}));
+        let sc = Scene::build([&l, &a2, &t2], |_| false);
+        assert_eq!(sc.seg("l1").unwrap().p, [2.0, 4.0, 6.0, 3.0]);
     }
 
 }

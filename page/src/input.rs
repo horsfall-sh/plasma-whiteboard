@@ -172,12 +172,53 @@ pub struct End {
     pub at: Option<Anchor>,
 }
 
+/// How long (ms) the drawn end of a line takes to reach an anchor it has just taken.
+pub const GLIDE_MS: f64 = 100.0;
+
+/// How the far end of a line being drawn is shown (A-185). The end a release would commit goes
+/// onto an anchor at once. The drawn end eases there from where it was last drawn, so the line
+/// does not jump: fast at first, slowing onto the anchor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// Where the end was last drawn (board units).
+    pub at: (f64, f64),
+    /// While the end is on an anchor: where it was drawn when it took that anchor, and when.
+    pub glide: Option<((f64, f64), f64)>,
+    /// The anchor dots last shown, kept for the frames between pointer moves.
+    pub dots: Vec<(f64, f64, bool)>,
+}
+
+impl Shown {
+    /// The end goes from `was` to `to`. Taking an anchor, or another one, starts a glide from
+    /// the point last drawn. A free end has none: it is under the pointer at once.
+    fn retarget(&mut self, was: &Option<Anchor>, to: &Option<Anchor>, now: f64) {
+        match to {
+            None => self.glide = None,
+            Some(_) if self.glide.is_none() || was != to => self.glide = Some((self.at, now)),
+            Some(_) => {}
+        }
+    }
+
+    /// Where the end `(x, y)` is drawn at `now`, kept as the point last drawn.
+    fn step(&mut self, x: f64, y: f64, now: f64) -> (f64, f64) {
+        self.at = match self.glide {
+            Some(((fx, fy), t0)) if now - t0 < GLIDE_MS => {
+                let u = ((now - t0) / GLIDE_MS).clamp(0.0, 1.0);
+                let k = 1.0 - (1.0 - u).powi(3);
+                (fx + (x - fx) * k, fy + (y - fy) * k)
+            }
+            _ => (x, y),
+        };
+        self.at
+    }
+}
+
 /// A shape gesture in progress (board units).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gest {
     NewBox { pointer: i32, kind: BoxKind, x0: f64, y0: f64, x1: f64, y1: f64 },
     MoveBox { pointer: i32, old: Item, sx: f64, sy: f64, dx: f64, dy: f64 },
-    Line { pointer: i32, a: End, b: End },
+    Line { pointer: i32, a: End, b: End, shown: Shown },
     /// A marquee from empty board; `base` is what was selected before (kept with Shift).
     Marquee { pointer: i32, base: Vec<String>, x0: f64, y0: f64, x1: f64, y1: f64 },
     /// The selection being dragged. `corner` is the top-left of its shapes, lines and text,
@@ -366,6 +407,7 @@ impl Input {
     /// The animation frame [`Host::request_flush`] asked for.
     pub fn flush(&mut self, h: &mut impl Host) {
         self.flush_queued = false;
+        self.glide_frame(h);
         let Some(cur) = self.cur.as_mut() else { return };
         if h.board().live.contains_key(&cur.id) {
             h.draw_new(&cur.id);
@@ -989,7 +1031,8 @@ impl Input {
             Tool::Line => {
                 let (a, dots) = self.end_at(h, x, y, None);
                 let a = Self::snap_end(h, a);
-                self.gest = Some(Gest::Line { pointer, a: a.clone(), b: a });
+                let shown = Shown { at: (a.x, a.y), glide: None, dots: dots.clone() };
+                self.gest = Some(Gest::Line { pointer, a: a.clone(), b: a, shown });
                 self.show(h, Some(Overlay { ghosts: vec![], dots, ..Overlay::default() }));
             }
             Tool::Shape(kind) => {
@@ -1019,6 +1062,34 @@ impl Input {
         }
     }
 
+    /// The overlay for a line being drawn from `a` to `b`: its ghost, with the far end where
+    /// the glide has it by now, and the anchor dots. It asks for another frame while that end
+    /// is still on its way (A-185).
+    fn line_ghost(&mut self, h: &mut impl Host, a: &End, b: &End, shown: &mut Shown) -> Overlay {
+        let pen = h.pen();
+        let (bw, w) = (h.view().bw, h.view().pen_w(pen.width));
+        let (x, y) = shown.step(b.x, b.y, h.now());
+        if (x, y) != (b.x, b.y) {
+            self.queue_flush(h);
+        }
+        let ops = shape::line_ops(&[a.x, a.y, x, y], w, pen.heads, &[], pen.style.d, bw);
+        Overlay { ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)], dots: shown.dots.clone(), ..Overlay::default() }
+    }
+
+    /// An animation frame while a line is being drawn (A-185): its far end is drawn further
+    /// along the glide. A pointer move draws it too, so this is what moves it while the
+    /// pointer is still.
+    fn glide_frame(&mut self, h: &mut impl Host) {
+        let Some(Gest::Line { b, shown, .. }) = &self.gest else { return };
+        if shown.glide.is_none() || shown.at == (b.x, b.y) {
+            return;
+        }
+        let Some(Gest::Line { pointer, a, b, mut shown }) = self.gest.take() else { return };
+        let o = self.line_ghost(h, &a, &b, &mut shown);
+        self.gest = Some(Gest::Line { pointer, a, b, shown });
+        self.show(h, Some(o));
+    }
+
     fn shape_move(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let Some(mut g) = self.gest.take() else { return };
@@ -1039,12 +1110,14 @@ impl Input {
                 }
                 self.move_ghost(h, old, *dx, *dy)
             }
-            Gest::Line { a, b, .. } => {
+            Gest::Line { a, b, shown, .. } => {
                 let except = a.at.as_ref().map(|e| e.n.clone());
                 let (end, dots) = self.end_at(h, x, y, except.as_deref());
-                *b = Self::snap_end(h, end);
-                let ops = shape::line_ops(&[a.x, a.y, b.x, b.y], w, pen.heads, &[], pen.style.d, bw);
-                Overlay { ghosts: vec![(c, ops)], dots, ..Overlay::default() }
+                let end = Self::snap_end(h, end);
+                shown.retarget(&b.at, &end.at, h.now());
+                *b = end;
+                shown.dots = dots;
+                self.line_ghost(h, a, b, shown)
             }
             Gest::Marquee { .. } | Gest::MoveSel { .. } => Overlay::default(),
         };
@@ -3156,14 +3229,14 @@ mod tests {
         // rest on the second shape's left middle
         let p = at(&h, x + 0.5, y + 0.1);
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().unwrap().dots.len(), 4);
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 8);
         h.now += 1700.0;
         i.moved(&mut h, &p, &[]);
-        // move off it, along the edge: the side expands into 15 sub-anchors
+        // move off it, along the edge: the side expands into 15 sub-anchors after its corner
         h.now += 50.0;
         let p = at(&h, x + 0.5, y + 0.0375); // t = 0.8125 on the left side (it runs bottom to top)
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().unwrap().dots.len(), 3 + 15);
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 4 + 3 + 15);
         i.end(&mut h, &p, true);
         let Some(Shape::Line { b: Some(b), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
         assert_eq!((b.s, b.t), (3, 0.8125));
@@ -3174,6 +3247,183 @@ mod tests {
         let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
         let seg = sc.seg(&it.id).unwrap();
         assert!((seg.p[3] - (y + 0.0375)).abs() < 1e-9, "{:?}", seg.p);
+    }
+
+    // ---- corner anchors and the gliding end (A-185) ----
+
+    /// One of my shapes drawn from board point `p` to `q`: its node name and its box.
+    fn node_at(h: &mut Rec, i: &mut Input, kind: BoxKind, p: (f64, f64), q: (f64, f64)) -> (String, [f64; 4]) {
+        h.pen.tool = Tool::Shape(kind);
+        let sent = h.sent.len();
+        drag(h, i, p, q);
+        let n = sh_of(&h.sent[sent]).and_then(|s| s.node().map(String::from)).expect("a shape with a name");
+        (n, shape::norm_box(&h.board.strokes.last().unwrap().pts).unwrap())
+    }
+
+    /// Where the ghost of the line being drawn ends, board units (a solid line without heads).
+    fn ghost_end(h: &Rec) -> (f64, f64) {
+        let o = h.over.as_ref().expect("a ghost while dragging");
+        let [(_, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
+        let Some(Op::LineTo(x, y)) = ops.iter().rev().find(|op| matches!(op, Op::LineTo(..))) else { panic!("{ops:?}") };
+        (x / h.view.bw, y / h.view.bw)
+    }
+
+    fn near(p: (f64, f64), q: (f64, f64)) -> bool {
+        (p.0 - q.0).hypot(p.1 - q.1) < 1e-9
+    }
+
+    #[test]
+    fn a_line_end_dropped_by_a_corner_attaches_there_and_the_wire_keeps_it_as_t_0() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let (a, abb) = node_at(&mut h, &mut i, BoxKind::Rect, (x, y), (x + 0.1, y + 0.1));
+        let (b, bbb) = node_at(&mut h, &mut i, BoxKind::Tri, (x + 0.3, y), (x + 0.4, y + 0.1));
+        h.pen.tool = Tool::Line;
+        // from just outside the square's bottom right corner to just above the triangle's top
+        drag(&mut h, &mut i, (abb[2] + 7.0 * px, abb[3] + 7.0 * px), ((bbb[0] + bbb[2]) / 2.0, bbb[1] - 10.0 * px));
+        let Some(Shape::Line { a: Some(ea), b: Some(eb), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
+        assert_eq!((ea.n.as_str(), ea.s, ea.t), (a.as_str(), 2, 0.0));
+        assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
+        // a corner goes over the wire as t 0, which the relay has always taken
+        let f = h.sent[2].frame();
+        assert_eq!(f.matches(r#""t":0}"#).count(), 2, "{f}");
+        // another browser draws both ends on those corners
+        let f = f.replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
+        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else { panic!("{f}") };
+        assert_eq!(it.sh, sh_of(&h.sent[2]));
+        let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
+        let seg = sc.seg(&it.id).unwrap();
+        assert!(near((seg.p[0], seg.p[1]), (abb[2], abb[3])) && near((seg.p[2], seg.p[3]), ((bbb[0] + bbb[2]) / 2.0, bbb[1])), "{:?}", seg.p);
+        // twelve px is the reach: from 14 px off the corner the end stays free
+        drag(&mut h, &mut i, (abb[2] + 10.0 * px, abb[3] + 10.0 * px), (abb[2] + 0.1, abb[3] + 0.1));
+        let Some(Shape::Line { a: None, b: None, .. }) = sh_of(&h.sent[3]) else { panic!("{:?}", h.frames()) };
+    }
+
+    #[test]
+    fn the_corners_and_middles_show_at_once_when_a_dragged_end_comes_near_a_shape() {
+        for (kind, n) in [(BoxKind::Rect, 8), (BoxKind::Tri, 6), (BoxKind::Ellipse, 8)] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            let (x, y) = mid(&h);
+            let px = 1.0 / (h.view.bw * h.view.zoom);
+            let (name, bb) = node_at(&mut h, &mut i, kind, (x + 0.3, y), (x + 0.4, y + 0.1));
+            let quarter = bb[1] + (bb[3] - bb[1]) / 4.0;
+            h.pen.tool = Tool::Line;
+            let t0 = h.now;
+            // the mouse near the shape with nothing pressed shows them all
+            let p = at(&h, bb[0] - 20.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            assert_eq!(h.over.as_ref().map(|o| o.dots.len()), Some(n), "{kind:?}");
+            // a line begun well away: 40 px from the shape there is nothing to show
+            let p = at(&h, x + 0.1, y - 0.1);
+            i.down(&mut h, &p);
+            let p = at(&h, bb[0] - 40.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            assert_eq!(h.over.as_ref().unwrap().dots, vec![], "{kind:?}");
+            // 20 px from it, on the very next move: every corner and middle, and none taken yet
+            let p = at(&h, bb[0] - 20.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            let dots = h.over.as_ref().unwrap().dots.clone();
+            assert_eq!((dots.len(), dots.iter().filter(|d| d.2).count()), (n, 0), "{kind:?}");
+            // by its first corner: that one dot lights, and a release would attach there
+            let (cx, cy) = shape::anchor_point(kind, &bb, 0, 0.0);
+            let p = at(&h, cx - 3.0 * px, cy - 3.0 * px);
+            i.moved(&mut h, &p, &[]);
+            let dots = h.over.as_ref().unwrap().dots.clone();
+            assert_eq!(dots.len(), n, "{kind:?}");
+            assert_eq!(dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [(cx, cy)], "{kind:?}");
+            let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = &i.gest else { panic!("{:?}", i.gest) };
+            assert_eq!((on.n.as_str(), on.s, on.t), (name.as_str(), 0, 0.0), "{kind:?}");
+            // none of it waited for the clock
+            assert_eq!(h.now, t0);
+        }
+    }
+
+    #[test]
+    fn the_drawn_end_glides_onto_an_anchor_and_the_committed_end_is_there_at_once() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let (b, bb) = node_at(&mut h, &mut i, BoxKind::Rect, (x + 0.3, y), (x + 0.4, y + 0.1));
+        let (corner, middle) = ((bb[0], bb[1]), (bb[0], (bb[1] + bb[3]) / 2.0));
+        let part = |from: (f64, f64), to: (f64, f64), k: f64| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+        let rafs = |h: &Rec| h.log.iter().filter(|l| *l == "raf").count();
+        h.pen.tool = Tool::Line;
+        h.pen.heads = Heads::None;
+        h.log.clear();
+        let p = at(&h, x + 0.1, y - 0.1);
+        i.down(&mut h, &p);
+        // a free end is drawn under the pointer and asks for no frame
+        let free = (x + 0.25, y - 0.05);
+        let p = at(&h, free.0, free.1);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 0);
+        // within reach of the corner: the end a release would commit is on the corner at once,
+        // and its dot is lit. The drawn end has not jumped: it is where it was last drawn.
+        let p = at(&h, corner.0 - 6.0 * px, corner.1 - 6.0 * px);
+        i.moved(&mut h, &p, &[]);
+        let Some(Gest::Line { b: End { x: bx, y: by, at: Some(on) }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        assert!(near((bx, by), corner));
+        assert_eq!((on.n.as_str(), on.s, on.t), (b.as_str(), 0, 0.0));
+        assert_eq!(h.over.as_ref().unwrap().dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [corner]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 1, "one frame is asked for");
+        // half way through the glide it is seven eighths of the way there: fast at first
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), part(free, corner, 0.875)), "{:?}", ghost_end(&h));
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 8, "the dots stay through the frames");
+        assert_eq!(rafs(&h), 2, "and the next frame");
+        // when the glide is over it is on the corner, and the frames stop
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), corner), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 2);
+        let drawn = h.log.len();
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn, "a frame with nothing to move draws nothing");
+        // a move within reach of the same corner starts nothing new
+        h.now += 500.0;
+        let p = at(&h, corner.0 - 3.0 * px, corner.1 - 8.0 * px);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), corner));
+        assert_eq!(rafs(&h), 2);
+        // on to the middle of that side: committed there at once, drawn from the corner
+        let p = at(&h, middle.0 - 5.0 * px, middle.1);
+        i.moved(&mut h, &p, &[]);
+        let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        assert_eq!((on.s, on.t), (3, 0.5));
+        assert!(near(ghost_end(&h), corner), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 3);
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), part(corner, middle, 0.875)), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 4);
+        // off the shape: the drawn end is under the pointer at once, with no easing, and the
+        // frame that was already asked for draws nothing
+        let p = at(&h, free.0, free.1);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(h.over.as_ref().unwrap().dots, vec![]);
+        let drawn = h.log.len();
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn);
+        // back by the corner and released before the glide is over: the line is on the corner
+        let p = at(&h, corner.0 - 6.0 * px, corner.1 - 6.0 * px);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        i.end(&mut h, &p, true);
+        let Some(Shape::Line { a: None, b: Some(eb), .. }) = sh_of(&h.sent[1]) else { panic!("{:?}", h.frames()) };
+        assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
+        let id = h.mine[1].clone();
+        let seg = h.scene().seg(&id).unwrap().clone();
+        assert!(near((seg.p[2], seg.p[3]), corner), "{:?}", seg.p);
+        // the frame it had asked for comes after the release and draws nothing
+        let drawn = h.log.len();
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn);
     }
 
 }
