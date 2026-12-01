@@ -2,6 +2,7 @@
 //! line style are three buttons side by side, each opening its own menu, and new arrows start
 //! with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
 //! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
+//! And the pen lag meter's readout (`lag`): on the page, hidden, and off the toolbar.
 
 use wb_page::hold::{menu_of, HOLDS, MENUS};
 use wb_page::shape::{Dash, Heads};
@@ -238,4 +239,22 @@ fn the_grid_is_the_papers_own_background_under_canvases_that_have_none() {
     assert!(grid.contains("var(--gs") && grid.trim_end().ends_with("#fff;"), "the grid lines are drawn by the paper, on white: {grid}");
     assert!(!rule("canvas").contains("background"), "a canvas is clear where nothing is drawn");
     assert!(!CSS.contains("#base {") && !CSS.contains("#ink {"), "neither layer is styled on its own");
+}
+
+#[test]
+fn the_pen_lag_readout_is_served_hidden_off_the_toolbar_and_lets_the_pen_through() {
+    // only the page's `?lag=1` shows it (`lag::flag`): as served, it is not there to see
+    let tag = block("<div id=\"lag\"", ">");
+    assert!(tag.ends_with(" hidden>"), "the readout starts hidden: {tag}");
+    let all = block("<div id=\"lag\"", "</div>");
+    assert!(all.contains("<pre id=\"lagText\"></pre>"), "its text is written by the page, as text: {all}");
+    assert_eq!(buttons(all).iter().filter_map(|b| attr(b, "id")).collect::<Vec<_>>(), ["lagCopy"]);
+    assert!(!bar().contains("lag"), "the toolbar gains nothing from it");
+    // the pen draws through it, and only its one button takes a tap
+    let lag = rule("#lag");
+    assert!(lag.contains("pointer-events: none"), "{lag}");
+    assert!(rule("#lag button").contains("pointer-events: auto"));
+    // showing it must not change what it times: it does not fade or move while a stroke is drawn
+    assert!(!lag.contains("transition") && !lag.contains("filter"), "{lag}");
+    assert!(CSS.lines().filter(|l| l.contains("body.drawing")).all(|l| !l.contains("#lag")), "it is no part of the fade");
 }

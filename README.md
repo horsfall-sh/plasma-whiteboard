@@ -127,6 +127,10 @@ private board. One private board per browser for now.
   so a resting hand leaves no marks. Touches that land while the pen is down, or within 0.4 s of it, are
   ignored too.
 - Text boxes are ordinary text fields, so handwriting-to-text input (Scribble on an iPad) works in them.
+- **Pen lag, measured.** Open a board with `?lag=1` added to its address and a small box at the bottom left times each
+  stroke: when the page got the pen-down, drew the first ink and began to follow the line, how old the moves were when
+  they arrived, and how far apart the frames came. Copy puts the numbers on the clipboard. Without the flag nothing is
+  shown or measured, and the flag is never part of a link to share.
 
 ## Parts
 

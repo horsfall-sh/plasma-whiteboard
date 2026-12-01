@@ -37,6 +37,7 @@ use crate::geom::{self, FONT, LINE_HEIGHT, PING_COLOR, PING_MS};
 use crate::input::{self, Editor, Input, Kind, Key, Net, Overlay, Pen, Ptr, Tool, Wheel};
 use crate::local::{self, Local, Route, Save, LOCAL_KEY, SHARING_KEY};
 use crate::hold::{self, Hold};
+use crate::lag::{self, Meter};
 use crate::model::{Board, Live};
 use crate::names;
 use crate::net::{self, Conn, Made, Then, Timer};
@@ -58,6 +59,9 @@ const PV_H: u32 = 144;
 
 thread_local! {
     static APP: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };
+    /// The pen lag meter (A-185), there only when the page was opened with `?lag=1`. It lives
+    /// outside the app so that a clock reading never waits on the app: see [`meter`].
+    static LAG: RefCell<Option<Meter>> = const { RefCell::new(None) };
 }
 
 /// Run `f` on the app, then [`App::after`]. `None` (the event is dropped) when the app is
@@ -83,6 +87,13 @@ fn with_soon(f: impl FnOnce(&mut App) + 'static) {
     } else {
         with(f);
     }
+}
+
+/// Run `f` on the pen lag meter. `None`, and nothing happens, unless the page was opened with
+/// `?lag=1`: the meter's hooks sit on the drawing path, and with the meter off each of them is
+/// this one check. `f` only tells the meter something: it never reaches for the app.
+fn meter<R>(f: impl FnOnce(&mut Meter) -> R) -> Option<R> {
+    LAG.with(|m| m.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 // ---- small browser helpers ----------------------------------------------------
@@ -264,9 +275,11 @@ fn origin() -> String {
     win().location().origin().unwrap_or_default()
 }
 
+/// Put `path` in the address bar. The pen lag meter's flag stays on it: see [`lag::keep`].
 fn replace_path(path: &str) {
+    let path = lag::keep(path, &win().location().search().unwrap_or_default());
     if let Ok(h) = win().history() {
-        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(path));
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(&path));
     }
 }
 
@@ -1952,6 +1965,9 @@ impl net::Host for Page {
 
     fn set_drawing(&mut self, on: bool) {
         toggle(&self.d.body, "drawing", on);
+        if !on {
+            lag_ended(); // the stroke being drawn went with the board's old state
+        }
     }
 
     fn set_status(&mut self, text: String) {
@@ -2188,6 +2204,18 @@ impl input::Host for Page {
 
     fn set_drawing(&mut self, on: bool) {
         toggle(&self.d.body, "drawing", on);
+        // The pen lag meter: every freehand stroke begins here, and ends here unless the
+        // network side drops it first.
+        if on {
+            // It measures the pen tool's stroke whose first draw is still to be asked for: its
+            // own frame callback is then asked for first, and runs ahead of that draw.
+            let ink = self.tool == Tool::Pen && !self.flush_queued;
+            if meter(|m| m.began(ink)) == Some(true) {
+                lag_frames();
+            }
+        } else {
+            lag_ended();
+        }
     }
 
     fn request_flush(&mut self) {
@@ -2206,6 +2234,7 @@ impl input::Host for Page {
 
     fn draw_new(&mut self, id: &str) {
         self.new_draw(id);
+        meter(|m| m.inked(now()));
     }
 
     fn redraw_live(&mut self) {
@@ -2825,6 +2854,69 @@ fn post_board(done: impl FnOnce(Made) + 'static) {
     );
 }
 
+// ---- the pen lag meter (`?lag=1`) -------------------------------------------------------
+
+/// Start the pen lag meter and show its readout, if the address asks for them (A-185).
+fn lag_start() {
+    let w = win();
+    if !lag::flag(&w.location().search().unwrap_or_default()) {
+        return;
+    }
+    let side = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let env = lag::Env {
+        coalesced: pointer_has("getCoalescedEvents"),
+        predicted: pointer_has("getPredictedEvents"),
+        dpr: w.device_pixel_ratio(),
+        w: side(w.inner_width()),
+        h: side(w.inner_height()),
+    };
+    LAG.with(|m| *m.borrow_mut() = Some(Meter::new(env)));
+    set_hidden("lag", false);
+    lag_show();
+}
+
+/// Whether this browser's pointer events have `method`.
+fn pointer_has(method: &str) -> bool {
+    fn get(o: &JsValue, k: &str) -> JsValue {
+        Reflect::get(o, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED)
+    }
+    get(&get(&get(&win(), "PointerEvent"), "prototype"), method).is_function()
+}
+
+/// What the meter wants of an event, read first thing in its listener: the page's clock, and
+/// how old the event already is. `None`, with no clock read, when the meter is off.
+fn lag_clock(e: &Event) -> Option<(f64, Option<f64>)> {
+    meter(|_| ())?;
+    let at = now();
+    Some((at, lag::age(at, js_sys::Date::now(), e.time_stamp())))
+}
+
+/// The meter's own animation frames, one a frame while a measured stroke is on. The first is
+/// asked for before the stroke's first draw is, and each later one from inside the frame
+/// before it, so in every frame this runs ahead of the draw.
+fn lag_frames() {
+    raf(|| {
+        if meter(|m| m.frame(now())) == Some(true) {
+            lag_frames();
+        }
+    });
+}
+
+/// The freehand stroke being drawn ended, or was dropped: the meter's stroke ends with it.
+fn lag_ended() {
+    if meter(|m| m.ended(now())) == Some(true) {
+        lag_show();
+    }
+}
+
+/// Write the readout. It is written when a stroke has ended and never during one, so showing
+/// the numbers costs the stroke nothing.
+fn lag_show() {
+    if let Some(t) = meter(|m| m.screen()) {
+        set_text("lagText", &t);
+    }
+}
+
 // ---- wiring ---------------------------------------------------------------------------
 
 fn wire(page: &Page) {
@@ -2833,8 +2925,12 @@ fn wire(page: &Page) {
 
     // pointers on the live canvas
     listen(live, "pointerdown", |e| {
+        let clock = lag_clock(&e);
         let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
         let ptr = ptr_of(p);
+        if let Some((at, age)) = clock {
+            meter(|m| m.down(at, age, &ptr));
+        }
         if with(|a| {
             let App { inp, page, .. } = a;
             if hold::MENUS.iter().any(|(_, m)| !is_hidden(m)) {
@@ -2847,10 +2943,15 @@ fn wire(page: &Page) {
         {
             e.prevent_default();
         }
+        meter(|m| m.handled(now()));
     });
     listen(live, "pointermove", |e| {
+        let clock = lag_clock(&e);
         let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
         let (ptr, co) = (ptr_of(p), coalesced(p));
+        if let Some((at, age)) = clock {
+            meter(|m| m.moved(at, age, &ptr, co.len()));
+        }
         with(|a| {
             let App { inp, page, .. } = a;
             inp.moved(page, &ptr, &co);
@@ -3454,6 +3555,21 @@ fn wire(page: &Page) {
             a.page.label_dirty = true;
         });
     });
+
+    // the pen lag meter's Copy button: the readout it belongs to shows only with `?lag=1`
+    listen_id("lagCopy", "click", |_| {
+        let Some(text) = meter(|m| m.copy()) else { return };
+        let say = |t: &'static str| {
+            set_text("lagCopy", t);
+            timeout(1500, || set_text("lagCopy", "Copy"));
+        };
+        let clip = Reflect::get(&win().navigator(), &JsValue::from_str("clipboard")).unwrap_or(JsValue::UNDEFINED);
+        let write = Reflect::get(&clip, &JsValue::from_str("writeText")).ok().and_then(|f| f.dyn_into::<Function>().ok());
+        match write.filter(|_| clip.is_object()).map(|f| f.call1(&clip, &JsValue::from_str(&text))) {
+            Some(Ok(p)) => then(&p, move |_| say("Copied"), move |_| say("Not copied")),
+            _ => say("Not copied"),
+        }
+    });
 }
 
 /// Council G6: a panic leaves [`with`]'s borrow of the app held, so every later event is
@@ -3477,5 +3593,6 @@ pub fn start() {
     conn.engine = "wasm".into();
     let app = Rc::new(RefCell::new(App { conn, inp: Input::default(), page }));
     APP.with(|a| *a.borrow_mut() = Some(app));
+    lag_start();
     with(|a| a.boot());
 }

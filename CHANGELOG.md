@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.3
+
+A way to measure the pen's lag on a real tablet. It changes nothing about how the board draws.
+Page only. The relay and the wire format are unchanged.
+
+- **Pen lag readout, hidden unless asked for.** Open a board with `?lag=1` added to its address
+  and a small box at the bottom left times each stroke of the pen tool, in milliseconds from the
+  moment the browser stamped the touch: when the page got the pen-down, drew the first ink, got
+  the first move and began to follow the line; then how old the moves were when they arrived,
+  and how far apart the frames came. Once a pen has drawn, it sums up the pen's strokes alone.
+- **Copy** puts the readout on the clipboard, with a line of numbers for each of the last 40
+  strokes.
+- **It only measures.** The pen draws straight through the box. The box is written between
+  strokes, never during one, and it does not fade with the toolbar. What it cannot see: any wait
+  before the browser stamps the touch, and the time a drawn frame takes to reach the glass.
+- **Without `?lag=1` nothing is shown and nothing is measured.** The flag stays on the address
+  when the board is shared from that page, and it is never part of a link to share.
+
 ## v0.3.2
 
 Pencil-first fixes, the first part: the eraser, press and hold, and the line ripple. Page only.

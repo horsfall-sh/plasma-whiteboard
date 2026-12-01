@@ -153,6 +153,18 @@ body.edit #bar #swatches { display: contents; }
 }
 #status.ok b { background: #2ecc71; }
 
+/* ---- the pen lag meter (?lag=1) ---- */
+/* Hidden unless the address asks for it. The pen draws straight through it: only its button takes
+   a tap. It stays as it is while a stroke is drawn, so that showing it changes nothing it times.
+   It sits above the map and between the page arrows, cut short where the window is narrow. */
+#lag {
+  position: fixed; left: 56px; bottom: 98px; z-index: 2; pointer-events: none;
+  box-sizing: border-box; max-width: calc(100vw - 112px); overflow: hidden; padding: 6px 8px; border-radius: 8px;
+  background: rgba(20,22,26,.86); color: #e8eaed;
+}
+#lag pre { margin: 0 0 6px; font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+#lag button { pointer-events: auto; min-height: 36px; font-size: 12px; }
+
 /* ---- moving around ---- */
 body.edit.move #live, body:not(.edit) #live, body.space #live { cursor: grab; }
 body.panning #live { cursor: grabbing; }
