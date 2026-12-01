@@ -184,9 +184,11 @@ try {
 }
 
 // Firefox: Chromium here has no font, and gives the readout's text no size. Set in type, on a
-// tablet's window held either way and on a narrow one, the full readout fits.
-const fox = await firefox.launch();
+// tablet's window held either way and on a narrow one, the full readout fits. Where there is no
+// Firefox this half fails as one harness error, and the results above are still printed.
+let fox;
 try {
+  fox = await firefox.launch();
   for (const [name, vp] of [['wide', { width: 1180, height: 740 }], ['tall', { width: 820, height: 1100 }], ['narrow', { width: 400, height: 760 }]]) {
     const ctx = await fox.newContext({ viewport: vp });
     const p = await ctx.newPage(); watch(p, 'F ' + name);
@@ -205,7 +207,7 @@ try {
 } catch (e) {
   errs.push('harness (firefox): ' + e.stack);
 } finally {
-  await fox.close();
+  await fox?.close();
 }
 console.log(res.join('\n'));
 // Browser noise, not the page: the readback warning comes from the pixel reads above, the rest

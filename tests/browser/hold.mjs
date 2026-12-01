@@ -253,9 +253,11 @@ try {
   await browser.close();
 }
 
-// Firefox: bold and italic are behind a hold on the text button
-const fox = await firefox.launch();
+// Firefox: bold and italic are behind a hold on the text button. Where there is no Firefox
+// this half fails as one harness error, and the results above are still printed.
+let fox;
 try {
+  fox = await firefox.launch();
   const ctx = await fox.newContext({ viewport: { width: 1200, height: 800 } });
   const p = await ctx.newPage(); watch(p, 'F');
   await p.goto(BASE + '/');
@@ -302,7 +304,7 @@ try {
 } catch (e) {
   errs.push('harness (firefox): ' + e.stack);
 } finally {
-  await fox.close();
+  await fox?.close();
 }
 console.log(res.join('\n'));
 // Browser noise, not the page: the readback warning comes from the pixel reads above, the rest
