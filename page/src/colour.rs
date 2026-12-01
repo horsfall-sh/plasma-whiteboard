@@ -2,7 +2,7 @@
 //! from the current colour, and a few recent picks. All of it is this viewer's; only the
 //! chosen `#rrggbb` goes on the wire, as every colour always has.
 
-use crate::geom::ERASER_COLOR;
+use crate::geom;
 
 /// The fixed swatches, in toolbar order, with their names.
 pub const SWATCHES: [(&str, &str); 8] = [
@@ -52,8 +52,8 @@ pub fn to_hsv(c: &str) -> Option<(f64, f64, f64)> {
 }
 
 /// The colour at hue `h` (degrees), saturation `s`, value `v`, as lower-case `#rrggbb`. Pure
-/// white comes out a hair off, since the eraser paints `#ffffff` and strokes in it are not
-/// treated as mine to select or move.
+/// white and the palest yellow come out a hair off: `#ffffff` and `#fffffe` are the two
+/// eraser colours ([`geom::eraser`]), and a freehand stroke in either would erase, not draw.
 pub fn from_hsv(h: f64, s: f64, v: f64) -> String {
     let (h, s, v) = (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
     let c = v * s;
@@ -69,7 +69,7 @@ pub fn from_hsv(h: f64, s: f64, v: f64) -> String {
     let m = v - c;
     let q = |t: f64| ((t + m) * 255.0).round().clamp(0.0, 255.0) as u8;
     let out = format!("#{:02x}{:02x}{:02x}", q(r), q(g), q(b));
-    if out == ERASER_COLOR {
+    if geom::eraser(&out).is_some() {
         SWATCHES[7].0.to_string()
     } else {
         out
@@ -153,7 +153,26 @@ mod tests {
         assert_eq!(from_hsv(10.0, 0.0, 1.0), "#fdfdfd");
         let mut p = Picker::default();
         assert_eq!(p.shade_at(0.0, 0.0), "#fdfdfd");
-        assert!(SWATCHES.iter().all(|(c, _)| *c != ERASER_COLOR));
+        assert!(SWATCHES.iter().all(|(c, _)| geom::eraser(c).is_none()));
+    }
+
+    /// A-185: the handwriting-only eraser has a colour of its own, one step from white. The
+    /// picker reaches it at the palest yellow, so that comes out a hair off as well, and no
+    /// corner of the picker gives either eraser colour.
+    #[test]
+    fn no_pick_is_an_eraser_colour() {
+        assert_eq!(from_hsv(60.0, 0.004, 1.0), "#fdfdfd", "would be #fffffe");
+        for h in 0..=360 {
+            for s in 0..=40 {
+                for v in 0..=8 {
+                    let c = from_hsv(f64::from(h), f64::from(s) / 2000.0, 1.0 - f64::from(v) / 1000.0);
+                    assert!(geom::eraser(&c).is_none(), "{h} {s} {v} gives {c}");
+                }
+            }
+        }
+        // one step away on each side is an ordinary colour
+        assert_eq!(from_hsv(60.0, 0.008, 1.0), "#fffffd");
+        assert_eq!(from_hsv(0.0, 0.0, 0.996), "#fefefe");
     }
 
     #[test]

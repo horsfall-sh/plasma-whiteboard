@@ -9,7 +9,7 @@
 //! the canvases, the text box element) is behind [`Host`], called in the order app.js did, so
 //! each handler's branching is tested with a recording host and no browser.
 
-use crate::geom::{self, r5, ERASER_COLOR, ERASER_SCALE, EPS, LINE_HEIGHT, TEXT_SCALE};
+use crate::geom::{self, r5, ERASER_COLOR, ERASER_INK, ERASER_SCALE, EPS, LINE_HEIGHT, TEXT_SCALE};
 use crate::model::Board;
 use crate::geom::Op;
 use crate::proto::{Item, Layer, Out};
@@ -80,6 +80,9 @@ pub struct Pen {
     pub style: Style,
     /// Snap to grid is on (per viewer, never synced).
     pub snap: bool,
+    /// The eraser also erases the shapes, arrows and text under it. Off, it erases handwriting
+    /// only (per viewer, never synced).
+    pub erase_all: bool,
 }
 
 /// The socket as input sees it.
@@ -176,8 +179,10 @@ pub enum Gest {
     Line { pointer: i32, a: End, b: End },
     /// A marquee from empty board; `base` is what was selected before (kept with Shift).
     Marquee { pointer: i32, base: Vec<String>, x0: f64, y0: f64, x1: f64, y1: f64 },
-    /// The selection being dragged.
-    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, ox: f64, oy: f64 },
+    /// The selection being dragged. `corner` is the top-left of its shapes, lines and text,
+    /// which is what lands on the grid when snap is on. A selection of handwriting alone has
+    /// none, and moves freely.
+    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)> },
 }
 
 impl Gest {
@@ -475,7 +480,9 @@ impl Input {
         let c = if ping {
             pen.my_color.clone().unwrap_or_default()
         } else if erase {
-            ERASER_COLOR.to_string()
+            // Which eraser this is rides in its colour: handwriting only, unless the viewer has
+            // asked it to reach into shapes as well.
+            if pen.erase_all { ERASER_COLOR } else { ERASER_INK }.to_string()
         } else {
             color
         };
@@ -1249,7 +1256,7 @@ fn unit_of(it: &Item, path: &[String]) -> Option<String> {
 impl Input {
     /// Whether the select tool may pick `s`: mine, visible, not an eraser stroke.
     fn pickable(h: &impl Host, s: &Item, me: Option<Layer>) -> bool {
-        s.l == me && me.is_some() && s.c != ERASER_COLOR && !h.hidden(s.l)
+        s.l == me && me.is_some() && s.eraser().is_none() && !h.hidden(s.l)
     }
 
     /// My topmost item under board point `(x, y)`.
@@ -1308,8 +1315,9 @@ impl Input {
         h.board().strokes.iter().filter(|s| self.sel.contains(&s.id)).cloned().collect()
     }
 
-    /// Show the selection's box (and `extra`), and tell the toolbar what Group can do.
-    /// The top-left of the selection: box corners and line ends, else outline boxes.
+    /// The top-left of the selection's shapes, lines and text: box corners, line ends and the
+    /// outline boxes of text. Handwriting has no say in it, because handwriting never snaps to
+    /// anything; a selection of handwriting alone has no corner.
     fn sel_corner(&self, h: &mut impl Host) -> Option<(f64, f64)> {
         let mut c: Option<(f64, f64)> = None;
         for s in self.sel_items(h) {
@@ -1322,16 +1330,18 @@ impl Input {
                     Some(p) => (p[0].min(p[2]), p[1].min(p[3])),
                     None => continue,
                 },
-                _ => {
+                None if s.txt.is_some() => {
                     let b = h.bbox(&s);
                     (b[0], b[1])
                 }
+                None => continue,
             };
             c = Some(c.map_or((x, y), |(a, b)| (a.min(x), b.min(y))));
         }
         c
     }
 
+    /// Show the selection's box (and `extra`), and tell the toolbar what Group can do.
     fn show_sel(&mut self, h: &mut impl Host, extra: Overlay) {
         let items = self.sel_items(h);
         self.sel.retain(|id| items.iter().any(|s| &s.id == id));
@@ -1419,8 +1429,8 @@ impl Input {
         } else if !self.sel.contains(&hit.id) {
             self.sel = Self::members(h, &unit);
         }
-        let (ox, oy) = self.sel_corner(h).unwrap_or((x, y));
-        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, ox, oy });
+        let corner = self.sel_corner(h);
+        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner });
         self.show_sel(h, Overlay::default());
     }
 
@@ -1439,8 +1449,11 @@ impl Input {
                 }
                 Overlay { marquee: Some(r), ..Overlay::default() }
             }
-            Gest::MoveSel { sx, sy, dx, dy, ox, oy, .. } => {
-                (*dx, *dy) = Self::snap_by(h, *ox, *oy, x - *sx, y - *sy);
+            Gest::MoveSel { sx, sy, dx, dy, corner, .. } => {
+                (*dx, *dy) = (x - *sx, y - *sy);
+                if let Some((ox, oy)) = *corner {
+                    (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
+                }
                 self.sel_ghost(h, *dx, *dy)
             }
             _ => Overlay::default(),
@@ -1778,7 +1791,7 @@ mod tests {
                 board: Board::default(),
                 view,
                 mine: vec![],
-                pen: Pen { edit: true, me: Some(1), tool: Tool::Pen, color: Some("#111111".into()), my_color: Some("#abcdef".into()), width: 0.004, fill: false, heads: Heads::End, style: Style::default(), snap: false },
+                pen: Pen { edit: true, me: Some(1), tool: Tool::Pen, color: Some("#111111".into()), my_color: Some("#abcdef".into()), width: 0.004, fill: false, heads: Heads::End, style: Style::default(), snap: false, erase_all: false },
                 net: Net { online: true, ready: true, local: false },
                 now: 10_000.0,
                 ids: 0,
@@ -2078,11 +2091,159 @@ mod tests {
         assert!(i.drag.is_none() && i.cur.is_none() && h.log.is_empty());
     }
 
+    // ---- the eraser and handwriting (A-185) ----
+
+    #[test]
+    fn the_eraser_erases_handwriting_only_until_the_viewer_lets_it_into_shapes() {
+        use crate::geom::Erase;
+        for (all, colour, kind) in [(false, ERASER_INK, Erase::Ink), (true, ERASER_COLOR, Erase::All)] {
+            // the eraser tool, and the eraser end of a pen while the pen tool is on
+            for pen_end in [false, true] {
+                let (mut h, mut i) = (Rec::new(), Input::default());
+                h.pen.erase_all = all;
+                h.pen.tool = if pen_end { Tool::Pen } else { Tool::Erase };
+                let p = |x: f64, y: f64| if pen_end { Ptr { button: 5, buttons: 32, ..ptr(Kind::Pen, 4, x, y) } } else { mouse(x, y) };
+                i.down(&mut h, &p(100.0, 100.0));
+                let live = &h.board.live["id1"];
+                assert_eq!((live.c.as_str(), live.w), (colour, h.view.pen_w(0.004 * ERASER_SCALE)));
+                i.moved(&mut h, &p(160.0, 130.0), &[]);
+                i.end(&mut h, &p(160.0, 130.0), true);
+                // which eraser it is goes out in the colour of `b` and `e`, and in nothing else
+                let (f, want) = (h.frames(), format!(r#""c":"{colour}""#));
+                assert!(f[0].starts_with(r#"{"t":"b""#) && f[0].contains(&want), "{f:?}");
+                let e = f.last().unwrap();
+                assert!(e.starts_with(r#"{"t":"e""#) && e.contains(&want) && !e.contains(r#""sh""#), "{f:?}");
+                let done = h.board.strokes.last().unwrap();
+                assert_eq!((done.eraser(), done.c.as_str()), (Some(kind), colour), "into shapes {all}, pen end {pen_end}");
+                assert_eq!(h.pen.color.as_deref(), Some("#111111"), "the pen keeps its own colour");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bucket_never_fills_handwriting() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        // a closed loop drawn by hand: it looks like a box, and it is still handwriting
+        let p = at(&h, x, y);
+        i.down(&mut h, &p);
+        for (cx, cy) in [(x + 0.1, y), (x + 0.1, y + 0.1), (x, y + 0.1), (x, y)] {
+            let p = at(&h, cx, cy);
+            i.moved(&mut h, &p, &[]);
+        }
+        i.end(&mut h, &p, true);
+        let ring = h.board.strokes.last().unwrap().clone();
+        assert!(ring.is_ink() && ring.pts.len() == 5 * 3, "{:?}", ring.pts);
+        let (sent, before) = (h.sent.len(), h.board.strokes.clone());
+        h.pen.tool = Tool::Bucket;
+        h.pen.color = Some("#e53935".into());
+        // inside the loop, and right on its line
+        for (bx, by) in [(x + 0.05, y + 0.05), (x + 0.05, y)] {
+            let p = at(&h, bx, by);
+            i.down(&mut h, &p);
+            i.end(&mut h, &p, true);
+        }
+        assert_eq!(h.sent.len(), sent, "{:?}", h.frames());
+        assert_eq!(h.board.strokes, before);
+    }
+
+    #[test]
+    fn handwriting_goes_where_the_pen_goes_and_is_never_tied_to_a_shape() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        h.pen.snap = true;
+        let s = h.view.grid_step();
+        let on = |v: f64| ((v / s).round() * s - v).abs() < 1e-4;
+        let near = |a: f64, b: f64| (a - b).abs() < 2e-5;
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        drag(&mut h, &mut i, (x, y), (x + 4.0 * s, y + 3.0 * s));
+        let b = h.board.strokes.last().unwrap().clone();
+        assert!(on(b.pts[0]) && on(b.pts[1]), "the box is on the grid: {:?}", b.pts);
+        let sent = h.sent.len();
+        // the pen, from a point on the box's left edge to a point outside it, both off the grid
+        h.pen.tool = Tool::Pen;
+        let (from, to) = ((b.pts[0], b.pts[1] + 0.37 * s), (b.pts[0] - 2.31 * s, b.pts[1] + 5.43 * s));
+        drag(&mut h, &mut i, from, to);
+        let w = h.board.strokes.last().unwrap().clone();
+        let n = w.pts.len();
+        assert!(near(w.pts[0], from.0) && near(w.pts[1], from.1) && near(w.pts[n - 3], to.0) && near(w.pts[n - 2], to.1), "{:?}", w.pts);
+        assert!(!on(w.pts[1]) && !on(w.pts[n - 3]) && !on(w.pts[n - 2]), "nothing snapped: {:?}", w.pts);
+        assert_eq!((w.sh.clone(), w.st.clone(), w.txt.clone()), (None, Style::default(), None), "no shape, no anchor, no group");
+        // on the wire it is a stroke and nothing more
+        let f = h.frames()[sent..].to_vec();
+        assert!(f.last().unwrap().starts_with(r#"{"t":"e""#) && f.iter().all(|m| !m.contains(r#""sh""#)), "{f:?}");
+        // and the box is as it was
+        assert_eq!(h.board.get(&b.id), Some(&b));
+    }
+
+    #[test]
+    fn a_selection_of_handwriting_moves_freely_and_a_shape_in_it_still_lands_on_the_grid() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        h.pen.snap = true;
+        let s = h.view.grid_step();
+        let on = |v: f64| ((v / s).round() * s - v).abs() < 1e-4;
+        let near = |a: f64, b: f64| (a - b).abs() < 2e-5;
+        let (x, y) = mid(&h);
+        // handwriting, off the grid
+        let (hx, hy) = (x + 0.37 * s, y + 0.41 * s);
+        drag(&mut h, &mut i, (hx, hy), (hx + 2.0 * s, hy + s));
+        let w = h.board.strokes.last().unwrap().clone();
+        // taken by its middle with the select tool, it goes exactly as far as the pointer does
+        h.pen.tool = Tool::Select;
+        let (gx, gy, dx, dy) = (hx + s, hy + 0.5 * s, 1.29 * s, 2.63 * s);
+        drag(&mut h, &mut i, (gx, gy), (gx + dx, gy + dy));
+        let w2 = h.board.strokes.last().unwrap().clone();
+        assert!(w2.id != w.id && w2.is_ink(), "{w2:?}");
+        assert!(near(w2.pts[0] - w.pts[0], dx) && near(w2.pts[1] - w.pts[1], dy), "moved freely: {:?} to {:?}", w.pts, w2.pts);
+        assert!(!on(w2.pts[0]) && !on(w2.pts[1]), "and not onto the grid: {:?}", w2.pts);
+        // a box beside it, placed on the grid; one marquee takes both
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        drag(&mut h, &mut i, (x + 8.0 * s, y), (x + 11.0 * s, y + 2.0 * s));
+        let b = h.board.strokes.last().unwrap().clone();
+        assert!(on(b.pts[0]) && on(b.pts[1]), "{:?}", b.pts);
+        h.pen.tool = Tool::Select;
+        h.now += 1000.0;
+        drag(&mut h, &mut i, (x - 2.0 * s, y - 2.0 * s), (x + 13.0 * s, y + 7.0 * s));
+        assert_eq!(i.sel.len(), 2, "the marquee holds the handwriting and the box");
+        // dragged by the box, off the grid: the box's corner lands on the grid, where before the
+        // corner of the whole selection did, and the handwriting keeps its place beside the box
+        h.now += 1000.0;
+        let (gx, gy) = (b.pts[0] + 1.5 * s, b.pts[1] + s);
+        drag(&mut h, &mut i, (gx, gy), (gx - 2.37 * s, gy + 1.21 * s));
+        let b2 = h.board.strokes.iter().find(|t| t.sh.is_some()).unwrap().clone();
+        let w3 = h.board.strokes.iter().find(|t| t.is_ink()).unwrap().clone();
+        assert!(b2.id != b.id && w3.id != w2.id, "both moved");
+        assert!(on(b2.pts[0]) && on(b2.pts[1]) && (b2.pts[0] - b.pts[0]).abs() > s, "the box moved on the grid: {:?}", b2.pts);
+        assert!(near(w3.pts[0] - b2.pts[0], w2.pts[0] - b.pts[0]) && near(w3.pts[1] - b2.pts[1], w2.pts[1] - b.pts[1]), "side by side as before");
+    }
+
+    #[test]
+    fn the_select_tool_never_picks_an_eraser_stroke_and_a_white_shape_is_a_shape() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let rub = |id: &str, c: &str, y: f64| Item { id: id.into(), l: Some(1), c: c.into(), w: 0.024, pts: vec![x, y, 0.5, x + 0.1, y, 0.5], ..Item::default() };
+        h.board.insert(rub("r1", ERASER_INK, y));
+        h.board.insert(rub("r2", "#FFFFFF", y + 0.1)); // an old board's eraser, in another client's spelling
+        h.pen.tool = Tool::Select;
+        click(&mut h, &mut i, x + 0.05, y, false);
+        click(&mut h, &mut i, x + 0.05, y + 0.1, false);
+        assert!(i.sel.is_empty(), "a click on either picks nothing");
+        h.now += 1000.0;
+        drag(&mut h, &mut i, (x - 0.05, y - 0.05), (x + 0.2, y + 0.2));
+        assert!(i.sel.is_empty(), "nor does a marquee around both");
+        i.key(&mut h, Key::Delete);
+        assert!(h.sent.is_empty() && h.board.has("r1") && h.board.has("r2"));
+        // white is a colour like any other on a shape, so a white box is picked
+        h.board.insert(Item { id: "box".into(), l: Some(1), c: "#ffffff".into(), w: 0.004, pts: vec![x + 0.3, y, 0.5, x + 0.4, y + 0.1, 0.5], sh: Some(Shape::Box { kind: BoxKind::Rect, fill: false, n: "n1".into() }), ..Item::default() });
+        click(&mut h, &mut i, x + 0.35, y + 0.05, false);
+        assert_eq!(i.sel, ["box"]);
+    }
+
     #[test]
     fn eraser_and_ping() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         i.down(&mut h, &Ptr { button: 5, ..ptr(Kind::Pen, 4, 10.0, 10.0) });
-        assert_eq!(h.board.live["id1"].c, ERASER_COLOR);
+        assert_eq!(h.board.live["id1"].c, ERASER_INK);
         assert_eq!(h.board.live["id1"].w, h.view.pen_w(0.004 * ERASER_SCALE));
         // ping: drawn here only, sent whole at the end, then back to the pen
         let (mut h, mut i) = (Rec::new(), Input::default());

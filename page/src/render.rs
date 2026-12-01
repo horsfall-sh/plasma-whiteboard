@@ -1,16 +1,21 @@
-//! Drawing: the two stacked canvases and the time-sliced redraw, from app.js's rendering
-//! section.
+//! Drawing: the stacked canvases and the time-sliced redraw, from app.js's rendering section.
 //!
-//! `base` holds finished items and `live` holds strokes in progress. A finished item is stamped
-//! onto `base` once, so the cost of drawing stays flat however full the board gets. When the
-//! whole of `base` must be redrawn (undo, hide, a delete on a full board), the redraw goes to a
-//! spare canvas a few milliseconds per frame and is copied over when it is complete, so the
-//! board never flashes empty.
+//! Finished items live on two canvases (A-185): `base` holds the diagram (shapes, arrows and
+//! text) and `ink`, above it, holds the handwriting. `live`, on top, holds strokes in
+//! progress. A finished item is stamped onto its canvas once, so the cost of drawing stays
+//! flat however full the board gets. When the finished canvases must be redrawn (undo, hide, a
+//! delete on a full board), the redraw goes to spare canvases a few milliseconds per frame and
+//! is copied over when it is complete, so the board never flashes empty.
+//!
+//! An eraser stroke erases: it removes what is on a canvas and never paints ([`draw_item`]).
+//! The paper and its grid are not on a canvas at all, so no eraser can reach them, and the
+//! diagram being a canvas of its own is what lets an eraser take the handwriting off a shape
+//! and leave the shape whole.
 //!
 //! Drawing goes through [`Surface`], which the browser's 2D context implements, so the order of
 //! the calls is tested without a browser.
 
-use crate::geom::{self, Op};
+use crate::geom::{self, Erase, Op};
 use crate::model::Live;
 use crate::proto::Item;
 use crate::view::{View, V};
@@ -41,6 +46,9 @@ pub trait Surface {
     fn text(&mut self, font: &str, c: &str, lines: &[(String, f64, f64)]);
     /// The width in px of `line` in `font`, leaving the context's font as it was.
     fn measure(&mut self, font: &str, line: &str) -> f64;
+    /// Erase instead of draw. While on, whatever is drawn removes what the canvas holds under
+    /// it, whatever its colour (`destination-out`); off is ordinary drawing again.
+    fn erase(&mut self, on: bool);
 }
 
 /// Each item's bounding box, worked out once: items never change. JavaScript kept it on the
@@ -129,26 +137,116 @@ pub fn draw_full(ctx: &mut impl Surface, s: &Item, view: &View, cull: Option<V>,
     }
 }
 
+/// A finished item, on the canvas it belongs to (A-185): `diagram` for a shape, an arrow or
+/// text, `ink` for handwriting. An eraser stroke paints on neither. It erases the handwriting
+/// under it, and the diagram too only when it is the kind that reaches into shapes
+/// ([`Erase::All`]); the handwriting-only eraser makes no call on `diagram` at all.
+///
+/// Items are replayed in board order, so on each canvas an eraser removes what was drawn
+/// before it and nothing drawn after.
+pub fn draw_item(
+    diagram: &mut impl Surface,
+    ink: &mut impl Surface,
+    s: &Item,
+    view: &View,
+    cull: Option<V>,
+    bounds: &mut Bounds,
+    scene: &Scene,
+) {
+    let Some(kind) = s.eraser() else {
+        if s.is_ink() {
+            draw_full(ink, s, view, cull, bounds, scene);
+        } else {
+            draw_full(diagram, s, view, cull, bounds, scene);
+        }
+        return;
+    };
+    ink.erase(true);
+    draw_full(ink, s, view, cull, bounds, scene);
+    ink.erase(false);
+    if kind == Erase::All {
+        diagram.erase(true);
+        draw_full(diagram, s, view, cull, bounds, scene);
+        diagram.erase(false);
+    }
+}
+
+/// The outline of a live stroke's points added since the last call.
+fn new_ops(s: &Live, bw: f64) -> Vec<Op> {
+    let n = s.pts.len() / 3;
+    let mut ops = vec![];
+    if s.drawn == 0 && n >= 1 {
+        ops.push(geom::dot(&s.pts, s.w, bw));
+    }
+    for i in s.drawn.max(1)..n {
+        ops.extend(geom::seg(&s.pts, s.w, bw, i));
+    }
+    ops
+}
+
 /// `drawNew(s)`: the points of a live stroke added since the last call. A hidden layer's
 /// stroke is counted as drawn without being drawn.
 pub fn draw_new(ctx: &mut impl Surface, s: &mut Live, bw: f64, hidden: bool) {
-    let n = s.pts.len() / 3;
     if !hidden {
         ctx.prep(&s.c);
-        if s.drawn == 0 && n >= 1 {
-            ctx.op(&geom::dot(&s.pts, s.w, bw));
+        for op in new_ops(s, bw) {
+            ctx.op(&op);
         }
-        for i in s.drawn.max(1)..n {
-            for op in geom::seg(&s.pts, s.w, bw, i) {
-                ctx.op(&op);
+    }
+    s.drawn = s.pts.len() / 3;
+}
+
+/// The points of a live eraser stroke added since the last call, erased from the finished
+/// canvases as [`draw_item`] will erase the whole stroke once it is finished: an eraser in
+/// progress removes what is under the pen at once and is never drawn on the live canvas.
+pub fn erase_new(diagram: &mut impl Surface, ink: &mut impl Surface, s: &mut Live, kind: Erase, bw: f64, hidden: bool) {
+    if !hidden {
+        let ops = new_ops(s, bw);
+        if !ops.is_empty() {
+            rub(ink, &s.c, &ops);
+            if kind == Erase::All {
+                rub(diagram, &s.c, &ops);
             }
         }
     }
-    s.drawn = n;
+    s.drawn = s.pts.len() / 3;
+}
+
+/// Erase `ops` from one canvas, leaving it drawing again.
+fn rub(ctx: &mut impl Surface, c: &str, ops: &[Op]) {
+    ctx.erase(true);
+    ctx.prep(c);
+    for op in ops {
+        ctx.op(op);
+    }
+    ctx.erase(false);
+}
+
+/// The new points of a live stroke, wherever they belong: an ordinary stroke is drawn on
+/// `live`, an eraser erases from the finished canvases. Says whether it erased.
+pub fn draw_live(
+    live: &mut impl Surface,
+    diagram: &mut impl Surface,
+    ink: &mut impl Surface,
+    s: &mut Live,
+    bw: f64,
+    hidden: bool,
+) -> bool {
+    match geom::eraser(&s.c) {
+        Some(kind) => {
+            erase_new(diagram, ink, s, kind, bw, hidden);
+            !hidden
+        }
+        None => {
+            draw_new(live, s, bw, hidden);
+            false
+        }
+    }
 }
 
 /// `redrawLive`, less the pings (the caller draws those after): the live canvas from scratch at
-/// the current view.
+/// the current view. An eraser in progress is not on the live canvas (it has already erased
+/// from the finished ones), so it is passed over and keeps its place.
 pub fn redraw_live<'a>(
     ctx: &mut impl Surface,
     view: &View,
@@ -158,9 +256,31 @@ pub fn redraw_live<'a>(
     ctx.set_matrix(view.ctx_transform(view.cur()));
     ctx.wipe();
     for s in live {
+        if geom::eraser(&s.c).is_some() {
+            continue;
+        }
         s.drawn = 0;
         let h = hidden(s);
         draw_new(ctx, s, view.bw, h);
+    }
+}
+
+/// After the finished canvases were redrawn: every eraser stroke still in progress erases from
+/// them again, from its first point. A redraw replays finished items only, so without this an
+/// eraser that is half way across the board would give back what it had erased.
+pub fn erase_live_again<'a>(
+    diagram: &mut impl Surface,
+    ink: &mut impl Surface,
+    live: impl IntoIterator<Item = &'a mut Live>,
+    bw: f64,
+    hidden: impl Fn(&Live) -> bool,
+) {
+    for s in live {
+        if let Some(kind) = geom::eraser(&s.c) {
+            s.drawn = 0;
+            let h = hidden(s);
+            erase_new(diagram, ink, s, kind, bw, h);
+        }
     }
 }
 
@@ -305,9 +425,6 @@ impl Surface for CanvasRenderingContext2d {
             Op::Ellipse(x, y, rx, ry) => {
                 let _ = self.ellipse(x, y, rx, ry, 0.0, 0.0, std::f64::consts::TAU);
             }
-            Op::Arc(x, y, r, a0, a1, ccw) => {
-                let _ = self.arc_with_anticlockwise(x, y, r, a0, a1, ccw);
-            }
             Op::Alpha(a) => self.set_global_alpha(a),
             Op::Dash(d, g) => {
                 let a = js_sys::Array::new();
@@ -340,6 +457,12 @@ impl Surface for CanvasRenderingContext2d {
         let w = self.measure_text(line).map(|m| m.width()).unwrap_or(0.0);
         self.restore();
         w
+    }
+
+    fn erase(&mut self, on: bool) {
+        // Every clone of a context is the one context, so this is never left on: whoever
+        // draws next (a stamped item, a blit) must find it drawing.
+        let _ = self.set_global_composite_operation(if on { "destination-out" } else { "source-over" });
     }
 }
 
@@ -381,6 +504,9 @@ mod tests {
         fn measure(&mut self, _font: &str, line: &str) -> f64 {
             self.0.push(format!("measure {line}"));
             line.chars().count() as f64 * 50.0 // 0.5 of the size per character
+        }
+        fn erase(&mut self, on: bool) {
+            self.0.push(format!("erase {}", if on { "on" } else { "off" }));
         }
     }
 
@@ -448,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn two_crossing_connectors_draw_exactly_one_hop() {
+    fn two_crossing_connectors_ripple_once_and_only_when_the_viewer_asks() {
         use crate::shape::Shape;
         let sh = |v: serde_json::Value| Shape::from_value(&v);
         let mk = |id: &str, pts: Vec<f64>, v| Item { sh: sh(v), ..stroke(id, pts) };
@@ -460,15 +586,28 @@ mod tests {
         let ad = mk("ad", vec![0.0; 6], serde_json::json!({"k": "line", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nD", "s": 3, "t": 0.5}}));
         let cb = mk("cb", vec![0.0; 6], serde_json::json!({"k": "line", "a": {"n": "nC", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.5}}));
         let items = [a, b, c, d, ad, cb];
-        let scene = Scene::build(&items, |_| false);
         let v = view();
-        let mut r = Rec::default();
-        for it in &items {
-            draw_full(&mut r, it, &v, Some(v.cur()), &mut Bounds::default(), &scene);
+        let drawn = |scene: &Scene| {
+            let mut r = Rec::default();
+            for it in &items {
+                draw_full(&mut r, it, &v, Some(v.cur()), &mut Bounds::default(), scene);
+            }
+            r.0
+        };
+        let curves = |log: &[String]| log.iter().filter(|c| c.starts_with("Bezier")).count();
+        // a scene draws no ripple until the viewer turns it on (A-185): two plain lines cross
+        let mut scene = Scene::build(&items, |_| false);
+        let plain = drawn(&scene);
+        assert_eq!(curves(&plain), 0, "{plain:#?}");
+        // on: the later line alone ripples, once: one rise and one fall
+        scene.hop = true;
+        let rippled = drawn(&scene);
+        assert_eq!(curves(&rippled), 2, "{rippled:#?}");
+        assert_eq!(rippled.len(), plain.len() + 3, "a line to the ripple, up and down: nothing else changes");
+        for log in [&plain, &rippled] {
+            assert_eq!(log.iter().filter(|c| c.starts_with("Ellipse")).count(), 1);
+            assert_eq!(log.iter().filter(|c| *c == "Fill").count(), 1 + 2, "the filled box and two heads");
         }
-        assert_eq!(r.0.iter().filter(|c| c.starts_with("Arc")).count(), 1, "{:#?}", r.0);
-        assert_eq!(r.0.iter().filter(|c| c.starts_with("Ellipse")).count(), 1);
-        assert_eq!(r.0.iter().filter(|c| *c == "Fill").count(), 1 + 2, "the filled box and two heads");
     }
 
     #[test]
@@ -501,6 +640,224 @@ mod tests {
         assert_eq!(r.0[..2], [format!("T{:?}", v.ctx_transform(v.cur())), "wipe".to_string()]);
         assert_eq!(r.0.len(), 4, "a's prep and dot; b hidden");
         assert_eq!((a.drawn, b.drawn), (1, 1));
+    }
+
+    const WAVE: [f64; 9] = [0.1, 0.1, 0.5, 0.2, 0.15, 0.5, 0.3, 0.1, 0.5];
+
+    /// An eraser stroke of colour `c` over [`WAVE`], as wide as the eraser is.
+    fn rubber(id: &str, c: &str) -> Item {
+        Item { c: c.into(), w: 0.002 * geom::ERASER_SCALE, ..stroke(id, WAVE.to_vec()) }
+    }
+
+    /// What `draw_full` alone calls for one item, with no culling.
+    fn full(s: &Item) -> Vec<String> {
+        let mut r = Rec::default();
+        draw_full(&mut r, s, &view(), None, &mut Bounds::default(), &Scene::default());
+        r.0
+    }
+
+    /// The calls of a log that put colour on its canvas: every call made while not erasing.
+    fn painted(log: &[String]) -> Vec<&String> {
+        let mut erasing = false;
+        let mut out = vec![];
+        for c in log {
+            match c.as_str() {
+                "erase on" => erasing = true,
+                "erase off" => erasing = false,
+                _ if !erasing => out.push(c),
+                _ => {}
+            }
+        }
+        assert!(!erasing, "a canvas was left erasing: {log:?}");
+        out
+    }
+
+    /// `items` replayed in order through [`draw_item`]: what the diagram and the ink canvas saw.
+    fn route(items: &[Item]) -> (Vec<String>, Vec<String>) {
+        let v = view();
+        let scene = Scene::build(items, |_| false);
+        let (mut diagram, mut ink) = (Rec::default(), Rec::default());
+        let mut b = Bounds::default();
+        for it in items {
+            draw_item(&mut diagram, &mut ink, it, &v, Some(v.cur()), &mut b, &scene);
+        }
+        (diagram.0, ink.0)
+    }
+
+    /// A filled box, a free arrow and a text, each in colour `c`.
+    fn diagram_items(c: &str) -> [Item; 3] {
+        use crate::shape::Shape;
+        let sh = |j: serde_json::Value| Shape::from_value(&j);
+        let boxed = Item {
+            c: c.into(),
+            sh: sh(serde_json::json!({"k": "rect", "n": "n1", "f": true})),
+            ..stroke("box", vec![0.1, 0.1, 0.5, 0.3, 0.3, 0.5])
+        };
+        let arrow = Item {
+            c: c.into(),
+            sh: sh(serde_json::json!({"k": "line", "h": "end"})),
+            ..stroke("arrow", vec![0.4, 0.1, 0.5, 0.6, 0.3, 0.5])
+        };
+        let text = Item { c: c.into(), txt: Some("hi".into()), w: 0.02, ..stroke("text", vec![0.1, 0.5, 0.5]) };
+        assert!(boxed.sh.is_some() && arrow.sh.is_some());
+        [boxed, arrow, text]
+    }
+
+    #[test]
+    fn handwriting_goes_on_the_ink_canvas_and_shapes_arrows_and_text_on_the_diagram() {
+        let pen = stroke("pen", WAVE.to_vec());
+        let (diagram, ink) = route(&[pen.clone()]);
+        assert!(diagram.is_empty(), "handwriting makes no call on the diagram");
+        assert_eq!(ink, full(&pen));
+        // the diagram is the diagram whatever its colour: a white box is a box, never an eraser
+        for c in ["#d63031", geom::ERASER_COLOR, geom::ERASER_INK] {
+            for it in diagram_items(c) {
+                let (diagram, ink) = route(&[it.clone()]);
+                assert!(ink.is_empty(), "{} {c}", it.id);
+                assert!(!diagram.is_empty(), "{} {c}", it.id);
+                assert_eq!(painted(&diagram).len(), diagram.len(), "{} {c}: drawn, nothing erased", it.id);
+            }
+        }
+    }
+
+    /// The bug v0.4 fixes (A-185): the eraser used to PAINT white. That covered the grid, which
+    /// is not on a canvas at all but under them, and every shape, arrow and text. An eraser now
+    /// paints nothing, so nothing of it can cover the grid, and the eraser that erases
+    /// handwriting only makes no call on the diagram canvas.
+    #[test]
+    fn the_eraser_erases_handwriting_and_paints_nothing_so_the_grid_and_the_diagram_stay() {
+        let before = stroke("before", WAVE.to_vec());
+        let rub = rubber("rub", geom::ERASER_INK);
+        let after = stroke("after", vec![0.1, 0.2, 0.5, 0.3, 0.2, 0.5]);
+        let [boxed, arrow, text] = diagram_items("#0984e3");
+        let board = [boxed.clone(), before.clone(), arrow.clone(), rub.clone(), text.clone(), after.clone()];
+        let (diagram, ink) = route(&board);
+        let (untouched, none) = route(&[boxed, arrow, text]);
+        assert!(none.is_empty());
+        assert_eq!(diagram, untouched, "the diagram is drawn as if the eraser was never there");
+        // the ink canvas: what was written before, the eraser between its two switches, what came after
+        let mut want = full(&before);
+        want.push("erase on".into());
+        want.extend(full(&rub));
+        want.push("erase off".into());
+        want.extend(full(&after));
+        assert_eq!(ink, want);
+        assert_eq!(painted(&ink).len(), full(&before).len() + full(&after).len(), "the eraser paints nothing");
+        // upper case on the wire is the same eraser
+        let (diagram, ink) = route(&[rubber("rub", "#FFFFFE")]);
+        assert!(diagram.is_empty());
+        assert!(painted(&ink).is_empty() && ink.len() > 2);
+    }
+
+    #[test]
+    fn the_eraser_that_reaches_into_shapes_erases_both_canvases_and_still_paints_nothing() {
+        for c in [geom::ERASER_COLOR, "#FFFFFF"] {
+            let rub = rubber("rub", c);
+            let mut want = vec!["erase on".to_string()];
+            want.extend(full(&rub));
+            want.push("erase off".into());
+            assert!(want.len() > 3, "the eraser stroke has an outline");
+            let (diagram, ink) = route(&[rub]);
+            assert_eq!(ink, want, "{c}");
+            assert_eq!(diagram, want, "{c}");
+            assert!(painted(&ink).is_empty() && painted(&diagram).is_empty(), "{c}");
+        }
+        // an eraser that draws nothing (off the screen, or too short) still leaves both drawing
+        let far = Item { pts: vec![1.9, 1.0, 0.5], ..rubber("far", geom::ERASER_COLOR) };
+        let short = Item { pts: vec![0.1, 0.2], ..rubber("short", geom::ERASER_COLOR) };
+        for it in [far, short] {
+            let (diagram, ink) = route(&[it]);
+            assert_eq!(ink, ["erase on", "erase off"]);
+            assert_eq!(diagram, ["erase on", "erase off"]);
+        }
+    }
+
+    fn live(id: &str, c: &str, pts: &[f64]) -> Live {
+        Live { id: id.into(), l: Some(1), c: c.into(), w: 0.012, pts: pts.to_vec(), drawn: 0 }
+    }
+
+    /// `ops` between the two switches, as one canvas is erased.
+    fn rubbed(c: &str, ops: Vec<Op>) -> Vec<String> {
+        let mut want = vec!["erase on".to_string(), format!("prep {c}")];
+        want.extend(ops.iter().map(|o| format!("{o:?}")));
+        want.push("erase off".into());
+        want
+    }
+
+    #[test]
+    fn a_live_eraser_erases_as_it_goes_and_is_never_drawn_on_the_live_canvas() {
+        let bw = 1000.0;
+        for (c, reaches) in [(geom::ERASER_INK, false), (geom::ERASER_COLOR, true), ("#FFFFFE", false)] {
+            let mut s = live("e", c, &WAVE[..3]);
+            let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
+            assert!(draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false), "{c}: it erased");
+            let dot = rubbed(c, vec![geom::dot(&s.pts, s.w, bw)]);
+            assert!(top.0.is_empty(), "{c}: nothing on the live canvas");
+            assert_eq!(ink.0, dot, "{c}");
+            assert_eq!(diagram.0, if reaches { dot } else { vec![] }, "{c}");
+            assert_eq!(s.drawn, 1);
+
+            s.pts.extend(&WAVE[3..]);
+            let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
+            assert!(draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false));
+            let segs = rubbed(c, (1..3).flat_map(|i| geom::seg(&s.pts, s.w, bw, i)).collect());
+            assert!(top.0.is_empty());
+            assert_eq!(ink.0, segs, "{c}: the two new pieces, no dot again");
+            assert_eq!(diagram.0, if reaches { segs } else { vec![] }, "{c}");
+            assert_eq!(s.drawn, 3, "one step, however many canvases were erased");
+
+            // nothing new: no call at all
+            let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
+            draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false);
+            assert!(top.0.is_empty() && diagram.0.is_empty() && ink.0.is_empty());
+
+            // a hidden layer's eraser erases nothing, and says so
+            s.pts.extend([0.4, 0.2, 0.5]);
+            assert!(!draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, true));
+            assert!(top.0.is_empty() && diagram.0.is_empty() && ink.0.is_empty());
+            assert_eq!(s.drawn, 4, "hidden still counts as drawn");
+        }
+        // an ordinary stroke is drawn on the live canvas and touches neither finished canvas
+        let mut s = live("p", "#111111", &WAVE[..3]);
+        let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
+        assert!(!draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false));
+        assert_eq!(top.0, ["prep #111111".to_string(), format!("{:?}", geom::dot(&s.pts, s.w, bw))]);
+        assert!(diagram.0.is_empty() && ink.0.is_empty());
+    }
+
+    #[test]
+    fn redraw_live_passes_over_an_eraser_in_progress() {
+        let v = view();
+        let mut pen = live("p", "#111111", &WAVE[..3]);
+        let mut rub = Live { drawn: 2, ..live("e", geom::ERASER_INK, &WAVE) };
+        let mut all = Live { drawn: 3, ..live("f", geom::ERASER_COLOR, &WAVE) };
+        let mut r = Rec::default();
+        redraw_live(&mut r, &v, [&mut rub, &mut pen, &mut all], |_| false);
+        assert_eq!(r.0.len(), 4, "the matrix, the wipe, the pen's prep and dot: {:?}", r.0);
+        assert_eq!(r.0[2], "prep #111111");
+        assert!(painted(&r.0).len() == 4, "no erasing on the live canvas");
+        assert_eq!((pen.drawn, rub.drawn, all.drawn), (1, 2, 3), "an eraser keeps its place");
+    }
+
+    #[test]
+    fn erasers_in_progress_erase_again_from_their_first_point_after_a_redraw() {
+        let bw = 1000.0;
+        let mut pen = Live { drawn: 1, ..live("p", "#111111", &WAVE) };
+        let mut rub = Live { drawn: 3, ..live("e", geom::ERASER_INK, &WAVE) };
+        let mut all = Live { drawn: 3, ..live("f", geom::ERASER_COLOR, &WAVE[..6]) };
+        let mut gone = Live { l: Some(2), drawn: 1, ..live("g", geom::ERASER_COLOR, &WAVE) };
+        let whole = |s: &Live| {
+            let n = s.pts.len() / 3;
+            let mut ops = vec![geom::dot(&s.pts, s.w, bw)];
+            ops.extend((1..n).flat_map(|i| geom::seg(&s.pts, s.w, bw, i)));
+            rubbed(&s.c, ops)
+        };
+        let (want_rub, want_all) = (whole(&rub), whole(&all));
+        let (mut diagram, mut ink) = (Rec::default(), Rec::default());
+        erase_live_again(&mut diagram, &mut ink, [&mut pen, &mut rub, &mut all, &mut gone], bw, |s| s.l == Some(2));
+        assert_eq!(ink.0, [want_rub, want_all.clone()].concat(), "both erasers, whole, in order");
+        assert_eq!(diagram.0, want_all, "only the one that reaches into shapes");
+        assert_eq!((pen.drawn, rub.drawn, all.drawn, gone.drawn), (1, 3, 2, 3), "the pen is not touched; hidden counts");
     }
 
     /// A clock that moves `per` ms each time it is read.

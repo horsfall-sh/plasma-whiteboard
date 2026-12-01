@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.4 (unreleased)
+
+Pencil-first fixes, the first part: the eraser, press and hold, and the line ripple. Page only.
+The relay is unchanged, and the wire format gains one thing, a second eraser colour (see
+"Eraser strokes" in PROTOCOL.md).
+
+- **The eraser rubs out handwriting only.** Shapes, arrows and text stay whole under it, and it
+  can no longer erase the grid (it could: it painted white over everything). Handwriting is now a
+  layer of its own, drawn over the diagram, so a shape no longer covers handwriting that was
+  there first, and an eraser takes away what was drawn instead of painting over it.
+- **Also erase into shapes:** hold the eraser for this switch. It is off by default, it is yours
+  alone, and it lasts until the page is reloaded. On, the eraser also takes the shapes, arrows
+  and text under it, and still never the grid. The eraser button is tinted while it is on.
+- **Eraser marks from before v0.4** go on erasing what they erased, shapes included, and now let
+  the grid show through.
+- **The eraser sits beside Undo.**
+- **Hold a tool for its options.** A press that rests on a tool for 0.4 s opens that tool's
+  options: the eraser's switch, bold and italic on Text, and the line style menu. A tap picks the
+  tool as before. A right click opens the same options.
+- **Bold and italic** have left the main toolbar: hold the Text button. Ctrl/Cmd+B and
+  Ctrl/Cmd+I work as before.
+- **Crossing lines are drawn plain.** The hop is now a switch in the line style menu, "Ripple
+  where lines cross", off by default and remembered in that browser. On, the later line gets a
+  small ripple at the crossing in place of the semicircle. It is drawing only, and only you see
+  it.
+- **Handwriting takes no part in the diagram.** The paint bucket fills shapes only. Handwriting
+  never snaps to the grid: moved alone it goes where it is dragged, and moved with shapes it
+  keeps its place beside them while they land on the grid.
+
 ## v0.3.1 (unreleased)
 
 The line section of the toolbar is three buttons, each with its own menu. Page only: the wire

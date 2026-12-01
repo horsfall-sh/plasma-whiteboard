@@ -1,10 +1,13 @@
-//! The toolbar's line section, read straight from `web/index.html`: thickness, arrowheads and
+//! The toolbar, read straight from `web/index.html`. Its line section: thickness, arrowheads and
 //! line style are three buttons side by side, each opening its own menu, and new arrows start
-//! with a head at the end.
+//! with a head at the end. And what v0.4 moved: the eraser sits beside Undo, a tool's options are
+//! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
 
+use wb_page::hold::{menu_of, HOLDS, MENUS};
 use wb_page::shape::{Dash, Heads};
 
 const HTML: &str = include_str!("../../web/index.html");
+const CSS: &str = include_str!("../../web/app.css");
 
 /// The text of the element that opens with `open` (up to its matching `close`).
 fn block<'a>(open: &str, close: &str) -> &'a str {
@@ -15,6 +18,33 @@ fn block<'a>(open: &str, close: &str) -> &'a str {
 
 fn menu(id: &str) -> &'static str {
     block(&format!("<div id=\"{id}\""), "</div>")
+}
+
+/// The opening tag of the menu with this id.
+fn menu_tag(id: &str) -> &'static str {
+    block(&format!("<div id=\"{id}\""), ">")
+}
+
+/// The toolbar. Nothing in it is a `div`, so it ends at the first one that closes.
+fn bar() -> &'static str {
+    block("<div id=\"bar\"", "</div>")
+}
+
+/// The ids of the toolbar's buttons, in the order they are shown.
+fn bar_ids() -> Vec<&'static str> {
+    buttons(bar()).into_iter().filter_map(|b| attr(b, "id")).collect()
+}
+
+/// The toolbar button with this id.
+fn bar_button(id: &str) -> &'static str {
+    buttons(bar()).into_iter().find(|b| attr(b, "id") == Some(id)).unwrap_or_else(|| panic!("{id} is not on the bar"))
+}
+
+/// The body of the CSS rule that opens with exactly this selector at the start of a line.
+fn rule(selector: &str) -> &'static str {
+    let open = format!("\n{selector} {{");
+    let i = CSS.find(&open).unwrap_or_else(|| panic!("no rule for {selector}")) + open.len();
+    &CSS[i..i + CSS[i..].find('}').unwrap()]
 }
 
 /// Each `<button ...>...</button>` in `s`.
@@ -89,7 +119,8 @@ fn arrowheads_default_to_end_and_the_icon_starts_on_it() {
 
 #[test]
 fn line_style_menu_and_its_icon_show_solid_dashed_dotted() {
-    let items = buttons(menu("dashMenu"));
+    // the styles are the menu's radio items; the switch that follows them is not a style
+    let items: Vec<_> = buttons(menu("dashMenu")).into_iter().filter(|b| attr(b, "role") == Some("menuitemradio")).collect();
     let got: Vec<_> = items.iter().map(|b| label(b)).collect();
     assert_eq!(got, ["Solid", "Dashed", "Dotted"]);
     for b in &items {
@@ -99,4 +130,112 @@ fn line_style_menu_and_its_icon_show_solid_dashed_dotted() {
     let btn = svg(block("<button type=\"button\" id=\"dashBtn\"", "</button>"));
     let dashes: Vec<_> = btn.match_indices("<path").map(|(i, _)| attr(&btn[i..i + btn[i..].find("/>").unwrap()], "stroke-dasharray")).collect();
     assert_eq!(dashes, [None, Some("4 4"), Some("0 4")]);
+}
+
+#[test]
+fn the_eraser_sits_right_beside_undo() {
+    let ids = bar_ids();
+    let at = ids.iter().position(|&i| i == "eraser").expect("the eraser is on the bar");
+    assert_eq!(ids.get(at + 1), Some(&"undo"), "Undo comes straight after the eraser: {ids:?}");
+    // and nothing is between the two, not even a separator
+    let bar = bar();
+    let end = bar.find(" id=\"eraser\"").unwrap();
+    let end = end + bar[end..].find("</button>").unwrap() + 9;
+    assert!(bar[end..].trim_start().starts_with("<button type=\"button\" id=\"undo\""), "something sits between the eraser and Undo");
+}
+
+#[test]
+fn the_eraser_has_one_option_behind_a_hold_and_it_starts_off() {
+    assert_eq!(menu_of("eraser"), Some("eraserMenu"), "holding the eraser opens its options");
+    let items = buttons(menu("eraserMenu"));
+    let got: Vec<_> = items.iter().map(|b| (attr(b, "id").unwrap(), label(b))).collect();
+    assert_eq!(got, [("eraseAllBtn", "Also erase into shapes")]);
+    assert_eq!(attr(items[0], "role"), Some("menuitemcheckbox"), "a switch");
+    assert_eq!(attr(items[0], "aria-checked"), Some("false"), "off, so the eraser rubs out handwriting only");
+    assert!(!bar_ids().contains(&"eraseAllBtn"), "the switch is not on the bar");
+}
+
+#[test]
+fn text_styles_are_behind_a_hold_on_the_text_button_and_off_the_bar() {
+    let ids = bar_ids();
+    assert!(ids.contains(&"textBtn"));
+    assert!(!ids.contains(&"boldBtn") && !ids.contains(&"italicBtn"), "no style button is left on the bar: {ids:?}");
+    assert_eq!(menu_of("textBtn"), Some("textMenu"), "holding the text button opens the styles");
+    let items = buttons(menu("textMenu"));
+    let got: Vec<_> = items.iter().map(|b| (attr(b, "id").unwrap(), label(b))).collect();
+    assert_eq!(got, [("boldBtn", "Bold"), ("italicBtn", "Italic")]);
+    for b in &items {
+        assert_eq!(attr(b, "role"), Some("menuitemcheckbox"), "a style is a switch");
+        assert_eq!(attr(b, "aria-checked"), Some("false"), "new text starts plain");
+    }
+    // the buttons moved; they were not copied
+    for id in ["boldBtn", "italicBtn"] {
+        assert_eq!(HTML.matches(&format!(" id=\"{id}\"")).count(), 1, "{id}");
+    }
+}
+
+#[test]
+fn the_ripple_where_lines_cross_is_a_switch_in_the_line_options_and_starts_off() {
+    assert_eq!(menu_of("dashBtn"), Some("dashMenu"), "holding the line style button opens the line options");
+    let items = buttons(menu("dashMenu"));
+    assert_eq!(items.len(), 4, "three styles and the switch");
+    let hop = items[3];
+    assert_eq!(attr(hop, "id"), Some("hopBtn"), "after the styles");
+    assert_eq!(label(hop), "Ripple where lines cross");
+    assert_eq!(attr(hop, "role"), Some("menuitemcheckbox"));
+    assert_eq!(attr(hop, "aria-checked"), Some("false"), "lines cross plainly until the viewer asks");
+    assert_eq!(attr(hop, "data-dash"), None, "it is not a line style");
+    assert!(!bar_ids().contains(&"hopBtn"), "the switch is not on the bar");
+}
+
+#[test]
+fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu() {
+    for (btn, m) in HOLDS {
+        let b = bar_button(btn);
+        assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
+        assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
+        assert_eq!(attr(b, "aria-expanded"), Some("false"), "{btn} starts with its options closed");
+        // the drawing tools are hidden from a viewer, who therefore has nothing to hold
+        assert_eq!(attr(b, "class"), Some("tools"), "{btn}");
+        assert_eq!(attr(menu_tag(m), "role"), Some("menu"), "{m}");
+    }
+    // a tap on these two is the tool itself, so the tooltip is what says there is more
+    for btn in ["eraser", "textBtn"] {
+        assert!(attr(bar_button(btn), "title").unwrap().contains("Hold for"), "{btn}");
+    }
+}
+
+#[test]
+fn every_menu_of_the_page_is_in_the_one_list_that_closes_them() {
+    for (btn, m) in MENUS {
+        let b = bar_button(btn);
+        assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
+        assert_eq!(attr(b, "aria-expanded"), Some("false"), "{btn}");
+        let tag = menu_tag(m);
+        assert_eq!(attr(tag, "class"), Some("menu"), "{m}");
+        assert!(tag.ends_with(" hidden>"), "{m} starts closed");
+    }
+    // and none is missing from the list: a menu left out would stay open under the pen
+    let mut found: Vec<_> = HTML.match_indices("<div").map(|(i, _)| &HTML[i..i + HTML[i..].find('>').unwrap()]).filter(|t| attr(t, "class") == Some("menu")).map(|t| attr(t, "id").expect("a menu has an id")).collect();
+    let mut listed: Vec<_> = MENUS.iter().map(|(_, m)| *m).collect();
+    found.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn handwriting_has_a_canvas_of_its_own_between_the_diagram_and_the_live_strokes() {
+    let ids: Vec<_> = HTML.match_indices("<canvas").map(|(i, _)| attr(&HTML[i..i + HTML[i..].find('>').unwrap()], "id").unwrap()).collect();
+    assert_eq!(ids, ["base", "ink", "live", "fx"], "a later canvas lies over an earlier one");
+}
+
+#[test]
+fn the_grid_is_the_papers_own_background_under_canvases_that_have_none() {
+    // what the eraser can reach is a canvas; the grid is not on one, so no stroke can rub it out
+    let paper = HTML.find("<div id=\"paper\"").expect("the paper");
+    assert!(paper < HTML.find("<canvas").unwrap(), "the paper lies under every canvas");
+    let grid = rule("body.grid #paper");
+    assert!(grid.contains("var(--gs") && grid.trim_end().ends_with("#fff;"), "the grid lines are drawn by the paper, on white: {grid}");
+    assert!(!rule("canvas").contains("background"), "a canvas is clear where nothing is drawn");
+    assert!(!CSS.contains("#base {") && !CSS.contains("#ink {"), "neither layer is styled on its own");
 }

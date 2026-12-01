@@ -60,11 +60,12 @@ Open `http://127.0.0.1:8787/`. The status line at the bottom right shows the con
 - **Shapes and arrows:** the shape menu holds Square, Circle, Triangle and Arrow, and Filled. Drag
   to place one; drag your own shape to move it. An arrow's end snaps to a shape's anchors (rest on a
   side to get finer ones) and stays attached when either shape moves. The arrowhead menu picks None,
-  End, Start or Both. Crossing arrows hop over each other.
+  End, Start or Both. Crossing lines are drawn plain; a switch in the line style menu draws a
+  small ripple where they cross, to show they do not join (off by default, just for you).
 - **Select and group:** the Select tool picks by box or Shift-click; move or delete the selection as
   one step. Ctrl/Cmd+G groups, Shift+Ctrl/Cmd+G ungroups; groups nest.
 - **Style:** a paint bucket for the inside of a shape, Solid/Dashed/Dotted lines, bold and italic
-  text (Ctrl/Cmd+B, Ctrl/Cmd+I), eight swatches that each open a shade and hue picker (click or hover)
+  text (hold the Text button, or Ctrl/Cmd+B and Ctrl/Cmd+I), eight swatches that each open a shade and hue picker (click or hover)
   that remembers the last three, and a Grid button (show or snap, just for you).
 - **Crumple:** wipes the board for everyone and puts it on a shelf of up to five crumpled boards. **Shelf**
   shows them with a small preview; **Bring back** swaps one in and crumples the board in use in its place.
@@ -76,6 +77,11 @@ Open `http://127.0.0.1:8787/`. The status line at the bottom right shows the con
   you are; tap or drag on it to go anywhere.
 - **Tools:** pencil, eraser and Text are separate buttons; picking one switches to it. While a stroke is being
   drawn the toolbar, page arrows and map fade and let the pen pass through them.
+- **Hold a tool for its options.** The toolbar shows the essentials; resting on a tool for 0.4 s (or a right
+  click) shows the rest: the eraser's switch, bold and italic on Text, and the line style menu.
+- **The eraser rubs out handwriting only.** Handwriting is a layer of its own over the diagram: shapes, arrows
+  and text stay whole under the eraser, and the grid is never erased. Hold the eraser for "Also erase into
+  shapes" (off by default) to take the shapes, arrows and text under it as well. The eraser sits beside Undo.
 - **Zoom** up to 8x, local to your browser. Two-finger pinch, trackpad pinch, Ctrl or Cmd + wheel, the
   toolbar buttons, or the `+`, `-` and `0` keys. Scrolling pans; so does a middle-button drag or Space + drag.
   The **Hand** tool makes any drag (pen, finger or mouse) pan. Whenever part of the board is off screen, a small map at the bottom
@@ -190,7 +196,7 @@ stroke, 200 contributors per board, 100 connections per board.
 
 ## Not yet proven
 
-- **A real pen and tablet.** Pressure, palm rejection, the pen's eraser end and two-finger pinch have been
+- **A real pen and tablet.** Pressure, palm rejection, the pen's eraser end, press and hold, and two-finger pinch have been
   exercised with a mouse and with scripted pen and touch events in Chrome, not with real hardware. On an
   iPad the on-screen keyboard may cover a text box placed low on the board.
 - **A slow tablet.** Redraws are time-sliced at 6 ms per frame and the device pixel ratio is capped at 2,

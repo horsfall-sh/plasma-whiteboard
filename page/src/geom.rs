@@ -9,7 +9,11 @@ use crate::view::js_round;
 /// The simplification tolerance: about a third of a pixel on a 1300 px page.
 pub const EPS: f64 = 0.00025;
 pub const ERASER_SCALE: f64 = 6.0;
+/// The eraser that reaches into shapes: it erases everything drawn under it (handwriting,
+/// shapes, arrows and text). Every eraser mark made before v0.4 carries this colour.
 pub const ERASER_COLOR: &str = "#ffffff";
+/// The eraser of v0.4: it erases handwriting only.
+pub const ERASER_INK: &str = "#fffffe";
 /// Font size of a text item = its width times this.
 pub const TEXT_SCALE: f64 = 5.0;
 pub const LINE_HEIGHT: f64 = 1.25;
@@ -18,6 +22,31 @@ pub const FONT: &str = "-apple-system, \"Segoe UI\", Roboto, Helvetica, Arial, s
 pub const CORNER_COS: f64 = 0.35;
 /// A ping with no layer colour.
 pub const PING_COLOR: &str = "#e67e22";
+
+/// What an eraser stroke erases. Neither kind can reach the grid: an eraser removes what was
+/// drawn and never paints, and the grid is not drawn on a canvas at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Erase {
+    /// Handwriting only.
+    Ink,
+    /// Handwriting and the diagram under it: shapes, arrows and text.
+    All,
+}
+
+/// The eraser a freehand stroke of colour `c` is, if any. A stroke says it is an eraser by
+/// its colour alone, because a stroke in progress carries a colour and nothing else (`b` and
+/// `e` have no `sh`). The match ignores case, since the relay accepts hex colours in either.
+/// Only freehand strokes are asked: a white shape or white text is drawn
+/// ([`crate::proto::Item::eraser`]).
+pub fn eraser(c: &str) -> Option<Erase> {
+    if c.eq_ignore_ascii_case(ERASER_INK) {
+        Some(Erase::Ink)
+    } else if c.eq_ignore_ascii_case(ERASER_COLOR) {
+        Some(Erase::All)
+    } else {
+        None
+    }
+}
 
 /// `r5`: round to 5 decimals so points stay short on the wire.
 pub fn r5(v: f64) -> f64 {
@@ -58,8 +87,6 @@ pub enum Op {
     Fill,
     /// A whole ellipse path: centre and radii.
     Ellipse(f64, f64, f64, f64),
-    /// An arc on the path: centre, radius, start and end angle, anticlockwise.
-    Arc(f64, f64, f64, f64, f64, bool),
     /// `globalAlpha`, for ghosts on the live canvas.
     Alpha(f64),
     /// Fill the path with this colour (0xrrggbb), not the item's: a bucket fill.
@@ -452,6 +479,20 @@ pub fn ping_points(pts: &[f64], touch: bool, px: f64) -> Option<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_colours_are_erasers_and_no_other() {
+        assert_eq!(eraser(ERASER_INK), Some(Erase::Ink));
+        assert_eq!(eraser(ERASER_COLOR), Some(Erase::All));
+        // the relay stores a colour as it was sent, in either case
+        assert_eq!(eraser("#FFFFFE"), Some(Erase::Ink));
+        assert_eq!(eraser("#FFFFFF"), Some(Erase::All));
+        assert_eq!(eraser("#FfFffF"), Some(Erase::All));
+        for c in ["#fffffd", "#fdfdfd", "#fefefe", "#feffff", "#000000", "#111111", "", "#fff", "white", PING_COLOR] {
+            assert_eq!(eraser(c), None, "{c}");
+        }
+        assert_ne!(ERASER_INK, ERASER_COLOR);
+    }
 
     #[test]
     fn short_points_draw_nothing_rather_than_panic() {

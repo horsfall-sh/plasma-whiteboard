@@ -89,8 +89,30 @@ under a new `id`, sent together in one `x`.
   one `x`.
 - The relay refuses any other key or value, and stores and sends `sh` in one canonical form
   (`t` to 4 decimals, `fc` in lower case, `false` flags left out of text).
-- Where one arrow crosses an earlier one (in `q` order), the later one is drawn with a small hop
-  over it. That is drawing only; nothing about it is sent.
+- Where one arrow crosses an earlier one (in `q` order), a viewer may have the later one drawn
+  with a small ripple at the crossing, to show that the two do not join. It is off unless that
+  viewer turns it on. It is drawing only; nothing about it is sent.
+
+#### Eraser strokes
+
+An eraser pass is a freehand stroke (no `txt`, and no `sh` other than its groups) in one of two
+reserved colours, compared without regard to case. Its `w` is the width it erases. It takes away
+what was drawn before it in `q` order and nothing drawn after it.
+
+- `#fffffe` erases **handwriting only**: freehand strokes. Shapes, arrows and text stay whole
+  under it. This is what the eraser sends from v0.4 on.
+- `#ffffff` erases **everything drawn**: handwriting, shapes, arrows and text. The eraser sends
+  it when its "Also erase into shapes" switch is on, and every eraser stroke made before v0.4
+  carries it.
+
+An eraser stroke removes what was drawn and never paints, and the paper and its grid are not
+items, so no eraser stroke hides them. Only freehand strokes are read this way: a white shape
+or white text is drawn. The page never offers either colour for drawing. To the relay an eraser
+stroke is a stroke like any other, so the relay did not change for this.
+
+A page older than v0.4 knows neither rule: it paints every eraser stroke in its colour over
+everything under it, the grid included. A freehand stroke that such a page drew in exactly
+`#fffffe` reads as an eraser pass from v0.4 on.
 
 ### Relay to client
 

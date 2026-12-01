@@ -126,6 +126,25 @@ impl Board {
         Some(Placed { i, len: self.strokes.len(), tail_unconfirmed })
     }
 
+    /// What to do on the canvas for the item that [`Board::insert`] just placed. It is
+    /// [`Placed::plan`], but for one thing: paint may go on top of later strokes "for now", and
+    /// erasing may not. An eraser stroke drawn late rubs out what was drawn after it, and a
+    /// stroke drawn late shows through the eraser that came after it. So when later items are
+    /// on the canvas and an eraser is among these, nothing is drawn out of order: a sliced
+    /// redraw that is under way gets to the item in its turn, and otherwise the board redraws.
+    pub fn plan(&self, placed: Placed, cursor: usize, buffered: bool, defer: bool) -> Plan {
+        let plan = placed.plan(cursor, buffered, defer);
+        let last = placed.i + 1 >= placed.len;
+        if !plan.draw || last || !self.strokes[placed.i..].iter().any(|s| s.eraser().is_some()) {
+            return plan;
+        }
+        if buffered {
+            Plan { draw: false, ..plan }
+        } else {
+            Plan { redraw: true, ..Plan::default() }
+        }
+    }
+
     /// `removeStroke`. Whether it was on the board (and so the base needs a redraw).
     pub fn remove(&mut self, id: &str) -> bool {
         if !self.ids.remove(id) {
@@ -398,6 +417,64 @@ mod tests {
         // anything else already drawn past: redraw
         assert_eq!(at(2, 6, true).plan(5, true, false), Plan { redraw: true, ..Plan::default() });
         assert_eq!(at(2, 6, false).plan(5, false, false), Plan { redraw: true, ..Plan::default() });
+    }
+
+    #[test]
+    fn erasing_is_never_drawn_out_of_order() {
+        let pen = |id: &str, q| it(id, 1, q);
+        let rub = |id: &str, q| Item { c: crate::geom::ERASER_INK.into(), ..it(id, 1, q) };
+        let draw_advance = Plan { draw: true, advance: true, ..Plan::default() };
+        let redraw = Plan { redraw: true, ..Plan::default() };
+        // the board: two confirmed strokes, then one of mine that the relay has not confirmed
+        let board = |mine: Item| {
+            let mut b = Board::default();
+            b.insert(pen("a", Some(1.0)));
+            b.insert(pen("b", Some(2.0)));
+            b.insert(mine);
+            b
+        };
+
+        // an eraser that is the newest item rubs out what is under it, at once
+        let mut b = board(pen("mine", None));
+        b.remove("mine");
+        let p = b.insert(rub("r", Some(3.0))).unwrap();
+        assert_eq!(b.plan(p, 2, false, false), draw_advance);
+
+        // someone's eraser lands under my unconfirmed stroke: painted "on top for now" it would
+        // rub my newer stroke out, so the board redraws in order
+        let mut b = board(pen("mine", None));
+        let p = b.insert(rub("r", Some(3.0))).unwrap();
+        assert_eq!(p, Placed { i: 2, len: 4, tail_unconfirmed: true });
+        assert_eq!(p.plan(3, false, false), draw_advance, "what a pen stroke would get");
+        assert_eq!(b.plan(p, 3, false, false), redraw);
+
+        // someone's pen stroke lands under my unconfirmed ERASER: on top it would show through
+        let mut b = board(rub("mine", None));
+        let p = b.insert(pen("c", Some(3.0))).unwrap();
+        assert_eq!(b.plan(p, 3, false, false), redraw);
+
+        // with a sliced redraw under way neither is shown early: the loop gets there in order
+        for (mine, theirs) in [(pen("mine", None), rub("r", Some(3.0))), (rub("mine", None), pen("c", Some(3.0)))] {
+            let mut b = board(mine);
+            let p = b.insert(theirs).unwrap();
+            assert_eq!(p.plan(1, true, false), Plan { draw: true, kick: true, ..Plan::default() });
+            assert_eq!(b.plan(p, 1, true, false), Plan { kick: true, ..Plan::default() });
+        }
+
+        // no eraser in it: a pen stroke under my unconfirmed pen stroke is painted on top, as before
+        let mut b = board(pen("mine", None));
+        let p = b.insert(pen("c", Some(3.0))).unwrap();
+        assert_eq!(b.plan(p, 3, false, false), draw_advance);
+        // and an eraser stroke BEFORE the new item changes nothing for it
+        let mut b = board(pen("mine", None));
+        b.insert(rub("r", Some(2.5)));
+        let p = b.insert(pen("c", Some(3.0))).unwrap();
+        assert_eq!((p.i, p.len), (3, 5));
+        assert_eq!(b.plan(p, 4, false, false), draw_advance);
+        // a white TEXT is a text, not an eraser
+        let mut b = board(Item { c: "#ffffff".into(), txt: Some("hi".into()), ..pen("mine", None) });
+        let p = b.insert(pen("c", Some(3.0))).unwrap();
+        assert_eq!(b.plan(p, 3, false, false), draw_advance);
     }
 
     #[test]

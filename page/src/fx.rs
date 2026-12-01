@@ -212,14 +212,15 @@ impl Fx {
         })))
     }
 
-    /// `paperOfScreen` when the base canvas is sharp: a picture of what `base` and `live` show.
+    /// `paperOfScreen` when the base canvas is sharp: a picture of what `base` (the diagram),
+    /// `ink` (the handwriting over it) and `live` show.
     /// The caller checks first, as app.js did, that the base is drawn at the current view and
     /// complete (`rv` is the view and `cursor == strokes.len()`), and otherwise calls
     /// [`Fx::paper_of_strokes`].
-    pub fn paper_of_screen(&self, base: &HtmlCanvasElement, live: &HtmlCanvasElement) -> Paper {
+    pub fn paper_of_screen(&self, base: &HtmlCanvasElement, ink: &HtmlCanvasElement, live: &HtmlCanvasElement) -> Paper {
         let (c, ctx) = paper_canvas(base);
         let (w, h) = (c.width() as f64, c.height() as f64);
-        for cv in [base, live] {
+        for cv in [base, ink, live] {
             let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(cv, 0.0, 0.0, w, h);
         }
         edge(c, &ctx)

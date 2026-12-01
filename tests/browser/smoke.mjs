@@ -13,7 +13,7 @@ function watch(page, tag) {
 }
 const ink = (page, only) => page.evaluate((only) => {
   let n = 0;
-  for (const id of (only ? [only] : ['base', 'live'])) {
+  for (const id of (only ? [only] : ['base', 'ink', 'live'])) {
     const c = document.getElementById(id); const x = c.getContext('2d');
     const d = x.getImageData(0, 0, c.width, c.height).data;
     for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200)) n++;
@@ -31,7 +31,8 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   const p = await ctx.newPage(); watch(p, 'A');
   await p.goto(BASE + '/');
-  await p.waitForFunction(() => document.body.classList.contains('local'), null, { timeout: 8000 }).catch(() => {});
+  // (the page's Content-Security-Policy refuses waitForFunction, so the waits are for selectors)
+  await p.waitForSelector('body.local', { state: 'attached', timeout: 8000 }).catch(() => {});
   ok('private board boots (body.local + edit)', await p.evaluate(() => document.body.classList.contains('local') && document.body.classList.contains('edit')));
   ok('needs-wasm card stays hidden', await p.evaluate(() => document.getElementById('needsWasm').hidden));
   ok('status text set', (await p.textContent('#status span')).trim().length > 0, JSON.stringify(await p.textContent('#status')));
@@ -74,7 +75,7 @@ try {
   await p.waitForURL(/\/b\//, { timeout: 8000 }).catch(() => {});
   const url = p.url();
   ok('share moves to /b/<key>', /\/b\/[A-Za-z0-9_-]{8,}/.test(url), url.replace(/\/b\/.*/, '/b/<key>'));
-  await p.waitForFunction(() => document.getElementById('status').classList.contains('ok'), null, { timeout: 8000 }).catch(() => {});
+  await p.waitForSelector('#status.ok', { state: 'attached', timeout: 8000 }).catch(() => {});
   ok('connected after share (status.ok)', await p.evaluate(() => document.getElementById('status').classList.contains('ok')));
   await sleep(1500);
   const viewLink = await p.evaluate(() => document.getElementById('viewLink')?.value || document.getElementById('viewLink')?.textContent || '');
@@ -87,7 +88,7 @@ try {
   const ctx2 = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   const q = await ctx2.newPage(); watch(q, 'B');
   await q.goto(url);
-  await q.waitForFunction(() => document.getElementById('status').classList.contains('ok'), null, { timeout: 8000 }).catch(() => {});
+  await q.waitForSelector('#status.ok', { state: 'attached', timeout: 8000 }).catch(() => {});
   await sleep(1500);
   ok('second person sees the shared strokes', (await ink(q)) > 50, String(await ink(q)));
   const qb = await ink(q);
@@ -131,7 +132,7 @@ try {
   await p.click('#zoomIn'); await sleep(300);
   ok('zoom in changes the zoom label', (await p.textContent('#zoomReset')) !== z0, `${z0}->${await p.textContent('#zoomReset')}`);
   await p.click('#zoomReset');
-  const zt = []; for (let i = 0; i < 16; i++) { await sleep(250); zt.push((await ink(p, 'base')) + '/' + (await ink(p, 'live'))); }
+  const zt = []; for (let i = 0; i < 16; i++) { await sleep(250); zt.push((await ink(p, 'base')) + '/' + (await ink(p, 'ink')) + '/' + (await ink(p, 'live'))); }
   res.push('INFO after zoom reset: ' + zt.join(',') + ' label ' + await p.textContent('#zoomReset'));
 
   // name change (the people panel itself is not opened: an editable text input crashes this

@@ -18,7 +18,7 @@ use crate::json::J;
 use crate::proto::Item;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::FRAC_PI_2;
 
 /// Sub-anchors on an expanded side sit at `k / SUBS` for `k` in `1..SUBS`: 15 per side.
 pub const SUBS: u32 = 16;
@@ -398,11 +398,15 @@ pub struct Seg {
 }
 
 /// What drawing a line needs to know about the rest of the board: where every shape is, and
-/// every line below it (for the hops where it crosses them). Built from the visible items, in
-/// board order (the latest item with a node name wins).
+/// every line below it (for the ripples where it crosses them). Built from the visible items,
+/// in board order (the latest item with a node name wins).
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub nodes: HashMap<String, Node>,
+    /// Whether a line is drawn with a small ripple where it crosses a line below it. Off
+    /// unless the viewer turns it on (A-185): it is drawing only, so a fresh scene has it off
+    /// and whoever builds one for a viewer sets it.
+    pub hop: bool,
     /// Node names that exist only on a hidden layer: a line on them hides too.
     hidden_nodes: HashSet<String>,
     /// Each node's place in the board order, for which is on top.
@@ -498,9 +502,10 @@ impl Scene {
         self.segs.iter().any(|s| s.ends.iter().flatten().any(|e| e.n == n))
     }
 
-    /// The hops on line `id`: where it crosses a line below it, as distances (board units)
-    /// from its start, sorted. Only the upper line of a crossing hops, so each crossing is
-    /// drawn once.
+    /// The crossings of line `id`: where it crosses a line below it, as distances (board
+    /// units) from its start, sorted. Only the upper line of a crossing ripples, so each
+    /// crossing is drawn once. This is where they are; [`Scene::hop`] says whether they are
+    /// drawn.
     pub fn hops(&self, id: &str, bw: f64) -> Vec<f64> {
         let Some(&i) = self.index.get(id) else { return vec![] };
         let me = &self.segs[i];
@@ -522,7 +527,7 @@ impl Scene {
             .filter(|d| *d > h0 + r && *d < len - h1 - r)
             .collect();
         out.sort_by(f64::total_cmp);
-        // hops that would overlap are drawn as the first of them
+        // ripples that would overlap are drawn as the first of them
         let mut kept: Vec<f64> = Vec::with_capacity(out.len());
         for d in out {
             if kept.last().is_none_or(|k| d - k >= 2.0 * r) {
@@ -532,7 +537,7 @@ impl Scene {
         kept
     }
 
-    /// A line's box, board units, with room for its heads and hops.
+    /// A line's box, board units, with room for its heads and ripples.
     pub fn bbox(&self, id: &str, bw: f64) -> Option<[f64; 4]> {
         let s = self.seg(id)?;
         let m = (head_len(s.w, bw).max(hop_r(s.w, bw)) + line_w(s.w, bw, 0.5)) / bw;
@@ -560,9 +565,15 @@ fn cross(a: &[f64; 4], b: &[f64; 4]) -> Option<f64> {
     ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some(u)
 }
 
-/// A hop's radius in board px: a little more than the line is thick.
+/// Half the length of line a ripple takes, in board px: a little more than the line is thick.
 pub fn hop_r(w: f64, bw: f64) -> f64 {
     2.0 * line_w(w, bw, 0.5) + 3.0
+}
+
+/// How far a ripple rises off its line, in board px: less than half of [`hop_r`], so it reads
+/// as a small wave in the line and not as a bubble on it (A-185).
+pub fn ripple_h(w: f64, bw: f64) -> f64 {
+    0.75 * line_w(w, bw, 0.5) + 1.5
 }
 
 /// An arrowhead's length in board px.
@@ -606,8 +617,9 @@ fn dashed(o: &mut Vec<Op>, d: Dash, lw: f64, bw: f64) {
     }
 }
 
-/// A line: its stroke with a hop at each of `hops` (distances from its start, board units),
-/// then its heads.
+/// A line: its stroke with a ripple at each of `hops` (distances from its start, board
+/// units), then its heads. A ripple is a low smooth wave, [`hop_r`] to each side of the
+/// crossing and [`ripple_h`] high: a hint that the two lines do not connect.
 pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) -> Vec<Op> {
     let [ax, ay, bx, by] = p.map(|v| v * bw);
     let len = (bx - ax).hypot(by - ay);
@@ -624,14 +636,17 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
     let (x, y) = at(s0);
     o.push(Op::MoveTo(x, y));
     let r = hop_r(w, bw);
-    let th = dy.atan2(dx);
+    // the side a ripple rises to: over the top when the line runs left to right
+    let (px, py) = (dy * ripple_h(w, bw), -dx * ripple_h(w, bw));
     for &d in hops {
         let d = d * bw;
         let (x, y) = at(d - r);
         o.push(Op::LineTo(x, y));
-        let (cx, cy) = at(d);
-        // clockwise from behind to ahead: over the top when the line runs left to right
-        o.push(Op::Arc(cx, cy, r, th + PI, th + 2.0 * PI, false));
+        // up to the top and down again, level where it leaves the line, at the top and where
+        // it comes back, so there is no corner anywhere
+        let ((ux, uy), (tx, ty), (vx, vy), (ex, ey)) = (at(d - r / 2.0), at(d), at(d + r / 2.0), at(d + r));
+        o.push(Op::Bezier(ux, uy, ux + px, uy + py, tx + px, ty + py));
+        o.push(Op::Bezier(vx + px, vy + py, vx, vy, ex, ey));
     }
     let (x, y) = at(s1);
     o.push(Op::LineTo(x, y));
@@ -664,7 +679,8 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
         Shape::Box { kind, fill, .. } => Some((box_ops(*kind, &norm_box(&it.pts)?, *fill, it.st.fc.as_deref(), it.st.d, it.w, bw), None)),
         Shape::Line { .. } => {
             let s = scene.seg(&it.id)?;
-            Some((line_ops(&s.p, s.w, s.h, &scene.hops(&it.id, bw), it.st.d, bw), scene.bbox(&it.id, bw)))
+            let hops = if scene.hop { scene.hops(&it.id, bw) } else { vec![] };
+            Some((line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw), scene.bbox(&it.id, bw)))
         }
     }
 }
@@ -857,24 +873,68 @@ mod tests {
     }
 
     #[test]
-    fn crossing_lines_hop_once_on_the_upper_one() {
+    fn crossing_lines_ripple_once_on_the_upper_one_and_only_when_the_viewer_asks() {
         let h = item("h", vec![0.0, 0.5, 0.5, 1.0, 0.5, 0.5], json!({"k": "line", "h": "none"}));
         let v = item("v", vec![0.5, 0.0, 0.5, 0.5, 1.0, 0.5], json!({"k": "line", "h": "none"}));
-        let sc = Scene::build([&h, &v], |_| false);
+        let mut sc = Scene::build([&h, &v], |_| false);
         let bw = 1000.0;
         assert!(sc.hops("h", bw).is_empty());
         assert_eq!(sc.hops("v", bw), vec![0.5]);
-        let arcs = |id: &str| {
-            let s = sc.seg(id).unwrap();
-            line_ops(&s.p, s.w, s.h, &sc.hops(id, bw), Dash::Solid, bw).iter().filter(|o| matches!(o, Op::Arc(..))).count()
-        };
-        assert_eq!(arcs("h") + arcs("v"), 1);
-        // lines that meet at a shared anchor do not hop
+        let curves = |sc: &Scene, it: &Item| item_ops(it, sc, bw).unwrap().0.iter().filter(|o| matches!(o, Op::Bezier(..))).count();
+        // off until the viewer turns it on (A-185): a crossing is two plain lines
+        assert!(!sc.hop, "a fresh scene draws no ripple");
+        assert_eq!((curves(&sc, &h), curves(&sc, &v)), (0, 0));
+        let plain = item_ops(&v, &sc, bw).unwrap();
+        assert_eq!(plain.0, line_ops(&[0.5, 0.0, 0.5, 1.0], v.w, Heads::None, &[], Dash::Solid, bw));
+        // on: the upper line alone ripples, with one rise and one fall, and its box is the same
+        sc.hop = true;
+        assert_eq!((curves(&sc, &h), curves(&sc, &v)), (0, 2));
+        assert_eq!(item_ops(&v, &sc, bw).unwrap().1, plain.1);
+        // lines that meet at a shared anchor do not ripple
         let r = item("r", vec![0.4, 0.4, 0.5, 0.6, 0.6, 0.5], json!({"k": "rect", "n": "R"}));
         let x = item("x", vec![0.0, 0.0, 0.5, 0.5, 0.4, 0.5], json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}));
         let y = item("y", vec![1.0, 0.0, 0.5, 0.5, 0.4, 0.5], json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}));
         let sc = Scene::build([&r, &x, &y], |_| false);
         assert!(sc.hops("y", bw).is_empty());
+    }
+
+    /// The ripple is a small wave in the line, not the bubble it replaces (A-185): this pins
+    /// its size and its shape, so a change to either is a decision and not an accident.
+    #[test]
+    fn a_ripple_is_a_low_smooth_wave_over_the_crossing() {
+        let (w, bw) = (0.004, 1000.0);
+        let (lw, r, up) = (line_w(w, bw, 0.5), hop_r(w, bw), ripple_h(w, bw));
+        assert_eq!((lw, r, up), (4.0, 11.0, 4.5));
+        // the bubble rose a whole `hop_r`; the ripple stays under half of that at any thickness
+        for w in [0.0005, 0.002, 0.004, 0.02, 0.2] {
+            assert!(ripple_h(w, bw) < hop_r(w, bw) / 2.0, "{w}");
+            assert!(ripple_h(w, bw) > line_w(w, bw, 0.5) / 2.0, "it clears the line's own edge, so it shows: {w}");
+        }
+        // a line running left to right, crossed at its middle: the wave rises towards the top.
+        // No corner anywhere: each control point is level with the end it belongs to, so the
+        // wave leaves and rejoins along the line and is level at its top.
+        let o = line_ops(&[0.0, 0.5, 1.0, 0.5], w, Heads::None, &[0.5], Dash::Solid, bw);
+        let i = o.iter().position(|op| matches!(op, Op::Bezier(..))).expect("a ripple");
+        assert_eq!(
+            o[i - 2..i + 3],
+            [
+                Op::MoveTo(0.0, 500.0),
+                Op::LineTo(489.0, 500.0),
+                Op::Bezier(494.5, 500.0, 494.5, 495.5, 500.0, 495.5),
+                Op::Bezier(505.5, 495.5, 505.5, 500.0, 511.0, 500.0),
+                Op::LineTo(1000.0, 500.0),
+            ]
+        );
+        assert_eq!(o.iter().filter(|op| matches!(op, Op::Bezier(..))).count(), 2);
+        // a line running down ripples to its right, and two crossings make two ripples
+        let o = line_ops(&[0.5, 0.0, 0.5, 1.0], w, Heads::None, &[0.25, 0.75], Dash::Solid, bw);
+        let waves: Vec<&Op> = o.iter().filter(|op| matches!(op, Op::Bezier(..))).collect();
+        assert_eq!(waves.len(), 4);
+        assert_eq!(*waves[0], Op::Bezier(500.0, 244.5, 504.5, 244.5, 504.5, 250.0));
+        assert_eq!(*waves[3], Op::Bezier(504.5, 755.5, 500.0, 755.5, 500.0, 761.0));
+        // none without a crossing
+        let o = line_ops(&[0.0, 0.5, 1.0, 0.5], w, Heads::None, &[], Dash::Solid, bw);
+        assert!(!o.iter().any(|op| matches!(op, Op::Bezier(..))));
     }
 
     #[test]

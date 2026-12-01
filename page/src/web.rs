@@ -17,7 +17,7 @@
 //! strict `style-src` refuses `cssText`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::IndexSet;
@@ -36,14 +36,15 @@ use crate::colour;
 use crate::geom::{self, FONT, LINE_HEIGHT, PING_COLOR, PING_MS};
 use crate::input::{self, Editor, Input, Kind, Key, Net, Overlay, Pen, Ptr, Tool, Wheel};
 use crate::local::{self, Local, Route, Save, LOCAL_KEY, SHARING_KEY};
-use crate::model::Board;
+use crate::hold::{self, Hold};
+use crate::model::{Board, Live};
 use crate::names;
 use crate::net::{self, Conn, Made, Then, Timer};
 use crate::proto::{In, Item, Layer, LayerInfo, Out, ShelfEntry};
 use crate::render::{self, Bounds, Redraw, Step, BUDGET_MS};
 use crate::ask::{ask_key, Answer, AskKey, ShareGate};
 use crate::shape::{BoxKind, Dash, Heads, Scene, Shape, Style};
-use crate::view::{Grid, View, WW, WX, WY};
+use crate::view::{Grid, View, V, WW, WX, WY};
 
 /// How long a ping from someone else lights the people button.
 const NUDGE_MS: i32 = 20_000;
@@ -319,12 +320,20 @@ struct Ping {
 /// The elements the page keeps at hand.
 struct Dom {
     body: HtmlElement,
+    /// The diagram: shapes, arrows and text.
     base: HtmlCanvasElement,
+    /// The handwriting, above the diagram. The eraser erases here and paints nowhere, so the
+    /// paper and its grid, which are under both canvases, are out of its reach.
+    ink: HtmlCanvasElement,
     live: HtmlCanvasElement,
+    /// Where a sliced redraw is drawn before it is shown: one buffer for each finished canvas.
     spare: HtmlCanvasElement,
+    spare_ink: HtmlCanvasElement,
     bctx: CanvasRenderingContext2d,
+    ictx: CanvasRenderingContext2d,
     lctx: CanvasRenderingContext2d,
     sctx: CanvasRenderingContext2d,
+    sictx: CanvasRenderingContext2d,
     board: HtmlElement,
     paper: HtmlElement,
     ta: HtmlTextAreaElement,
@@ -376,6 +385,17 @@ pub struct Page {
     hover_timer: i32,
     width: f64,
     fill: bool,
+    /// "Also erase into shapes": the eraser reaches shapes, arrows and text too. Off in every
+    /// new session, because the eraser is for handwriting (the grid it never reaches).
+    erase_all: bool,
+    /// Lines ripple where they cross: this viewer's choice, remembered, off until asked for.
+    hop: bool,
+    /// The eraser strokes in progress that have erased from the canvases. One that ends
+    /// without becoming an item (dropped, undone, cut off) gives back what it erased.
+    erasing: HashSet<String>,
+    /// The toolbar's press and hold, and the timer of the press that is waiting.
+    hold: Hold,
+    hold_timer: i32,
     heads: Heads,
     grid: Grid,
     /// The style new items get (line style, fill colour, bold/italic).
@@ -430,16 +450,21 @@ pub struct Page {
 impl Page {
     fn new() -> Option<Page> {
         let base: HtmlCanvasElement = by_id("base")?;
+        let ink: HtmlCanvasElement = by_id("ink")?;
         let live: HtmlCanvasElement = by_id("live")?;
-        let spare = canvas();
+        let (spare, spare_ink) = (canvas(), canvas());
         let d = Dom {
             body: doc().body()?,
             bctx: ctx2d(&base)?,
+            ictx: ctx2d(&ink)?,
             lctx: ctx2d(&live)?,
             sctx: ctx2d(&spare)?,
+            sictx: ctx2d(&spare_ink)?,
             base,
+            ink,
             live,
             spare,
+            spare_ink,
             board: html("board")?,
             paper: html("paper")?,
             ta: by_id("textEdit")?,
@@ -493,6 +518,11 @@ impl Page {
             hover_timer: 0,
             width: 0.004,
             fill: false,
+            erase_all: false,
+            hop: recall("wb.hop").as_deref() == Some("1"),
+            erasing: HashSet::new(),
+            hold: Hold::default(),
+            hold_timer: 0,
             heads: Heads::default(),
             grid: Grid::Board,
             style: Style::default(),
@@ -602,22 +632,26 @@ impl Page {
         self.scene_dirty = true;
         self.fresh_scene();
         let gen = self.redraw.start(direct, self.view.cur());
-        if direct {
-            let rv = self.redraw.rv;
-            let _ = self.d.bctx.set_transform_m(self.view.ctx_transform(rv));
-            self.stretch_base();
-            render::Surface::wipe(&mut self.d.bctx.clone());
+        // the diagram and the handwriting are redrawn together, each on its own canvas
+        let (m, ctxs) = if direct {
+            (self.view.ctx_transform(self.redraw.rv), [&self.d.bctx, &self.d.ictx])
         } else {
-            let _ = self.d.sctx.set_transform_m(self.view.ctx_transform(self.redraw.target));
-            render::Surface::wipe(&mut self.d.sctx.clone());
+            (self.view.ctx_transform(self.redraw.target), [&self.d.sctx, &self.d.sictx])
+        };
+        for ctx in ctxs {
+            let _ = ctx.set_transform_m(m);
+            render::Surface::wipe(&mut ctx.clone());
+        }
+        if direct {
+            self.stretch_base();
         }
         self.step(gen);
     }
 
     /// `step(gen)`: one frame's slice of the redraw.
     fn step(&mut self, gen: u64) {
-        let mut bctx = self.d.bctx.clone();
-        let mut sctx = self.d.sctx.clone();
+        let (mut bctx, mut ictx) = (self.d.bctx.clone(), self.d.ictx.clone());
+        let (mut sctx, mut sictx) = (self.d.sctx.clone(), self.d.sictx.clone());
         let target = self.redraw.target;
         self.fresh_scene();
         let Page { redraw, board, view, bounds, hidden, scene, .. } = self;
@@ -627,20 +661,40 @@ impl Page {
             if s.l.is_some_and(|l| hidden.contains(&l)) {
                 return;
             }
-            let ctx = if buf { &mut sctx } else { &mut bctx };
-            render::draw_full(ctx, s, view, Some(target), bounds, scene);
+            let (diagram, ink) = if buf { (&mut sctx, &mut sictx) } else { (&mut bctx, &mut ictx) };
+            render::draw_item(diagram, ink, s, view, Some(target), bounds, scene);
         });
         match r {
             Step::More => raf(move || {
                 with(|a| a.page.step(gen));
             }),
             Step::Swap => {
-                render::blit(&self.d.bctx, &self.d.spare);
-                let _ = self.d.bctx.set_transform_m(self.view.ctx_transform(self.redraw.rv));
+                let m = self.view.ctx_transform(self.redraw.rv);
+                for (ctx, spare) in [(&self.d.bctx, &self.d.spare), (&self.d.ictx, &self.d.spare_ink)] {
+                    render::blit(ctx, spare);
+                    let _ = ctx.set_transform_m(m);
+                }
                 self.stretch_base();
+                self.erase_live_again();
             }
-            Step::Stale | Step::Done => {}
+            Step::Done => self.erase_live_again(),
+            Step::Stale => {}
         }
+    }
+
+    /// An eraser stroke in progress has erased from the canvases themselves, and a redraw, which
+    /// replays the finished items alone, gives that back: erase it again, from its first point.
+    fn erase_live_again(&mut self) {
+        let (mut bctx, mut ictx) = (self.d.bctx.clone(), self.d.ictx.clone());
+        let bw = self.view.bw;
+        let Page { board, hidden, erasing, .. } = self;
+        let is_hidden = |s: &Live| s.l.is_some_and(|l| hidden.contains(&l));
+        for s in board.live.values() {
+            if geom::eraser(&s.c).is_some() && !is_hidden(s) {
+                erasing.insert(s.id.clone());
+            }
+        }
+        render::erase_live_again(&mut bctx, &mut ictx, board.live.values_mut(), bw, is_hidden);
     }
 
     fn kick(&mut self) {
@@ -666,7 +720,9 @@ impl Page {
             self.scene_dirty = true;
         }
         if let Some(placed) = self.board.insert(s) {
-            let plan = placed.plan(self.redraw.cursor, self.redraw.buffered, defer);
+            // an eraser stroke in progress has become this item: what it erased stays erased
+            self.erasing.remove(&id);
+            let plan = self.board.plan(placed, self.redraw.cursor, self.redraw.buffered, defer);
             if wide && !hidden {
                 self.base_redraw(false);
                 self.changed_layers();
@@ -676,7 +732,8 @@ impl Page {
                 if let Some(item) = self.board.get(&id).cloned() {
                     let rv = self.redraw.rv;
                     self.fresh_scene();
-                    render::draw_full(&mut self.d.bctx.clone(), &item, &self.view, Some(rv), &mut self.bounds, &self.scene);
+                    let (mut bctx, mut ictx) = (self.d.bctx.clone(), self.d.ictx.clone());
+                    render::draw_item(&mut bctx, &mut ictx, &item, &self.view, Some(rv), &mut self.bounds, &self.scene);
                 }
             }
             if plan.advance {
@@ -710,16 +767,19 @@ impl Page {
         }
         let hidden = &self.hidden;
         self.scene = Scene::build(self.board.strokes.iter(), |s| s.l.is_some_and(|l| hidden.contains(&l)));
+        self.scene.hop = self.hop;
         self.scene_dirty = false;
     }
 
     fn stretch_base(&self) {
         let t = self.view.stretch(self.redraw.rv);
-        let st = self.d.base.style();
-        if t.is_empty() {
-            let _ = st.remove_property("transform");
-        } else {
-            let _ = st.set_property("transform", &t);
+        for c in [&self.d.base, &self.d.ink] {
+            let st = c.style();
+            if t.is_empty() {
+                let _ = st.remove_property("transform");
+            } else {
+                let _ = st.set_property("transform", &t);
+            }
         }
     }
 
@@ -789,7 +849,7 @@ impl Page {
         let iw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
         let ih = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
         let (cw, ch) = self.view.layout(iw, ih, w.device_pixel_ratio());
-        for c in [&self.d.base, &self.d.live, &self.d.spare] {
+        for c in [&self.d.base, &self.d.ink, &self.d.live, &self.d.spare, &self.d.spare_ink] {
             c.set_width(cw);
             c.set_height(ch);
         }
@@ -804,6 +864,14 @@ impl Page {
 
     /// `redrawLive`, with the pings.
     fn live_redraw(&mut self) {
+        // An eraser stroke that erased from the canvases and is gone without becoming an item
+        // (dropped, undone, cut off) erased nothing after all: the board is drawn again.
+        let before = self.erasing.len();
+        let live = &self.board.live;
+        self.erasing.retain(|id| live.contains_key(id));
+        if self.erasing.len() != before {
+            self.base_redraw(false);
+        }
         let mut lctx = self.d.lctx.clone();
         let hidden = &self.hidden;
         render::redraw_live(&mut lctx, &self.view, self.board.live.values_mut(), |s| {
@@ -860,12 +928,15 @@ impl Page {
     }
 
     fn new_draw(&mut self, id: &str) {
-        let mut lctx = self.d.lctx.clone();
+        let (mut lctx, mut bctx, mut ictx) = (self.d.lctx.clone(), self.d.bctx.clone(), self.d.ictx.clone());
         let bw = self.view.bw;
-        let hidden = &self.hidden;
-        if let Some(s) = self.board.live.get_mut(id) {
+        let Page { board, hidden, erasing, .. } = self;
+        if let Some(s) = board.live.get_mut(id) {
             let h = s.l.is_some_and(|l| hidden.contains(&l));
-            render::draw_new(&mut lctx, s, bw, h);
+            // ink in progress is on the live canvas; an eraser erases from the finished ones
+            if render::draw_live(&mut lctx, &mut bctx, &mut ictx, s, bw, h) {
+                erasing.insert(id.to_string());
+            }
         }
     }
 
@@ -1161,7 +1232,7 @@ impl Page {
             self.color_at = None;
             self.color_hover = false;
         }
-        for (btn, menu) in [("shapeBtn", "shapeMenu"), ("widthBtn", "widthMenu"), ("headBtn", "headMenu"), ("dashBtn", "dashMenu"), ("gridBtn", "gridMenu"), ("colorBtn", "colorMenu")] {
+        for (btn, menu) in hold::MENUS {
             let on = m == Some(menu);
             if let Some(b) = html(btn) {
                 attr(&b, "aria-expanded", if on { "true" } else { "false" });
@@ -1407,17 +1478,51 @@ impl Page {
         let c = canvas();
         c.set_width(PV_W);
         c.set_height(PV_H);
-        let Some(mut ctx) = ctx2d(&c) else { return };
+        let Some(ctx) = ctx2d(&c) else { return };
         let bw = self.view.bw;
         let k2 = PV_W as f64 / (WW * bw);
-        let _ = ctx.set_transform(k2, 0.0, 0.0, k2, -WX * bw * k2, -WY * bw * k2);
-        let mut scratch = Bounds::default();
-        let sc = Scene::build(a.iter(), |_| false);
-        for s in &a {
-            render::draw_full(&mut ctx, s, &self.view, None, &mut scratch, &sc);
-        }
+        let mut sc = Scene::build(a.iter(), |_| false);
+        sc.hop = self.hop;
+        Page::draw_flat(&ctx, [k2, 0.0, 0.0, k2, -WX * bw * k2, -WY * bw * k2], a.iter(), &self.view, None, &sc);
         self.previews.insert(k, c);
         self.shelf_dirty = true;
+    }
+
+    /// One flat picture of `items`, laid onto `out` under the transform `m`. The eraser erases,
+    /// so the items cannot be drawn straight onto a picture: an eraser stroke would rub the
+    /// paper out of it. The diagram and the handwriting are drawn on clear canvases of their
+    /// own, as they are on the board, and laid on in that order.
+    fn draw_flat<'a>(
+        out: &CanvasRenderingContext2d,
+        m: [f64; 6],
+        items: impl Iterator<Item = &'a Item>,
+        view: &View,
+        cull: Option<V>,
+        scene: &Scene,
+    ) {
+        let Some(target) = out.canvas() else { return };
+        let layer = || {
+            let c = canvas();
+            c.set_width(target.width());
+            c.set_height(target.height());
+            let ctx = ctx2d(&c)?;
+            let _ = ctx.set_transform_m(m);
+            Some((c, ctx))
+        };
+        let (Some((dc, mut dctx)), Some((ic, mut ictx))) = (layer(), layer()) else { return };
+        let mut scratch = Bounds::default();
+        for s in items {
+            render::draw_item(&mut dctx, &mut ictx, s, view, cull, &mut scratch, scene);
+        }
+        out.save();
+        let _ = out.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        for c in [&dc, &ic] {
+            let _ = out.draw_image_with_html_canvas_element(c, 0.0, 0.0);
+            // give the pixels back at once: a tablet counts every canvas against a small budget
+            c.set_width(0);
+            c.set_height(0);
+        }
+        out.restore();
     }
 
     /// `fillShare`.
@@ -1640,13 +1745,6 @@ impl Page {
                 pressed(&b, self.tool == t);
             }
         }
-        // the open text box's bold/italic, else the next new text's
-        let (tb, ti) = self.editor.as_ref().map_or((self.style.b, self.style.i), |e| (e.b, e.i));
-        for (id, on) in [("boldBtn", tb), ("italicBtn", ti)] {
-            if let Some(b) = html(id) {
-                pressed(&b, on);
-            }
-        }
         let on_shape = matches!(self.tool, Tool::Shape(_) | Tool::Line);
         if let Some(b) = html("shapeBtn") {
             pressed(&b, on_shape);
@@ -1672,6 +1770,17 @@ impl Page {
         }
         if let Some(b) = html("fillBtn") {
             checked(&b, self.fill);
+        }
+        // the switches behind a held tool: the open text box's bold/italic, else the next new
+        // text's; whether the eraser also rubs out shapes; whether crossing lines ripple
+        let (tb, ti) = self.editor.as_ref().map_or((self.style.b, self.style.i), |e| (e.b, e.i));
+        for (id, on) in [("boldBtn", tb), ("italicBtn", ti), ("eraseAllBtn", self.erase_all), ("hopBtn", self.hop)] {
+            if let Some(b) = html(id) {
+                checked(&b, on);
+            }
+        }
+        if let Some(b) = html("eraser") {
+            toggle(&b, "all", self.erase_all);
         }
         if let (Some(b), Some(svg)) = (
             html("headBtn"),
@@ -1725,14 +1834,9 @@ impl Page {
                 return;
             }
             let k = w / view.vw * view.zoom;
-            let _ = ctx.set_transform(k, 0.0, 0.0, k, -view.pan_x * view.bw * k, -view.pan_y * view.bw * k);
-            let mut c = ctx.clone();
-            let mut scratch = Bounds::default();
-            for s in strokes {
-                if !s.l.is_some_and(|l| hidden.contains(&l)) {
-                    render::draw_full(&mut c, s, view, Some(view.cur()), &mut scratch, scene);
-                }
-            }
+            let m = [k, 0.0, 0.0, k, -view.pan_x * view.bw * k, -view.pan_y * view.bw * k];
+            let shown = strokes.iter().filter(|s| !s.l.is_some_and(|l| hidden.contains(&l)));
+            Page::draw_flat(ctx, m, shown, view, Some(view.cur()), scene);
         })
     }
 }
@@ -1953,7 +2057,7 @@ impl net::Host for Page {
 
     fn paper_of_screen(&mut self) -> Paper {
         if self.redraw.rv == self.view.cur() && self.redraw.cursor >= self.board.strokes.len() {
-            self.fx.paper_of_screen(&self.d.base, &self.d.live)
+            self.fx.paper_of_screen(&self.d.base, &self.d.ink, &self.d.live)
         } else {
             self.paper_of_strokes()
         }
@@ -1964,7 +2068,9 @@ impl net::Host for Page {
     }
 
     fn hide_base(&mut self) {
-        css(&self.d.base, "visibility", "hidden");
+        for c in [&self.d.base, &self.d.ink] {
+            css(c, "visibility", "hidden");
+        }
     }
 
     fn unfold_fx(&mut self, old: Option<Paper>) {
@@ -1973,8 +2079,8 @@ impl net::Host for Page {
         }
         let paper = self.paper_of_strokes();
         // may run at once, inside this call: it must not borrow the app
-        let base = self.d.base.clone();
-        self.fx.play(paper, true, 800.0, Some(Box::new(move || css(&base, "visibility", ""))));
+        let shown = [self.d.base.clone(), self.d.ink.clone()];
+        self.fx.play(paper, true, 800.0, Some(Box::new(move || shown.iter().for_each(|c| css(c, "visibility", "")))));
     }
 }
 
@@ -2003,6 +2109,7 @@ impl input::Host for Page {
             heads: self.heads,
             style: self.style.clone(),
             snap: self.grid == Grid::Snap,
+            erase_all: self.erase_all,
         }
     }
 
@@ -2465,6 +2572,10 @@ impl App {
             self.page.open_swatch(&c, false, was_open);
             return;
         }
+        // a tap on a tool whose options are showing puts the options away and keeps the tool
+        if hold::menu_of(&b.id()).is_some_and(|m| !is_hidden(m)) {
+            return self.page.open_menu(None);
+        }
         self.page.open_menu(None);
         let flip = |p: &mut Page, t: Tool| {
             p.tool = if p.tool == t { Tool::Pen } else { t };
@@ -2476,16 +2587,17 @@ impl App {
                 self.page.mark_tools();
             }
             "eraser" => flip(&mut self.page, Tool::Erase),
-            "textBtn" => flip(&mut self.page, Tool::Text),
+            "textBtn" => {
+                // the press leaves the focus in an open text box (so that a hold can style
+                // it); a tap saves the box, as it did when the press took the focus
+                let App { inp, page, .. } = self;
+                inp.close_editor(page, true);
+                flip(page, Tool::Text);
+            }
             "pingBtn" => flip(&mut self.page, Tool::Ping),
             "moveBtn" => flip(&mut self.page, Tool::Move),
             "selectBtn" => flip(&mut self.page, Tool::Select),
             "bucketBtn" => flip(&mut self.page, Tool::Bucket),
-            "boldBtn" | "italicBtn" => {
-                let App { inp, page, .. } = self;
-                inp.text_style(page, b.id() == "boldBtn");
-                page.mark_tools();
-            }
             "crumpleBtn" => self.crumple(),
             "shelfBtn" => self.page.toggle_panel("shelfPanel"),
             "layersBtn" => self.page.toggle_panel("layersPanel"),
@@ -2498,6 +2610,38 @@ impl App {
                 inp.undo(page);
             }
             _ => {}
+        }
+    }
+
+    /// The wait on a held toolbar button is over (`hold`).
+    fn hold_fire(&mut self, ticket: u32) {
+        self.page.hold_timer = 0;
+        if let Some((button, menu)) = self.page.hold.fire(ticket) {
+            self.hold_open(button, menu);
+        }
+    }
+
+    /// Shows the options of the tool on `button`. It takes that tool up, as a tap would, and
+    /// never puts it down or closes the options: asking twice is the same as asking once.
+    fn hold_open(&mut self, button: &str, menu: &str) {
+        let App { inp, page, .. } = self;
+        if !page.edit {
+            return;
+        }
+        inp.cancel_shape(page);
+        match button {
+            "eraser" => page.tool = Tool::Erase,
+            // with something selected the styles are for the selection, which a change of
+            // tool would drop
+            "textBtn" if inp.sel.is_empty() => page.tool = Tool::Text,
+            _ => {}
+        }
+        page.mark_tools();
+        page.open_menu(Some(menu));
+        if page.tool == Tool::Select {
+            inp.sel_redraw(page);
+        } else {
+            inp.deselect(page);
         }
     }
 
@@ -2693,7 +2837,7 @@ fn wire(page: &Page) {
         let ptr = ptr_of(p);
         if with(|a| {
             let App { inp, page, .. } = a;
-            if !(is_hidden("shapeMenu") && is_hidden("widthMenu") && is_hidden("headMenu") && is_hidden("dashMenu") && is_hidden("gridMenu") && is_hidden("colorMenu")) {
+            if hold::MENUS.iter().any(|(_, m)| !is_hidden(m)) {
                 page.open_menu(None);
             }
             let r = inp.down(page, &ptr);
@@ -2853,17 +2997,80 @@ fn wire(page: &Page) {
         });
     }
 
-    // pressing B or I must not take the focus from the open text box (its blur saves it)
-    for id in ["boldBtn", "italicBtn"] {
+    // pressing B or I, or holding the text button to reach them, must not take the focus
+    // from the open text box (its blur saves it)
+    for id in ["boldBtn", "italicBtn", "textBtn"] {
         for ev in ["pointerdown", "mousedown"] {
             listen_id(id, ev, |e| e.prevent_default());
         }
     }
 
+    // press and hold on the toolbar (`hold`): a tool's options open after HOLD_MS. A finger
+    // or a pen stays with the button it went down on, so its moves and its lift come here
+    // wherever it goes; a mouse that wanders off leaves the bar.
+    listen_id("bar", "pointerdown", |e| {
+        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let button = closest(&e, "button").map(|b| b.id());
+        let (id, primary, x, y) = (p.pointer_id(), p.button() == 0, num(&e, "clientX"), num(&e, "clientY"));
+        with(|a| {
+            let page = &mut a.page;
+            clear_timeout(page.hold_timer);
+            page.hold_timer = match page.hold.press(button.as_deref(), id, primary, x, y) {
+                Some(ticket) => timeout(hold::HOLD_MS, move || {
+                    with(|a| a.hold_fire(ticket));
+                }),
+                None => 0,
+            };
+        });
+    });
+    listen_id("bar", "pointermove", |e| {
+        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let (id, x, y) = (p.pointer_id(), num(&e, "clientX"), num(&e, "clientY"));
+        with(|a| {
+            let page = &mut a.page;
+            // no press is waiting: nothing to look up
+            if page.hold_timer == 0 {
+                return;
+            }
+            let over = doc().element_from_point(x as f32, y as f32).and_then(|el| el.closest("button").ok().flatten()).map(|b| b.id());
+            if page.hold.moved(id, over.as_deref(), x, y) {
+                clear_timeout(page.hold_timer);
+                page.hold_timer = 0;
+            }
+        });
+    });
+    for ev in ["pointerup", "pointercancel", "pointerleave"] {
+        listen_id("bar", ev, |e| {
+            let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+            let id = p.pointer_id();
+            with(|a| {
+                let page = &mut a.page;
+                if page.hold.release(id) {
+                    clear_timeout(page.hold_timer);
+                    page.hold_timer = 0;
+                }
+            });
+        });
+    }
+    // a right click, the menu key and a browser's own long press ask for the same options
+    listen_id("bar", "contextmenu", |e| {
+        let Some(id) = closest(&e, "button").map(|b| b.id()) else { return };
+        let Some(menu) = hold::menu_of(&id) else { return };
+        e.prevent_default();
+        with(|a| a.hold_open(&id, menu));
+    });
+
     // the toolbar, the page arrows and the map
     listen_id("bar", "click", |e| {
-        let Some(b) = closest(&e, "button") else { return };
+        // a click made with the keyboard has no press behind it
+        let by_pointer = num(&e, "detail") != 0.0;
+        let b = closest(&e, "button");
         with(|a| {
+            // the click that ends a hold belongs to the hold, which has shown the options
+            if a.page.hold.swallow(by_pointer) {
+                return;
+            }
+            let Some(b) = b else { return };
             a.bar(&b);
             // leaving the select tool drops the selection; staying keeps its box drawn
             let App { inp, page, .. } = a;
@@ -3084,7 +3291,35 @@ fn wire(page: &Page) {
             page.mark_tools();
         });
     });
+    // the switches stay open while they are flipped, like the shape menu's fill
+    listen_id("eraserMenu", "click", |e| {
+        if closest(&e, "#eraseAllBtn").is_none() {
+            return;
+        }
+        with(|a| {
+            a.page.erase_all = !a.page.erase_all;
+            a.page.mark_tools();
+        });
+    });
+    listen_id("textMenu", "click", |e| {
+        let Some(b) = closest(&e, "#boldBtn, #italicBtn") else { return };
+        with(|a| {
+            let App { inp, page, .. } = a;
+            inp.text_style(page, b.id() == "boldBtn");
+            page.mark_tools();
+        });
+    });
     listen_id("dashMenu", "click", |e| {
+        if closest(&e, "#hopBtn").is_some() {
+            with(|a| {
+                let page = &mut a.page;
+                page.hop = !page.hop;
+                remember("wb.hop", if page.hop { "1" } else { "0" });
+                page.base_redraw(false);
+                page.mark_tools();
+            });
+            return;
+        }
         let Some(b) = closest(&e, "button[data-dash]") else { return };
         let Some(d) = b.get_attribute("data-dash").as_deref().and_then(Dash::from_menu_key) else { return };
         with(|a| {

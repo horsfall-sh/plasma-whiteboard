@@ -9,5 +9,9 @@ Each script drives the page in a headless browser against a local relay and prin
 - `share`: the share question: focus trapped, Esc and Cancel keep the board local with no relay request, Share connects (Chromium).
 - `g6`: a panic shows the "something broke" card with a Reload link (Firefox and Chromium).
   Remove `std::panic::set_hook` from `start()` in `page/src/web.rs` and it fails.
+- `eraser`: the eraser rubs out handwriting and nothing else, for the person erasing and for a second person; the grid always shows through; "Also erase into shapes" behind a hold (Chromium).
+  Make `Surface::erase` in `page/src/render.rs` paint instead of erasing and it fails.
+- `hold`: holding a tool shows its options after 0.4 s for a mouse, a finger and a pen, and a tap never does; the crossing ripple is off until asked for, small, and remembered (Chromium for the pixels, the finger and the pen; Firefox for the text, typed for real).
+  Remove the `swallow` return from the toolbar's click listener in `page/src/web.rs` and it fails.
 
 They are not part of `make test`: they need node, playwright-core and the browsers.

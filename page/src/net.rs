@@ -323,10 +323,14 @@ impl Conn {
                 }
             }
             In::End(s) => {
-                if h.board().end_live(&s.id) {
+                // The finished stroke goes in before the live canvas is redrawn without it, as
+                // when I end one of my own: the page can then tell an eraser stroke that was
+                // kept from one that was given up, whose erasing has to be taken back.
+                let was_live = h.board().end_live(&s.id);
+                h.insert_stroke(s, false);
+                if was_live {
                     h.redraw_live();
                 }
-                h.insert_stroke(s, false);
             }
             In::Ok { id, q } => {
                 h.board().confirm(&id, q, self.uploading);
@@ -1146,7 +1150,7 @@ mod tests {
         c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"nobody","pts":[1,1,0.5]}"#);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"r","pts":[1,1,0.5]}"#);
         c.frame(&mut h, &mut inp, 1, r##"{"t":"e","id":"r","l":5,"q":3,"c":"#000000","w":0.01,"pts":[1,1,0.5]}"##);
-        assert_eq!(h.take(), ["draw_new r", "live", "insert r false"]);
+        assert_eq!(h.take(), ["draw_new r", "insert r false", "live"]);
         assert!(!h.b.live.contains_key("r") && h.b.has("r"));
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ss","a":[{"id":"s1","q":1},{"id":"s2","q":2}]}"#);
         assert_eq!(h.take(), ["insert s1 true", "insert s2 true"]);

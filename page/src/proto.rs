@@ -5,6 +5,7 @@
 //! what it could. Outgoing frames are written with the keys in the order the JavaScript page
 //! wrote them, and through [`crate::json`], so the bytes on the wire are unchanged.
 
+use crate::geom::{self, Erase};
 use crate::json::J;
 use crate::shape::{sh_json, Shape, Style};
 use serde_json::Value;
@@ -71,6 +72,20 @@ impl Item {
     /// Whether this is a shape or a line.
     pub fn is_shape(&self) -> bool {
         self.sh.is_some()
+    }
+
+    /// Handwriting: a freehand stroke, an eraser mark included. Shapes, arrows and text are
+    /// the diagram, and handwriting is a layer drawn over it that takes no part in it: no
+    /// fill, no snapping. An item whose `sh` this page cannot read is drawn as the stroke its
+    /// points make, so it is handwriting here too.
+    pub fn is_ink(&self) -> bool {
+        self.sh.is_none() && self.txt.is_none()
+    }
+
+    /// The eraser this item is, if it is one: a freehand stroke in one of the two eraser
+    /// colours. A shape or a text in such a colour is drawn like any other.
+    pub fn eraser(&self) -> Option<Erase> {
+        if self.is_ink() { geom::eraser(&self.c) } else { None }
     }
 }
 
@@ -337,6 +352,40 @@ mod tests {
             let Some(In::Points { pts: Some(p), .. }) = In::parse(&frame) else { panic!("{frame}") };
             assert_eq!(p[0], t.parse::<f64>().unwrap(), "{t}");
             assert_eq!(crate::json::num_to_string(p[0]), t);
+        }
+    }
+
+    /// A-185: only a freehand stroke is handwriting, and only handwriting can be an eraser.
+    #[test]
+    fn only_a_freehand_stroke_is_an_eraser() {
+        let item = |v: Value| Item::from_value(&v).unwrap();
+        let pen = item(serde_json::json!({"id": "a", "c": "#d63031", "w": 0.004, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}));
+        assert!(pen.is_ink());
+        assert_eq!(pen.eraser(), None);
+        let ink = item(serde_json::json!({"id": "b", "c": "#fffffe", "w": 0.02, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}));
+        assert!(ink.is_ink());
+        assert_eq!(ink.eraser(), Some(Erase::Ink));
+        // an eraser mark from before v0.4, and one stored in capitals
+        for c in ["#ffffff", "#FFFFFF"] {
+            let all = item(serde_json::json!({"id": "c", "c": c, "w": 0.02, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}));
+            assert_eq!(all.eraser(), Some(Erase::All), "{c}");
+        }
+        // grouped handwriting is still handwriting
+        let grouped = item(serde_json::json!({"id": "d", "c": "#fffffe", "w": 0.02, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5],
+            "sh": {"k": "ink", "g": ["g1"]}}));
+        assert!(grouped.is_ink());
+        assert_eq!(grouped.eraser(), Some(Erase::Ink));
+        // a white shape, a white arrow and white text are drawn, never erasers
+        for c in ["#ffffff", "#fffffe"] {
+            let rect = item(serde_json::json!({"id": "e", "c": c, "w": 0.004, "pts": [0.1, 0.1, 0.5, 0.3, 0.3, 0.5],
+                "sh": {"k": "rect", "n": "n1", "f": true}}));
+            let line = item(serde_json::json!({"id": "f", "c": c, "w": 0.004, "pts": [0.1, 0.1, 0.5, 0.3, 0.3, 0.5],
+                "sh": {"k": "line", "h": "end"}}));
+            let text = item(serde_json::json!({"id": "g", "c": c, "w": 0.004, "pts": [0.1, 0.1, 0.5], "txt": "hi"}));
+            for it in [&rect, &line, &text] {
+                assert!(!it.is_ink(), "{c} {}", it.id);
+                assert_eq!(it.eraser(), None, "{c} {}", it.id);
+            }
         }
     }
 

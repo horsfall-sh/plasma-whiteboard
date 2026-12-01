@@ -43,6 +43,7 @@ body.edit #live { cursor: crosshair; }
 body.edit.text #live { cursor: text; }
 html, body { position: fixed; inset: 0; overscroll-behavior: none; touch-action: none; }
 #bar, #toast, #msg { touch-action: manipulation; }
+#bar, .menu { -webkit-touch-callout: none; }  /* a hold on a tool opens its options, not the browser's */
 #zoomReset { min-width: 50px; font-variant-numeric: tabular-nums; }
 
 #textEdit {
@@ -194,6 +195,7 @@ body.edit.bucket #live { cursor: cell; }
 #bar .act-move { color: #79b8ff; }                /* moving around */
 #bar .act-share { color: #7ee2a8; }
 #bar #penBtn, #bar #eraser, #bar #textBtn { color: #fff; }
+#bar #eraser.all { color: #ff7b72; }             /* the eraser also rubs out shapes: it deletes */
 #bar .act-shelf { position: relative; }
 #shelfN {
   position: absolute; right: 1px; top: 0; min-width: 13px; padding: 0 2px; border-radius: 7px;
@@ -244,7 +246,7 @@ body.local #bar #pingBtn { display: none; }
 .menu button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 8px; font-size: 13px; text-align: left; }
 .menu button svg { flex: none; pointer-events: none; }
 .menu button[aria-checked="true"] { border-color: #fff; }
-#fillBtn { margin-top: 4px; }
+#fillBtn, #hopBtn { margin-top: 4px; }
 #colorMenu { gap: 8px; padding: 8px; }
 #colorMenu .shade, #colorMenu .hue { position: relative; width: 200px; border-radius: 6px; touch-action: none; cursor: crosshair; }
 #colorMenu .shade { height: 140px; }

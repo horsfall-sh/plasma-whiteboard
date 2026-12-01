@@ -142,3 +142,9 @@ From the phases in `DESIGN-NOTES.pdf`, after the items above:
   data to it, never instructions.
 - **Voice input.** A ping opens a text box that the device's own dictation fills, so the page never handles
   audio and only encrypted text leaves the device.
+
+Asked for while v0.4 was being built, and left out of it on purpose (they do not depend on item 1):
+
+- **Layers.** In v0.4 handwriting became a layer of its own over the diagram, and the eraser keeps to it.
+  Later: layers you create yourself.
+- **Drawing modes.** A board set up for one kind of drawing, for example an architecture blueprint.
