@@ -50,7 +50,7 @@ try {
   console.log('BOX', JSON.stringify(await p.evaluate(() => { const r = e => { const b = document.getElementById(e).getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; }; return { who: r('who'), panel: r('whoPanel'), list: r('whoList'), items: [...document.querySelectorAll('#whoList li')].map(l => l.className + ':' + l.textContent.slice(0, 30)) }; })));
   await p.click('#whoPanel [data-close]'); await sleep(200);
   ok('Close button shuts the panel', await p.evaluate(() => document.getElementById('whoPanel').hidden && document.getElementById('who').getAttribute('aria-expanded') === 'false'));
-  await p.click('#shareBtn'); await sleep(300); await p.click('#shareNow');
+  await p.click('#shareBtn'); await sleep(300); await p.click('#shareNow'); await p.click('#shareGo');
   await p.waitForURL(/\/b\//, { timeout: 10000 }).catch(() => {});
   await p.waitForFunction(() => document.getElementById('status').classList.contains('ok'), null, { timeout: 10000 }).catch(() => {});
   const url = p.url();
