@@ -17,5 +17,7 @@ Each script drives the page in a headless browser against a local relay and prin
   Remove the `lag::flag` check from `lag_start()` in `page/src/web.rs` and it fails.
 - `select`: the select tool's Delete is on the toolbar with that tool only, and off until something is selected; a pen tap, which always rolls a little, picks one item and moves nothing; Delete and the Delete key take just that item, one arrow of several included; a pen drag still moves what it starts on by the whole distance; a finger does the same where no pen has been seen (Chromium).
   Remove the `"delBtn"` case from `bar` in `page/src/web.rs` and it fails.
+- `shapes`: line style, thickness and arrowheads sit right after the shape picker, with no separator between, whatever the tool, and each opens its own menu under itself; Dotted, Large and green, then the Square tool, draw one green dotted square that thick, and it is saved so; Solid and Small draw a plain thin square beside it and leave the first as it was; a Dashed line has a head at both ends with Both and none with None (Chromium).
+  Remove `a.page.style.d = d;` from the line style menu's listener in `page/src/web.rs` and it fails.
 
 They are not part of `make test`: they need node, playwright-core and the browsers.

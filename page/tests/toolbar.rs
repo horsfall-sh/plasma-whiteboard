@@ -1,6 +1,6 @@
-//! The toolbar, read straight from `web/index.html`. Its line section: thickness, arrowheads and
-//! line style are three buttons side by side, each opening its own menu, and new arrows start
-//! with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
+//! The toolbar, read straight from `web/index.html`. Its line section: line style, thickness and
+//! arrowheads are three buttons side by side, right after the shape picker, each opening its own
+//! menu, and new arrows start with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
 //! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
 //! And the pen lag meter's readout (`lag`): on the page, hidden, and off the toolbar.
 //! And the select tool's Delete: beside Group, and like it shown with the select tool only.
@@ -74,8 +74,8 @@ fn svg(b: &str) -> &str {
 fn line_section_is_three_menu_buttons_side_by_side() {
     let bar = block("<div id=\"bar\"", "</div>");
     let ids: Vec<_> = buttons(bar).iter().filter_map(|b| attr(b, "id")).collect();
-    let at = ids.iter().position(|&i| i == "widthBtn").expect("widthBtn in the bar");
-    assert_eq!(&ids[at..at + 3], ["widthBtn", "headBtn", "dashBtn"]);
+    let at = ids.iter().position(|&i| i == "dashBtn").expect("dashBtn in the bar");
+    assert_eq!(&ids[at..at + 3], ["dashBtn", "widthBtn", "headBtn"]);
     for (btn, m) in [("widthBtn", "widthMenu"), ("headBtn", "headMenu"), ("dashBtn", "dashMenu")] {
         let b = buttons(bar).into_iter().find(|b| attr(b, "id") == Some(btn)).unwrap();
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
@@ -84,6 +84,26 @@ fn line_section_is_three_menu_buttons_side_by_side() {
     }
     // the old S/M/L buttons are gone: thickness lives only in its menu
     assert!(!bar.contains("data-w="), "no thickness buttons left in the bar");
+}
+
+/// A-185: line style and thickness were a separator and four buttons away from the shape
+/// picker. They sit right after it now, line style first, with nothing between them: a shape
+/// is picked and styled in one place. They stay buttons of their own, because the thickness
+/// is the pen's and the text's as well.
+#[test]
+fn line_style_and_thickness_sit_right_after_the_shape_picker() {
+    let ids = bar_ids();
+    let at = ids.iter().position(|&i| i == "shapeBtn").expect("the shape picker is on the bar");
+    assert_eq!(&ids[at..at + 5], ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "selectBtn"], "{ids:?}");
+    // not even a separator comes between the picker and its options
+    let bar = bar();
+    let (from, to) = (bar.find(" id=\"shapeBtn\"").unwrap(), bar.find(" id=\"selectBtn\"").unwrap());
+    assert!(!bar[from..to].contains("class=\"sep"), "a separator sits between the shape picker and the line options");
+    // the tools that act on what is drawn come next, and one separator closes the run before the eraser
+    assert_eq!(&ids[at + 4..at + 9], ["selectBtn", "bucketBtn", "groupBtn", "delBtn", "eraser"], "{ids:?}");
+    let (from, to) = (bar.find(" id=\"selectBtn\"").unwrap(), bar.find(" id=\"eraser\"").unwrap());
+    assert_eq!(bar[from..to].matches("class=\"sep").count(), 1, "one separator before the eraser");
+    assert!(bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"), "and it is after Delete");
 }
 
 #[test]

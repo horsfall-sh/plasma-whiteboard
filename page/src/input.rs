@@ -2932,6 +2932,45 @@ mod tests {
         assert_eq!(h.sent.len(), 1);
     }
 
+    /// A-185: line style and thickness moved beside the shape picker, and what they do is as it
+    /// was. With Dotted, Large and green picked, the Square tool draws ONE green dotted square at
+    /// that thickness, and the ghost under the pointer already shows it so.
+    #[test]
+    fn dotted_and_green_and_a_square_draw_one_green_dotted_square() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let green = crate::colour::SWATCHES.iter().find(|(_, n)| *n == "Green").expect("a green swatch").0;
+        h.pen.style.d = shape::Dash::Dot;
+        h.pen.width = 0.009;
+        h.pen.color = Some(green.into());
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        let w = h.view.pen_w(0.009);
+        // while it is dragged the ghost is green and dotted: a dot is a dash of no length
+        let p = at(&h, x, y);
+        i.down(&mut h, &p);
+        let p = at(&h, x + 0.1, y + 0.1);
+        i.moved(&mut h, &p, &[]);
+        let o = h.over.clone().expect("a ghost while dragging");
+        let [(c, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
+        assert_eq!(c.as_str(), green);
+        assert!(ops.windows(2).any(|p| matches!(p, [Op::Dash(a, b), Op::Stroke] if *a == 0.0 && *b > 0.0)), "{ops:?}");
+        // on release ONE item goes out: a square, green, dotted and thick
+        i.end(&mut h, &p, true);
+        assert_eq!(h.sent.len(), 1, "{:?}", h.frames());
+        let Out::Stroke { c, w: sent_w, sh: Some(Shape::Box { kind: BoxKind::Rect, fill: false, .. }), st, .. } = &h.sent[0] else { panic!("{:?}", h.frames()) };
+        assert_eq!((c.as_str(), *sent_w, st.d), (green, w, shape::Dash::Dot));
+        let f = &h.frames()[0];
+        assert!(f.contains("\"d\":\"dot\"") && f.contains(green), "the relay is told the style and the colour: {f}");
+        assert_eq!(h.mine.len(), 1);
+        // with Solid picked again the next square is plain: the style is the pen's, and it is sent only when set
+        h.pen.style.d = shape::Dash::Solid;
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.3, y + 0.1));
+        assert_eq!(h.sent.len(), 2, "{:?}", h.frames());
+        let Out::Stroke { sh: Some(Shape::Box { kind: BoxKind::Rect, .. }), st, .. } = &h.sent[1] else { panic!("{:?}", h.frames()) };
+        assert_eq!(st.d, shape::Dash::Solid);
+        assert!(!h.frames()[1].contains("\"d\":"), "{:?}", h.frames());
+    }
+
     #[test]
     fn the_bucket_fills_my_shape_round_trips_clears_with_the_same_colour_and_undoes() {
         let (mut h, mut i) = (Rec::new(), Input::default());
