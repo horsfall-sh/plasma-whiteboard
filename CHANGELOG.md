@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.3.4
+
+Pencil-first fixes, the next part: delete what is selected, the line's style beside the shape
+picker, and corners as anchors. Page only. The relay and the wire format are unchanged.
+
+- **Delete is a button.** With the Select tool the toolbar shows Delete beside Group, dimmed
+  until something is selected. A tap takes the selection off the board as one step, as the Delete
+  key does: one shape, one arrow, one line of handwriting or one text box, and nothing else. Undo
+  brings it back. A tablet has no Delete key, so until now a picked item could not be deleted
+  there.
+- **A pen tap picks without moving.** A pen or a finger rolls a few pixels as it taps, and the
+  Select tool took that for a drag: the tap moved what it picked. Now a pen or a finger has to
+  travel 6 px before a drag begins, and from then on the item moves by all of the pointer's
+  travel. A mouse drags from the first pixel, as before.
+- **Line style, thickness and arrowheads come right after the shape button**, in that order, and
+  Select and its buttons follow them. The buttons and their menus are the same ones. Pick Dotted,
+  a thickness and green, then the Square: you draw a green dotted square.
+- **Corners are anchors.** An arrow's end snaps to a shape's corners as well as to the middles of
+  its sides, from the same distance. A circle has no corners: the four points on its outline
+  halfway between the side middles stand in for them. Older pages already draw an arrow on a
+  corner, because a corner is the start of a side, which the wire format has always allowed.
+- **The corners show at once**, with the side middles, the moment the Arrow tool comes near a
+  shape: nothing waits for a rest. Resting on the middle of a side still opens that side's finer
+  anchors. An end dropped inside a shape takes the nearest anchor, which can now be a corner.
+- **The end glides onto an anchor.** Within reach of an anchor, the end of the arrow being drawn
+  moves onto it in a tenth of a second instead of jumping there. Let go at any moment and the
+  arrow is on the anchor.
+
 ## v0.3.3
 
 A way to measure the pen's lag on a real tablet. It changes nothing about how the board draws.

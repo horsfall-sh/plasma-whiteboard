@@ -58,12 +58,17 @@ Open `http://127.0.0.1:8787/`. The status line at the bottom right shows the con
 - **Text annotations:** pick Text, tap the board, type. Enter finishes, Shift+Enter starts a new line, Escape
   cancels. Tap your own text with the Text tool to edit it. Size follows the thickness.
 - **Shapes and arrows:** the shape menu holds Square, Circle, Triangle and Arrow, and Filled. Drag
-  to place one; drag your own shape to move it. An arrow's end snaps to a shape's anchors (rest on a
-  side to get finer ones) and stays attached when either shape moves. The arrowhead menu picks None,
-  End, Start or Both. Crossing lines are drawn plain; a switch in the line style menu draws a
-  small ripple where they cross, to show they do not join (off by default, just for you).
-- **Select and group:** the Select tool picks by box or Shift-click; move or delete the selection as
-  one step. Ctrl/Cmd+G groups, Shift+Ctrl/Cmd+G ungroups; groups nest.
+  to place one; drag your own shape to move it. Line style, thickness and arrowheads are the three
+  buttons right after the shape button. An arrow's end snaps to a shape's anchors: its corners and
+  the middles of its sides, which show the moment the end comes near (rest on the middle of a side
+  to get finer ones). The end glides onto the anchor and stays attached when either shape moves.
+  The arrowhead menu picks None, End, Start or Both. Crossing lines are drawn plain; a switch in
+  the line style menu draws a small ripple where they cross, to show they do not join (off by
+  default, just for you).
+- **Select and group:** the Select tool picks by a click or a tap, by box or by Shift-click; move
+  or delete the selection as one step. While the Select tool is on, Delete is a button beside Group;
+  the Delete key does the same. A pen or a finger has to travel 6 px before a tap becomes a drag, so
+  a tap only picks. Ctrl/Cmd+G groups, Shift+Ctrl/Cmd+G ungroups; groups nest.
 - **Style:** a paint bucket for the inside of a shape, Solid/Dashed/Dotted lines, bold and italic
   text (hold the Text button, or Ctrl/Cmd+B and Ctrl/Cmd+I), eight swatches that each open a shade and hue picker (click or hover)
   that remembers the last three, and a Grid button (show or snap, just for you).
