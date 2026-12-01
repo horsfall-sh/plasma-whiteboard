@@ -100,9 +100,9 @@ reserved colours, compared without regard to case. Its `w` is the width it erase
 what was drawn before it in `q` order and nothing drawn after it.
 
 - `#fffffe` erases **handwriting only**: freehand strokes. Shapes, arrows and text stay whole
-  under it. This is what the eraser sends from v0.4 on.
+  under it. This is what the eraser sends from v0.3.2 on.
 - `#ffffff` erases **everything drawn**: handwriting, shapes, arrows and text. The eraser sends
-  it when its "Also erase into shapes" switch is on, and every eraser stroke made before v0.4
+  it when its "Also erase into shapes" switch is on, and every eraser stroke made before v0.3.2
   carries it.
 
 An eraser stroke removes what was drawn and never paints, and the paper and its grid are not
@@ -110,9 +110,9 @@ items, so no eraser stroke hides them. Only freehand strokes are read this way: 
 or white text is drawn. The page never offers either colour for drawing. To the relay an eraser
 stroke is a stroke like any other, so the relay did not change for this.
 
-A page older than v0.4 knows neither rule: it paints every eraser stroke in its colour over
+A page older than v0.3.2 knows neither rule: it paints every eraser stroke in its colour over
 everything under it, the grid included. A freehand stroke that such a page drew in exactly
-`#fffffe` reads as an eraser pass from v0.4 on.
+`#fffffe` reads as an eraser pass from v0.3.2 on.
 
 ### Relay to client
 

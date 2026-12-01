@@ -365,7 +365,7 @@ mod tests {
         let ink = item(serde_json::json!({"id": "b", "c": "#fffffe", "w": 0.02, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}));
         assert!(ink.is_ink());
         assert_eq!(ink.eraser(), Some(Erase::Ink));
-        // an eraser mark from before v0.4, and one stored in capitals
+        // an eraser mark from before v0.3.2, and one stored in capitals
         for c in ["#ffffff", "#FFFFFF"] {
             let all = item(serde_json::json!({"id": "c", "c": c, "w": 0.02, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}));
             assert_eq!(all.eraser(), Some(Erase::All), "{c}");

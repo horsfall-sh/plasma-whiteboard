@@ -1,6 +1,6 @@
 //! The toolbar, read straight from `web/index.html`. Its line section: thickness, arrowheads and
 //! line style are three buttons side by side, each opening its own menu, and new arrows start
-//! with a head at the end. And what v0.4 moved: the eraser sits beside Undo, a tool's options are
+//! with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
 //! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
 
 use wb_page::hold::{menu_of, HOLDS, MENUS};

@@ -720,7 +720,7 @@ mod tests {
         }
     }
 
-    /// The bug v0.4 fixes (A-185): the eraser used to PAINT white. That covered the grid, which
+    /// The bug v0.3.2 fixes (A-185): the eraser used to PAINT white. That covered the grid, which
     /// is not on a canvas at all but under them, and every shape, arrow and text. An eraser now
     /// paints nothing, so nothing of it can cover the grid, and the eraser that erases
     /// handwriting only makes no call on the diagram canvas.

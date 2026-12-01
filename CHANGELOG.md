@@ -13,7 +13,7 @@ The relay is unchanged, and the wire format gains one thing, a second eraser col
 - **Also erase into shapes:** hold the eraser for this switch. It is off by default, it is yours
   alone, and it lasts until the page is reloaded. On, the eraser also takes the shapes, arrows
   and text under it, and still never the grid. The eraser button is tinted while it is on.
-- **Eraser marks from before v0.4** go on erasing what they erased, shapes included, and now let
+- **Eraser marks from before v0.3.2** go on erasing what they erased, shapes included, and now let
   the grid show through.
 - **The eraser sits beside Undo.**
 - **Hold a tool for its options.** A press that rests on a tool for 0.4 s opens that tool's

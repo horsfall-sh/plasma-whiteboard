@@ -145,6 +145,6 @@ From the phases in `DESIGN-NOTES.pdf`, after the items above:
 
 Asked for while v0.4 was being built, and left out of it on purpose (they do not depend on item 1):
 
-- **Layers.** In v0.4 handwriting became a layer of its own over the diagram, and the eraser keeps to it.
+- **Layers.** In v0.3.2 handwriting became a layer of its own over the diagram, and the eraser keeps to it.
   Later: layers you create yourself.
 - **Drawing modes.** A board set up for one kind of drawing, for example an architecture blueprint.

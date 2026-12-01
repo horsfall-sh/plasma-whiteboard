@@ -10,9 +10,9 @@ use crate::view::js_round;
 pub const EPS: f64 = 0.00025;
 pub const ERASER_SCALE: f64 = 6.0;
 /// The eraser that reaches into shapes: it erases everything drawn under it (handwriting,
-/// shapes, arrows and text). Every eraser mark made before v0.4 carries this colour.
+/// shapes, arrows and text). Every eraser mark made before v0.3.2 carries this colour.
 pub const ERASER_COLOR: &str = "#ffffff";
-/// The eraser of v0.4: it erases handwriting only.
+/// The eraser from v0.3.2 on: it erases handwriting only.
 pub const ERASER_INK: &str = "#fffffe";
 /// Font size of a text item = its width times this.
 pub const TEXT_SCALE: f64 = 5.0;
