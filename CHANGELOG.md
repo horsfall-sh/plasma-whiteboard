@@ -9,6 +9,14 @@
   colours picked last under it, newest first. Picking one of them uses it and shuts the menu.
   The eight named swatches no longer sit on the bar; they are reached through the picker.
 
+- **The toolbar is shorter.** With the swatches gone it is about 330 px narrower (measured in Firefox:
+  856 px with the pen tool and 936 px with Select, from 1186 and 1266), so it stays one row from a
+  window about 950 px wide.
+- **Instant ink is checked, not changed.** The Pencil already writes from its first move, fingers
+  already pan and zoom (one finger is ignored once a pen has been seen), the toolbar already dims
+  where it stands, and the board already refuses the browser's scroll, zoom, selection and callout.
+  A new check (`instant`) holds all of that. Nothing was tuned: that waits for the `?lag=1` readings.
+
 ## v0.3.4
 
 Pencil-first fixes, the next part: delete what is selected, the line's style beside the shape

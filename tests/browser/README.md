@@ -23,3 +23,5 @@ Each script drives the page in a headless browser against a local relay and prin
   Remove the `queue_flush` call from `line_ghost` in `page/src/input.rs` and it fails.
 
 They are not part of `make test`: they need node, playwright-core and the browsers.
+- `instant`: a pen's ink shows within 100 ms of its first moves with the pen still down; the toolbar dims while it writes and does not move or change size, and comes back as it was; the board refuses browser touch gestures and selection; after a pen has been seen one finger writes and pans nothing and two fingers pan.
+  Replace `opacity: .12;` in the `body.drawing #bar` rule of `web/app.css` with `display: none;` and it fails.
