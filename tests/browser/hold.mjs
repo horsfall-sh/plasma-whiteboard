@@ -131,6 +131,15 @@ try {
   await p.click('#eraser'); await sleep(100);
   ok('and the next tap puts the eraser down', (await tool(p)) === 'penBtn', await tool(p));
 
+  // the one colour button: a tap only draws in its colour, a hold opens the picker
+  await p.click('#colorBtn'); await sleep(600);
+  ok('a tap on the colour button shows no picker', (await opens(p)) === '' && (await attr(p, 'colorBtn', 'aria-expanded')) === 'false', await opens(p));
+  await hold(p, '#colorBtn', 900);
+  w = await waited(p);
+  ok('holding the colour button shows the colours after 0.4 s', (await opens(p)) === 'colorMenu' && w >= 395 && w < 700, `${await opens(p)} ${w} ms`);
+  await p.keyboard.press('Escape'); await sleep(100);
+  ok('Escape puts the colours away', (await opens(p)) === '' && (await attr(p, 'colorBtn', 'aria-expanded')) === 'false', await opens(p));
+
   // a press that does not rest is not a hold
   const e = await mid(p, '#eraser'); const u = await mid(p, '#undo');
   await p.mouse.move(e.x, e.y); await p.mouse.down(); await sleep(100);
