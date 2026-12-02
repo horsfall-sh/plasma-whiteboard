@@ -62,6 +62,21 @@ pub struct Ptr {
     pub shift: bool,
 }
 
+/// The eraser's outline: the diameter, in screen px, of the thin circle that shows where the
+/// eraser would rub, or None where none is shown. It is the eraser's own thickness (the stroke
+/// it draws) at the view's zoom. A pen or mouse shows it on hover too; a finger only while it
+/// touches, because a finger has no hover. The Pencil's eraser end counts as the eraser.
+pub fn eraser_ring(pen: &Pen, v: &View, e: &Ptr) -> Option<f64> {
+    let eraser_end = e.kind == Kind::Pen && (e.button == 5 || e.buttons & 32 != 0);
+    if !pen.edit || !(pen.tool == Tool::Erase || eraser_end) || pen.tool == Tool::Ping && !eraser_end {
+        return None;
+    }
+    if e.kind == Kind::Touch && e.buttons & 1 == 0 {
+        return None;
+    }
+    Some(v.pen_w(pen.width * ERASER_SCALE) * v.bw * v.zoom)
+}
+
 /// What the toolbar and `hello` have set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pen {
@@ -2007,6 +2022,45 @@ mod tests {
         fn sel_changed(&mut self, g: bool, u: bool, any: bool) {
             self.log.push(format!("sel {g} {u} {any}"));
         }
+    }
+
+    #[test]
+    fn the_eraser_outline_is_the_erasers_size_and_shown_only_while_erasing() {
+        let mut h = Rec::new();
+        let at = |kind, buttons| Ptr { buttons, ..ptr(kind, 1, 50.0, 50.0) };
+        // not the eraser: no outline, whatever the pointer
+        for k in [Kind::Pen, Kind::Mouse, Kind::Touch] {
+            assert_eq!(eraser_ring(&h.pen, &h.view, &at(k, 1)), None);
+        }
+        h.pen.tool = Tool::Erase;
+        let d = h.view.pen_w(0.004 * ERASER_SCALE) * h.view.bw * h.view.zoom;
+        assert!(d > 10.0, "{d}");
+        // the eraser tool: on hover for a Pencil and a mouse, with the size of its stroke
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Pen, 0)), Some(d));
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Mouse, 0)), Some(d));
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Pen, 1)), Some(d));
+        // a finger has no hover: only while it touches
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Touch, 0)), None);
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Touch, 1)), Some(d));
+        // it grows with the thickness setting and keeps its screen size at any zoom
+        h.pen.width = 0.008;
+        assert!(eraser_ring(&h.pen, &h.view, &at(Kind::Pen, 0)).unwrap() > d);
+        h.pen.width = 0.004;
+        h.view.zoom = 2.0;
+        assert!((eraser_ring(&h.pen, &h.view, &at(Kind::Pen, 0)).unwrap() - d).abs() < 0.5);
+        // a viewer who cannot edit has no eraser
+        h.pen.edit = false;
+        assert_eq!(eraser_ring(&h.pen, &h.view, &at(Kind::Pen, 0)), None);
+    }
+
+    #[test]
+    fn the_pencils_eraser_end_shows_the_outline_with_any_tool_but_the_ping_does_not() {
+        let mut h = Rec::new();
+        let end = Ptr { buttons: 32, button: 5, ..ptr(Kind::Pen, 1, 5.0, 5.0) };
+        assert!(eraser_ring(&h.pen, &h.view, &end).is_some());
+        h.pen.tool = Tool::Ping;
+        let tip = ptr(Kind::Pen, 1, 5.0, 5.0);
+        assert_eq!(eraser_ring(&h.pen, &h.view, &tip), None);
     }
 
     fn ptr(kind: Kind, id: i32, x: f64, y: f64) -> Ptr {

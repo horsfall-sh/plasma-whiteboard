@@ -322,3 +322,15 @@ fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
     let ids = bar_ids();
     assert_eq!(ids.first(), Some(&"colorBtn"), "it is still the first button: {ids:?}");
 }
+
+#[test]
+fn the_eraser_outline_is_hidden_by_default_and_never_takes_a_pointer() {
+    let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/index.html")).unwrap();
+    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/app.css")).unwrap();
+    assert!(html.contains("<div id=\"eraserRing\" hidden"), "starts hidden");
+    let rule = &css[css.find("#eraserRing {").expect("a rule")..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    for want in ["pointer-events: none", "border-radius: 50%", "position: fixed"] {
+        assert!(rule.contains(want), "{want}");
+    }
+}

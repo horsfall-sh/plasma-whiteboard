@@ -284,3 +284,7 @@ body.local #bar #pingBtn { display: none; }
 .modal .row { display: flex; justify-content: flex-end; gap: 8px; }
 .modal button { padding: 8px 16px; font-size: 14px; }
 #shareGo { background: #1f5f3f; color: #fff; }
+
+/* The eraser's outline: a thin circle the eraser's size at the pointer, never in the way. */
+#eraserRing { position: fixed; z-index: 3; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(60, 60, 60, .85); border-radius: 50%; box-shadow: 0 0 0 1px rgba(255, 255, 255, .8); transform: translate(-50%, -50%); }
+#eraserRing[hidden] { display: none; }

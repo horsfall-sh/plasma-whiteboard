@@ -135,6 +135,24 @@ fn css(e: &HtmlElement, prop: &str, value: &str) {
 }
 
 /// The hand's cursor: grab while Space is held, grabbing while a pan drag is live.
+/// The eraser's outline (`#eraserRing`): at the pointer, the eraser's size, while the eraser is
+/// the tool; hidden otherwise. `None` hides it.
+fn eraser_ring(page: &Page, p: Option<&Ptr>) {
+    let Some(r) = by_id::<HtmlElement>("eraserRing") else { return };
+    let d = p.and_then(|p| input::eraser_ring(&input::Host::pen(page), &page.view, p).map(|d| (p.x, p.y, d)));
+    match d {
+        Some((x, y, d)) => {
+            let st = r.style();
+            let _ = st.set_property("left", &format!("{x}px"));
+            let _ = st.set_property("top", &format!("{y}px"));
+            let _ = st.set_property("width", &format!("{d}px"));
+            let _ = st.set_property("height", &format!("{d}px"));
+            r.set_hidden(false);
+        }
+        None => r.set_hidden(true),
+    }
+}
+
 fn mark_pan(inp: &Input, page: &Page) {
     toggle(&page.d.body, "space", inp.space_down);
     toggle(&page.d.body, "panning", inp.drag.is_some());
@@ -1654,6 +1672,8 @@ impl Page {
     }
 
     fn mark_tools(&self) {
+        // a tool change takes the eraser's outline away; the next pointer move brings it back
+        eraser_ring(self, None);
         let pressed = |b: &Element, on: bool| {
             toggle(b, "on", on);
             attr(b, "aria-pressed", if on { "true" } else { "false" });
@@ -2883,6 +2903,7 @@ fn wire(page: &Page) {
             }
             let r = inp.down(page, &ptr);
             mark_pan(inp, page);
+            eraser_ring(page, Some(&ptr));
             r
         }) == Some(true)
         {
@@ -2900,7 +2921,14 @@ fn wire(page: &Page) {
         with(|a| {
             let App { inp, page, .. } = a;
             inp.moved(page, &ptr, &co);
+            eraser_ring(page, Some(&ptr));
         });
+    });
+    listen(live, "pointerleave", |e| {
+        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        if p.buttons() == 0 {
+            with(|a| eraser_ring(&a.page, None));
+        }
     });
     for (ev, up) in [("pointerup", true), ("pointercancel", false), ("lostpointercapture", false)] {
         listen(live, ev, move |e| {
@@ -2910,6 +2938,8 @@ fn wire(page: &Page) {
                 let App { inp, page, .. } = a;
                 inp.end(page, &ptr, up);
                 mark_pan(inp, page);
+                // a lifted finger leaves no outline; a Pencil or mouse still hovers
+                eraser_ring(page, Some(&ptr).filter(|p| up && p.kind != Kind::Touch).map(|p| Ptr { buttons: 0, ..p.clone() }).as_ref());
             });
         });
     }

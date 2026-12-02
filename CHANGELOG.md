@@ -2,6 +2,8 @@
 
 ## v0.4.0 (in progress)
 
+- The eraser shows its size: a thin circle follows the Pencil (or mouse) while the eraser is the tool, on hover where the iPad reports it, and under a finger only while it touches. Hidden otherwise.
+
 - **One colour button.** The row of swatches is gone. The button shows the colour in use; a tap
   takes up the pen in that colour; a hold (0.4 s) opens the shade and hue picker with the eight
   colours picked last under it, newest first. Picking one of them uses it and shuts the menu.
