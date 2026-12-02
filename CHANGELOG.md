@@ -12,6 +12,8 @@
 - **The toolbar is shorter.** With the swatches gone it is about 330 px narrower (measured in Firefox:
   856 px with the pen tool and 936 px with Select, from 1186 and 1266), so it stays one row from a
   window about 950 px wide.
+  Unverified: these widths were measured in Firefox by the author. QA ran Chromium only, so the
+  Firefox toolbar widths have not been checked by anyone else.
 - **Instant ink is checked, not changed.** The Pencil already writes from its first move, fingers
   already pan and zoom (one finger is ignored once a pen has been seen), the toolbar already dims
   where it stands, and the board already refuses the browser's scroll, zoom, selection and callout.
