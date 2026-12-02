@@ -25,14 +25,15 @@ Pencil-first fixes, the next part: delete what is selected, the line's style bes
 picker, and corners as anchors. Page only. The relay and the wire format are unchanged.
 
 - **Delete is a button.** With the Select tool the toolbar shows Delete beside Group, dimmed
-  until something is selected. A tap takes the selection off the board as one step, as the Delete
-  key does: one shape, one arrow, one line of handwriting or one text box, and nothing else. Undo
+  until something is selected. A tap takes the current selection off the board as one step, as the
+  Delete key does: one item, a group or several items, and a stroke is one item. Undo
   brings it back. A tablet has no Delete key, so until now a picked item could not be deleted
   there.
-- **A pen tap picks without moving.** A pen or a finger rolls a few pixels as it taps, and the
+- **A pen tap picks without moving, with the Select tool.** A pen or a finger rolls a few pixels as it taps, and the
   Select tool took that for a drag: the tap moved what it picked. Now a pen or a finger has to
   travel 6 px before a drag begins, and from then on the item moves by all of the pointer's
-  travel. A mouse drags from the first pixel, as before.
+  travel. A mouse drags from the first pixel, as before, and so does the Shape tool's own move
+  of a shape.
 - **Line style, thickness and arrowheads come right after the shape button**, in that order, and
   Select and its buttons follow them. The buttons and their menus are the same ones. Pick Dotted,
   a thickness and green, then the Square: you draw a green dotted square.
