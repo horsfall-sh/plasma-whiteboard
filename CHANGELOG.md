@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 (in progress)
+
+- **One colour button.** The row of swatches is gone. The button shows the colour in use; a tap
+  takes up the pen in that colour; a hold (0.4 s) opens the shade and hue picker with the eight
+  colours picked last under it, newest first. Picking one of them uses it and shuts the menu.
+  The eight named swatches no longer sit on the bar; they are reached through the picker.
+
 ## v0.3.4
 
 Pencil-first fixes, the next part: delete what is selected, the line's style beside the shape

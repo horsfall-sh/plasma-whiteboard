@@ -65,7 +65,7 @@ const strip = (page, x0, y0, x1, y1, down = false) => page.evaluate(([x0, y0, x1
   return { len: n / s, runs, thick: thick / across, rgb: solid ? sum.map(v => Math.round(v / solid)) : null };
 }, [x0, y0, x1, y1, down]);
 const told = (s) => `(${s.runs.length} stretches of ${s.runs.map(r => Math.round(r)).join(',')} px in ${s.len}, ${s.thick} px thick, rgb ${s.rgb})`;
-const GREEN = '#1e9e4a';
+let GREEN = ''; // set when the colour is picked: the colour menu's hue strip, read back from the button's dot
 const green = (s) => !!s.rgb && Math.abs(s.rgb[0] - 0x1e) <= 4 && Math.abs(s.rgb[1] - 0x9e) <= 4 && Math.abs(s.rgb[2] - 0x4a) <= 4;
 // many stretches, none much longer than the line is thick: dots
 const dotted = (s) => s.runs.length >= 5 && s.runs.every(r => r <= s.thick + 3);
@@ -132,7 +132,13 @@ try {
   ok('a pick shuts the line style menu and is marked in it', (await open(p)) === '' && (await picked(p, 'dashMenu')) === 'dot', `(open: ${await open(p)}; marked: ${await picked(p, 'dashMenu')})`);
   await pick(p, '#widthBtn', '#widthMenu [data-w="0.009"]');
   ok('and so with the thickness', (await open(p)) === '' && (await picked(p, 'widthMenu')) === '0.009', `(open: ${await open(p)}; marked: ${await picked(p, 'widthMenu')})`);
-  await p.click(`#swatches [data-c="${GREEN}"]`); await sleep(100);
+  // one colour button: a hold opens the menu, a press on the hue strip picks green, a tap uses it
+  { const cb = await (await p.$('#colorBtn')).boundingBox();
+    await p.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2); await p.mouse.down(); await sleep(600); await p.mouse.up(); await sleep(150);
+    const hb = await (await p.$('#hueStrip')).boundingBox();
+    await p.mouse.click(hb.x + hb.width / 3, hb.y + hb.height / 2); await sleep(150);
+    await p.keyboard.press('Escape'); await sleep(100);
+    GREEN = await p.evaluate(() => { const m = getComputedStyle(document.getElementById('colorDot')).backgroundColor.match(/\d+/g).map(Number); return '#' + m.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join(''); }); }
   await pick(p, '#shapeBtn', '#shapeMenu [data-shape=rect]');
   ok('the square is picked after them, and the style it found is still marked', (await p.getAttribute('#shapeBtn', 'aria-pressed')) === 'true' && (await picked(p, 'shapeMenu')) === 'rect' && (await picked(p, 'dashMenu')) === 'dot' && (await picked(p, 'widthMenu')) === '0.009');
   row = await inARow(p);

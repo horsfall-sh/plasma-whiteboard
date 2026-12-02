@@ -70,8 +70,8 @@ Open `http://127.0.0.1:8787/`. The status line at the bottom right shows the con
   the Delete key does the same. A pen or a finger has to travel 6 px before a tap becomes a drag, so
   a tap only picks. Ctrl/Cmd+G groups, Shift+Ctrl/Cmd+G ungroups; groups nest.
 - **Style:** a paint bucket for the inside of a shape, Solid/Dashed/Dotted lines, bold and italic
-  text (hold the Text button, or Ctrl/Cmd+B and Ctrl/Cmd+I), eight swatches that each open a shade and hue picker (click or hover)
-  that remembers the last three, and a Grid button (show or snap, just for you).
+  text (hold the Text button, or Ctrl/Cmd+B and Ctrl/Cmd+I), one colour button (a tap draws in the colour it shows; hold it for a shade and hue picker
+  and the eight colours picked last, newest first), and a Grid button (show or snap, just for you).
 - **Crumple:** wipes the board for everyone and puts it on a shelf of up to five crumpled boards. **Shelf**
   shows them with a small preview; **Bring back** swaps one in and crumples the board in use in its place.
   A sixth crumple throws the oldest away. The toast after a crumple has an Undo.

@@ -78,7 +78,11 @@ body.drawing #bar, body.drawing .pg, body.drawing #nav { opacity: .12; pointer-e
 #bar .sep { width: 1px; height: 24px; background: #555; margin: 0 2px; }
 #bar .tools { display: none; }
 body.edit #bar .tools { display: inline-block; }
-body.edit #bar #swatches { display: contents; }
+#colorDot { display: block; width: 18px; height: 18px; border-radius: 50%; background: #888; box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); }
+#swatches { display: flex; flex-wrap: wrap; gap: 6px; width: 200px; }
+#swatches:empty { display: none; }
+#swatches .sw { width: 20px; height: 20px; padding: 0; border: 2px solid transparent; }
+#swatches .sw.on { border-color: #fff; }
 
 /* ---- panels ---- */
 .panel {

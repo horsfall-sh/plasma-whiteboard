@@ -17,7 +17,7 @@ pub const SWATCHES: [(&str, &str); 8] = [
 ];
 
 /// How many recent picks the toolbar keeps.
-pub const RECENT: usize = 3;
+pub const RECENT: usize = 8;
 
 /// A swatch's name, if it is one.
 pub fn name(c: &str) -> Option<&'static str> {
@@ -120,10 +120,10 @@ impl Picker {
     }
 }
 
-/// Put `c` first in `recent`: a swatch or my own colour is not recorded, a repeat moves up,
+/// Put `c` first in `recent`: my own colour is not recorded (it leads the row anyway), a repeat moves up,
 /// and only [`RECENT`] are kept.
 pub fn remember(recent: &mut Vec<String>, c: &str, mine: Option<&str>) {
-    if name(c).is_some() || mine.is_some_and(|m| m.eq_ignore_ascii_case(c)) || rgb(c).is_none() {
+    if mine.is_some_and(|m| m.eq_ignore_ascii_case(c)) || rgb(c).is_none() {
         return;
     }
     let c = c.to_ascii_lowercase();
@@ -195,13 +195,17 @@ mod tests {
     }
 
     #[test]
-    fn recent_keeps_three_custom_picks_newest_first() {
+    fn recent_keeps_eight_picks_newest_first_and_a_named_colour_counts() {
         let mut r = vec![];
-        for c in ["#123456", "#D63031", "#abcdef", "#123456", "#000001", "#000002", "#5e5e5e"] {
+        for c in ["#123456", "#D63031", "#abcdef", "#123456", "#000001", "#000002", "#000003", "#000004", "#000005", "#000006", "#000007", "#5e5e5e"] {
             remember(&mut r, c, Some("#5e5e5e"));
         }
-        assert_eq!(r, ["#000002", "#000001", "#123456"]);
+        assert_eq!(r, ["#000007", "#000006", "#000005", "#000004", "#000003", "#000002", "#000001", "#123456"]);
+        assert_eq!(r.len(), RECENT);
+        // the toolbar no longer shows the named colours, so one picked is a recent one too
+        remember(&mut r, "#D63031", Some("#5e5e5e"));
+        assert_eq!(r[0], "#d63031");
         remember(&mut r, "nope", None);
-        assert_eq!(r.len(), 3);
+        assert_eq!(r.len(), RECENT);
     }
 }

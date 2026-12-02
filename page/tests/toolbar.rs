@@ -219,10 +219,12 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
         assert_eq!(attr(b, "aria-expanded"), Some("false"), "{btn} starts with its options closed");
         // the drawing tools are hidden from a viewer, who therefore has nothing to hold
         assert_eq!(attr(b, "class"), Some("tools"), "{btn}");
-        assert_eq!(attr(menu_tag(m), "role"), Some("menu"), "{m}");
+        // the colour menu holds a picker and a row of buttons, so it is a dialog
+        let role = if m == "colorMenu" { "dialog" } else { "menu" };
+        assert_eq!(attr(menu_tag(m), "role"), Some(role), "{m}");
     }
-    // a tap on these two is the tool itself, so the tooltip is what says there is more
-    for btn in ["eraser", "textBtn"] {
+    // a tap on these is the tool itself, so the tooltip is what says there is more
+    for btn in ["eraser", "textBtn", "colorBtn"] {
         assert!(attr(bar_button(btn), "title").unwrap().contains("Hold for"), "{btn}");
     }
 }
@@ -306,4 +308,17 @@ fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
     assert_eq!(same, 1, "Delete's icon is its own");
     assert!(!svg(del).contains("M4 7h16"), "and it is not the bin: {}", svg(del));
     assert!(svg(bar_button("crumpleBtn")).contains("M4 7h16"), "which is Crumple's");
+}
+
+/// A-185 2c: one colour button, not a row of swatches. It shows the colour in use; the recent
+/// colours live inside the menu a hold on it opens.
+#[test]
+fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
+    assert!(!bar().contains("id=\"swatches\""), "no swatch row on the bar");
+    assert!(block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"").contains("id=\"swatches\""), "the recents are in the colour menu");
+    let b = bar_button("colorBtn");
+    assert!(b.contains("id=\"colorDot\""), "the button shows the colour in use: {b}");
+    assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");
+    let ids = bar_ids();
+    assert_eq!(ids.first(), Some(&"colorBtn"), "it is still the first button: {ids:?}");
 }
