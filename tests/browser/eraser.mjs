@@ -196,6 +196,16 @@ try {
   const ends = [await at(q, 'ink', 320, 600), await at(q, 'ink', 450, 600), await at(q, 'ink', 620, 600)];
   ok('and the rest of that line stays', ends[0] > 0 && ends[1] === 0 && ends[2] > 0 && whole(await marks(q)), JSON.stringify(ends));
   ok('nothing is painted white for the second person either', (await white(q)) === 0, String(await white(q)));
+
+  // the eraser's outline: at the pointer, as big as the eraser, and gone with the tool
+  const ring = () => p.evaluate(() => { const r = document.getElementById('eraserRing'); const b = r.getBoundingClientRect(); return { hidden: r.hidden || b.width === 0, w: Math.round(b.width), x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; });
+  await p.click('#penBtn'); await p.mouse.move(700, 300); await sleep(100);
+  ok('with the pencil the eraser outline is not shown', (await ring()).hidden, JSON.stringify(await ring()));
+  await p.click('#eraser'); await p.mouse.move(700, 300); await p.mouse.move(710, 310); await sleep(100);
+  const rg = await ring();
+  ok('with the eraser the outline shows at the pointer, a few px wide at least', !rg.hidden && Math.abs(rg.x - 710) <= 2 && Math.abs(rg.y - 310) <= 2 && rg.w >= 6, JSON.stringify(rg));
+  await p.click('#penBtn'); await sleep(100);
+  ok('a change of tool puts the outline away', (await ring()).hidden, JSON.stringify(await ring()));
 } catch (e) {
   errs.push('harness: ' + e.stack);
 } finally {
