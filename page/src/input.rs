@@ -145,8 +145,9 @@ pub trait Host {
     fn scene(&mut self) -> &Scene;
     /// Show `o` over the live canvas until the next call; `None` clears it.
     fn overlay(&mut self, o: Option<Overlay>);
-    /// The selection changed: whether Group and Ungroup would do anything now.
-    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool);
+    /// The selection changed: whether Group and Ungroup would do anything now, and whether
+    /// there is `any` selection at all (which is what Delete needs).
+    fn sel_changed(&mut self, can_group: bool, can_ungroup: bool, any: bool);
 }
 
 /// What the page draws over the live canvas during a shape gesture: ghosts of the result, and
@@ -171,18 +172,61 @@ pub struct End {
     pub at: Option<Anchor>,
 }
 
+/// How long (ms) the drawn end of a line takes to reach an anchor it has just taken.
+pub const GLIDE_MS: f64 = 100.0;
+
+/// How the far end of a line being drawn is shown (A-185). The end a release would commit goes
+/// onto an anchor at once. The drawn end eases there from where it was last drawn, so the line
+/// does not jump: fast at first, slowing onto the anchor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// Where the end was last drawn (board units).
+    pub at: (f64, f64),
+    /// While the end is on an anchor: where it was drawn when it took that anchor, and when.
+    pub glide: Option<((f64, f64), f64)>,
+    /// The anchor dots last shown, kept for the frames between pointer moves.
+    pub dots: Vec<(f64, f64, bool)>,
+}
+
+impl Shown {
+    /// The end goes from `was` to `to`. Taking an anchor, or another one, starts a glide from
+    /// the point last drawn. A free end has none: it is under the pointer at once.
+    fn retarget(&mut self, was: &Option<Anchor>, to: &Option<Anchor>, now: f64) {
+        match to {
+            None => self.glide = None,
+            Some(_) if self.glide.is_none() || was != to => self.glide = Some((self.at, now)),
+            Some(_) => {}
+        }
+    }
+
+    /// Where the end `(x, y)` is drawn at `now`, kept as the point last drawn.
+    fn step(&mut self, x: f64, y: f64, now: f64) -> (f64, f64) {
+        self.at = match self.glide {
+            Some(((fx, fy), t0)) if now - t0 < GLIDE_MS => {
+                let u = ((now - t0) / GLIDE_MS).clamp(0.0, 1.0);
+                let k = 1.0 - (1.0 - u).powi(3);
+                (fx + (x - fx) * k, fy + (y - fy) * k)
+            }
+            _ => (x, y),
+        };
+        self.at
+    }
+}
+
 /// A shape gesture in progress (board units).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gest {
     NewBox { pointer: i32, kind: BoxKind, x0: f64, y0: f64, x1: f64, y1: f64 },
     MoveBox { pointer: i32, old: Item, sx: f64, sy: f64, dx: f64, dy: f64 },
-    Line { pointer: i32, a: End, b: End },
+    Line { pointer: i32, a: End, b: End, shown: Shown },
     /// A marquee from empty board; `base` is what was selected before (kept with Shift).
     Marquee { pointer: i32, base: Vec<String>, x0: f64, y0: f64, x1: f64, y1: f64 },
     /// The selection being dragged. `corner` is the top-left of its shapes, lines and text,
     /// which is what lands on the grid when snap is on. A selection of handwriting alone has
-    /// none, and moves freely.
-    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)> },
+    /// none, and moves freely. `slop` is how far the pointer must travel before the drag begins
+    /// (board units; `TAP_SLOP_PX` for a pen or a finger, nothing for a mouse); it is zero once
+    /// the drag has begun.
+    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)>, slop: f64 },
 }
 
 impl Gest {
@@ -363,6 +407,7 @@ impl Input {
     /// The animation frame [`Host::request_flush`] asked for.
     pub fn flush(&mut self, h: &mut impl Host) {
         self.flush_queued = false;
+        self.glide_frame(h);
         let Some(cur) = self.cur.as_mut() else { return };
         if h.board().live.contains_key(&cur.id) {
             h.draw_new(&cur.id);
@@ -986,7 +1031,8 @@ impl Input {
             Tool::Line => {
                 let (a, dots) = self.end_at(h, x, y, None);
                 let a = Self::snap_end(h, a);
-                self.gest = Some(Gest::Line { pointer, a: a.clone(), b: a });
+                let shown = Shown { at: (a.x, a.y), glide: None, dots: dots.clone() };
+                self.gest = Some(Gest::Line { pointer, a: a.clone(), b: a, shown });
                 self.show(h, Some(Overlay { ghosts: vec![], dots, ..Overlay::default() }));
             }
             Tool::Shape(kind) => {
@@ -1016,6 +1062,34 @@ impl Input {
         }
     }
 
+    /// The overlay for a line being drawn from `a` to `b`: its ghost, with the far end where
+    /// the glide has it by now, and the anchor dots. It asks for another frame while that end
+    /// is still on its way (A-185).
+    fn line_ghost(&mut self, h: &mut impl Host, a: &End, b: &End, shown: &mut Shown) -> Overlay {
+        let pen = h.pen();
+        let (bw, w) = (h.view().bw, h.view().pen_w(pen.width));
+        let (x, y) = shown.step(b.x, b.y, h.now());
+        if (x, y) != (b.x, b.y) {
+            self.queue_flush(h);
+        }
+        let ops = shape::line_ops(&[a.x, a.y, x, y], w, pen.heads, &[], pen.style.d, bw);
+        Overlay { ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)], dots: shown.dots.clone(), ..Overlay::default() }
+    }
+
+    /// An animation frame while a line is being drawn (A-185): its far end is drawn further
+    /// along the glide. A pointer move draws it too, so this is what moves it while the
+    /// pointer is still.
+    fn glide_frame(&mut self, h: &mut impl Host) {
+        let Some(Gest::Line { b, shown, .. }) = &self.gest else { return };
+        if shown.glide.is_none() || shown.at == (b.x, b.y) {
+            return;
+        }
+        let Some(Gest::Line { pointer, a, b, mut shown }) = self.gest.take() else { return };
+        let o = self.line_ghost(h, &a, &b, &mut shown);
+        self.gest = Some(Gest::Line { pointer, a, b, shown });
+        self.show(h, Some(o));
+    }
+
     fn shape_move(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let Some(mut g) = self.gest.take() else { return };
@@ -1036,12 +1110,14 @@ impl Input {
                 }
                 self.move_ghost(h, old, *dx, *dy)
             }
-            Gest::Line { a, b, .. } => {
+            Gest::Line { a, b, shown, .. } => {
                 let except = a.at.as_ref().map(|e| e.n.clone());
                 let (end, dots) = self.end_at(h, x, y, except.as_deref());
-                *b = Self::snap_end(h, end);
-                let ops = shape::line_ops(&[a.x, a.y, b.x, b.y], w, pen.heads, &[], pen.style.d, bw);
-                Overlay { ghosts: vec![(c, ops)], dots, ..Overlay::default() }
+                let end = Self::snap_end(h, end);
+                shown.retarget(&b.at, &end.at, h.now());
+                *b = end;
+                shown.dots = dots;
+                self.line_ghost(h, a, b, shown)
             }
             Gest::Marquee { .. } | Gest::MoveSel { .. } => Overlay::default(),
         };
@@ -1227,6 +1303,10 @@ impl Input {
 
 /// A click picks this much past an item's edge, screen px.
 const PICK_PX: f64 = 6.0;
+/// A pen or a finger that picks something has to travel this far (screen px) before it drags
+/// it. A tap with a Pencil rolls a little, and without this the tap moved what it picked
+/// (A-185). A mouse stays still when it clicks and needs none.
+const TAP_SLOP_PX: f64 = 6.0;
 /// Two clicks on one item this close together (ms) are a double-click.
 const DOUBLE_MS: f64 = 400.0;
 
@@ -1341,7 +1421,7 @@ impl Input {
         c
     }
 
-    /// Show the selection's box (and `extra`), and tell the toolbar what Group can do.
+    /// Show the selection's box (and `extra`), and tell the toolbar what Group and Delete can do.
     fn show_sel(&mut self, h: &mut impl Host, extra: Overlay) {
         let items = self.sel_items(h);
         self.sel.retain(|id| items.iter().any(|s| &s.id == id));
@@ -1362,7 +1442,7 @@ impl Input {
         let units = self.units(&items);
         let can_group = units.len() >= 2;
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
-        h.sel_changed(can_group, can_ungroup);
+        h.sel_changed(can_group, can_ungroup, !items.is_empty());
         let o = Overlay { sel: if extra.ghosts.is_empty() { bb } else { None }, ..extra };
         let empty = o.ghosts.is_empty() && o.dots.is_empty() && o.sel.is_none() && o.marquee.is_none();
         self.show(h, (!empty).then_some(o));
@@ -1430,7 +1510,9 @@ impl Input {
             self.sel = Self::members(h, &unit);
         }
         let corner = self.sel_corner(h);
-        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner });
+        // a mouse click keeps still; a pen or a finger rolls as it taps (A-185)
+        let slop = if e.kind == Kind::Mouse { 0.0 } else { TAP_SLOP_PX * Self::per_px(h) };
+        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner, slop });
         self.show_sel(h, Overlay::default());
     }
 
@@ -1449,12 +1531,20 @@ impl Input {
                 }
                 Overlay { marquee: Some(r), ..Overlay::default() }
             }
-            Gest::MoveSel { sx, sy, dx, dy, corner, .. } => {
-                (*dx, *dy) = (x - *sx, y - *sy);
-                if let Some((ox, oy)) = *corner {
-                    (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
+            Gest::MoveSel { sx, sy, dx, dy, corner, slop, .. } => {
+                let (mx, my) = (x - *sx, y - *sy);
+                if mx.hypot(my) < *slop {
+                    // still a tap: nothing moves, and no ghost is drawn
+                    Overlay::default()
+                } else {
+                    // the drag has begun, and it is measured from where the pointer went down
+                    *slop = 0.0;
+                    (*dx, *dy) = (mx, my);
+                    if let Some((ox, oy)) = *corner {
+                        (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
+                    }
+                    self.sel_ghost(h, *dx, *dy)
                 }
-                self.sel_ghost(h, *dx, *dy)
             }
             _ => Overlay::default(),
         };
@@ -1557,8 +1647,8 @@ impl Input {
         self.sel = keep.into_iter().chain(ids).collect();
     }
 
-    /// Delete or Backspace: the selection goes, as one edit.
-    fn delete_sel(&mut self, h: &mut impl Host) {
+    /// Delete or Backspace, or the toolbar's Delete: the selection goes, as one edit.
+    pub fn delete_sel(&mut self, h: &mut impl Host) {
         let old = self.sel_items(h);
         if old.is_empty() || self.gest.is_some() {
             return;
@@ -1914,8 +2004,8 @@ mod tests {
             self.log.push(format!("overlay {}", o.as_ref().map_or("off".into(), |o| format!("{} ghosts {} dots", o.ghosts.len(), o.dots.len()))));
             self.over = o;
         }
-        fn sel_changed(&mut self, g: bool, u: bool) {
-            self.log.push(format!("sel {g} {u}"));
+        fn sel_changed(&mut self, g: bool, u: bool, any: bool) {
+            self.log.push(format!("sel {g} {u} {any}"));
         }
     }
 
@@ -2623,7 +2713,7 @@ mod tests {
         assert_eq!(i.sel.len(), 1);
         click(&mut h, &mut i, b.0, b.1, true);
         assert_eq!(i.sel.len(), 2, "shift-click adds");
-        assert_eq!(h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str), Some("sel true false"));
+        assert_eq!(h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str), Some("sel true false true"));
         let sent = h.sent.len();
         i.key(&mut h, Key::Group);
         let parts = batch(&h.sent[sent]);
@@ -2704,6 +2794,198 @@ mod tests {
         assert!(h.sent.is_empty() && h.board.has("theirs"));
     }
 
+    /// A pen at board point `(bx, by)`.
+    fn pen_at(h: &Rec, bx: f64, by: f64) -> Ptr {
+        Ptr { kind: Kind::Pen, id: 4, ..at(h, bx, by) }
+    }
+
+    /// A select-tool tap with a pen that rolls `(rx, ry)` screen px between touching and lifting.
+    fn pen_tap(h: &mut Rec, i: &mut Input, bx: f64, by: f64, (rx, ry): (f64, f64)) {
+        let p = pen_at(h, bx, by);
+        i.down(h, &p);
+        let q = Ptr { x: p.x + rx, y: p.y + ry, ..p };
+        i.moved(h, &q, &[]);
+        i.end(h, &q, true);
+    }
+
+    /// What the toolbar last heard about the selection.
+    fn last_sel(h: &Rec) -> Option<&str> {
+        h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str)
+    }
+
+    /// A-185: a Pencil rolls a few pixels as it taps. With the Select tool that used to move
+    /// what the tap picked: new ids, an undo step, and no double-tap into a group.
+    #[test]
+    fn a_pen_tap_that_rolls_picks_and_moves_nothing_while_a_mouse_is_as_before() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let before: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        let first = h.mine[0].clone();
+        let sent = h.sent.len();
+        // the pen comes down on the first box and rolls 3 px before it lifts
+        let p = pen_at(&h, x + 0.02, y + 0.02);
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty() && o.sel.is_some()), "a tap shows the pick, never a ghost");
+        i.end(&mut h, &q, true);
+        assert_eq!(i.sel, vec![first.clone()], "the box is picked");
+        assert_eq!(h.sent.len(), sent, "and nothing was sent: {:?}", h.frames());
+        let after: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        assert_eq!(after, before, "nothing moved and nothing was renamed");
+        assert_eq!(h.mine.len(), 4, "a tap leaves nothing to undo");
+        // a finger rolls as well
+        i.deselect(&mut h);
+        let p = Ptr { kind: Kind::Touch, id: 7, ..at(&h, x + 0.02, y + 0.02) };
+        i.pen_seen = false;
+        h.now += 1000.0;
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x - 4.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        i.end(&mut h, &q, true);
+        assert_eq!((i.sel.clone(), h.sent.len()), (vec![first.clone()], sent), "a finger's tap picks and moves nothing");
+        // a mouse is as it was: the same 3 px with the button down is a move
+        i.deselect(&mut h);
+        let p = at(&h, x + 0.02, y + 0.02);
+        i.down(&mut h, &p);
+        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| !o.ghosts.is_empty()), "a mouse drags from the first pixel");
+        i.end(&mut h, &q, true);
+        assert_eq!(h.sent.len(), sent + 1, "{:?}", h.frames());
+        assert!(!h.board.has(&first), "the moved box has a new id");
+    }
+
+    /// The slop only decides whether a drag has begun. Once it has, the arrow is under the pen:
+    /// it moves by the whole distance from where the pen came down, as one edit.
+    #[test]
+    fn a_pen_past_the_slop_drags_an_arrow_by_the_whole_distance_as_one_edit() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x, y), (x + 0.2, y));
+        let old = h.board.strokes[0].clone();
+        assert!(old.sh.as_ref().is_some_and(Shape::is_line));
+        h.pen.tool = Tool::Select;
+        let sent = h.sent.len();
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let p = pen_at(&h, x + 0.1, y);
+        i.down(&mut h, &p);
+        assert_eq!(i.sel, vec![old.id.clone()]);
+        // under the slop nothing follows the pen
+        i.moved(&mut h, &Ptr { y: p.y + 5.0, ..p }, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty()), "5 px is still a tap");
+        // past it the ghost is under the pen
+        i.moved(&mut h, &Ptr { y: p.y + 7.0, ..p }, &[]);
+        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "7 px is a drag");
+        // and the drag stays begun when the pen comes back near where it started
+        i.moved(&mut h, &Ptr { y: p.y + 3.0, ..p }, &[]);
+        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "there is no second dead zone");
+        let q = Ptr { x: p.x + 4.0, y: p.y + 20.0, ..p };
+        i.moved(&mut h, &q, &[]);
+        i.end(&mut h, &q, true);
+        assert_eq!(h.sent.len(), sent + 1, "one edit: {:?}", h.frames());
+        assert_eq!(batch(&h.sent[sent]).len(), 2, "the old line off and the new one on");
+        let new = h.board.strokes[0].clone();
+        assert_ne!(new.id, old.id);
+        for k in [0, 3] {
+            let (dx, dy) = (new.pts[k] - old.pts[k], new.pts[k + 1] - old.pts[k + 1]);
+            assert!((dx - 4.0 * px).abs() < 2e-5 && (dy - 20.0 * px).abs() < 2e-5, "all 20 px, the first 6 included: {dx} {dy} at {px} a px");
+        }
+        assert_eq!(i.sel, vec![new.id.clone()], "the moved arrow stays selected");
+        // one undo puts it back where it was
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes[0].pts, old.pts);
+    }
+
+    /// The double-tap that enters a group is two taps on one item. When the first tap moved
+    /// the group, the second met an item with a new id and was a first tap again.
+    #[test]
+    fn a_pen_double_tap_that_rolls_enters_a_group() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let (a, b) = ((x + 0.02, y + 0.09), (x + 0.22, y + 0.09));
+        click(&mut h, &mut i, a.0, a.1, false);
+        click(&mut h, &mut i, b.0, b.1, true);
+        i.key(&mut h, Key::Group);
+        i.deselect(&mut h);
+        let sent = h.sent.len();
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, a.0, a.1, (3.0, 0.0));
+        assert_eq!(i.sel.len(), 2, "the first tap picks the group");
+        assert!(i.group_path.is_empty());
+        h.now += 150.0;
+        pen_tap(&mut h, &mut i, a.0, a.1, (-4.0, 2.0));
+        assert_eq!(i.group_path.len(), 1, "the second enters it");
+        assert_eq!(i.sel.len(), 1, "and picks the one box inside");
+        assert_eq!(h.sent.len(), sent, "neither tap moved anything: {:?}", h.frames());
+    }
+
+    /// A-185: the toolbar's Delete takes exactly what is selected. One line of three goes as
+    /// one edit, the others are untouched, and Undo brings it back. Each time the selection
+    /// changes the toolbar hears whether there is anything to delete.
+    #[test]
+    fn delete_takes_one_line_of_several_and_the_toolbar_hears_when_there_is_a_selection() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Line;
+        for k in 0..3 {
+            let y0 = y + 0.05 * k as f64;
+            drag(&mut h, &mut i, (x, y0), (x + 0.2, y0));
+        }
+        // and a line drawn by hand, which the Select tool picks as well
+        h.pen.tool = Tool::Pen;
+        drag(&mut h, &mut i, (x, y + 0.2), (x + 0.2, y + 0.22));
+        let ids: Vec<String> = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+        h.pen.tool = Tool::Select;
+        assert_eq!(last_sel(&h), None, "nothing has been selected yet");
+        // a pen tap on the middle line picks it alone
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y + 0.05, (2.0, -2.0));
+        assert_eq!(i.sel, vec![ids[1].clone()]);
+        assert_eq!(last_sel(&h), Some("sel false false true"), "one thing: nothing to group, something to delete");
+        let sent = h.sent.len();
+        i.delete_sel(&mut h);
+        assert_eq!(h.sent.len(), sent + 1);
+        assert!(matches!(&h.sent[sent], Out::Undo { id } if *id == ids[1]), "one u for the one line: {:?}", h.frames());
+        let left: Vec<String> = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(left, [ids[0].clone(), ids[2].clone(), ids[3].clone()], "the others are untouched");
+        assert!(i.sel.is_empty() && h.over.is_none());
+        assert_eq!(last_sel(&h), Some("sel false false false"), "nothing is left to delete");
+        // with nothing selected Delete does nothing
+        i.delete_sel(&mut h);
+        assert_eq!(h.sent.len(), sent + 1);
+        // Undo brings the line back
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 4);
+        // the line drawn by hand goes the same way
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y + 0.21, (-2.0, 1.0));
+        assert_eq!(i.sel, vec![ids[3].clone()]);
+        i.delete_sel(&mut h);
+        assert!(!h.board.has(&ids[3]) && h.board.strokes.len() == 3);
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 4);
+        // while the pen holds a pick, Delete leaves it alone
+        h.now += 1000.0;
+        let p = pen_at(&h, x + 0.1, y);
+        i.down(&mut h, &p);
+        let sent = h.sent.len();
+        i.delete_sel(&mut h);
+        assert_eq!((h.sent.len(), i.sel.clone()), (sent, vec![ids[0].clone()]));
+        i.end(&mut h, &p, true);
+        // Escape and Undo both empty the selection, and the toolbar hears of each
+        assert_eq!(last_sel(&h), Some("sel false false true"));
+        i.deselect(&mut h);
+        assert_eq!(last_sel(&h), Some("sel false false false"));
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y, (0.0, 0.0));
+        assert_eq!(last_sel(&h), Some("sel false false true"));
+        i.undo(&mut h);
+        assert_eq!(last_sel(&h), Some("sel false false false"));
+    }
+
     #[test]
     fn a_shape_is_dragged_out_and_sent_as_one_s() {
         let (mut h, mut i) = (Rec::new(), Input::default());
@@ -2721,6 +3003,45 @@ mod tests {
         // a click without a drag makes nothing
         drag(&mut h, &mut i, (x + 0.3, y), (x + 0.3, y));
         assert_eq!(h.sent.len(), 1);
+    }
+
+    /// A-185: line style and thickness moved beside the shape picker, and what they do is as it
+    /// was. With Dotted, Large and green picked, the Square tool draws ONE green dotted square at
+    /// that thickness, and the ghost under the pointer already shows it so.
+    #[test]
+    fn dotted_and_green_and_a_square_draw_one_green_dotted_square() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let green = crate::colour::SWATCHES.iter().find(|(_, n)| *n == "Green").expect("a green swatch").0;
+        h.pen.style.d = shape::Dash::Dot;
+        h.pen.width = 0.009;
+        h.pen.color = Some(green.into());
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        let w = h.view.pen_w(0.009);
+        // while it is dragged the ghost is green and dotted: a dot is a dash of no length
+        let p = at(&h, x, y);
+        i.down(&mut h, &p);
+        let p = at(&h, x + 0.1, y + 0.1);
+        i.moved(&mut h, &p, &[]);
+        let o = h.over.clone().expect("a ghost while dragging");
+        let [(c, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
+        assert_eq!(c.as_str(), green);
+        assert!(ops.windows(2).any(|p| matches!(p, [Op::Dash(a, b), Op::Stroke] if *a == 0.0 && *b > 0.0)), "{ops:?}");
+        // on release ONE item goes out: a square, green, dotted and thick
+        i.end(&mut h, &p, true);
+        assert_eq!(h.sent.len(), 1, "{:?}", h.frames());
+        let Out::Stroke { c, w: sent_w, sh: Some(Shape::Box { kind: BoxKind::Rect, fill: false, .. }), st, .. } = &h.sent[0] else { panic!("{:?}", h.frames()) };
+        assert_eq!((c.as_str(), *sent_w, st.d), (green, w, shape::Dash::Dot));
+        let f = &h.frames()[0];
+        assert!(f.contains("\"d\":\"dot\"") && f.contains(green), "the relay is told the style and the colour: {f}");
+        assert_eq!(h.mine.len(), 1);
+        // with Solid picked again the next square is plain: the style is the pen's, and it is sent only when set
+        h.pen.style.d = shape::Dash::Solid;
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.3, y + 0.1));
+        assert_eq!(h.sent.len(), 2, "{:?}", h.frames());
+        let Out::Stroke { sh: Some(Shape::Box { kind: BoxKind::Rect, .. }), st, .. } = &h.sent[1] else { panic!("{:?}", h.frames()) };
+        assert_eq!(st.d, shape::Dash::Solid);
+        assert!(!h.frames()[1].contains("\"d\":"), "{:?}", h.frames());
     }
 
     #[test]
@@ -2908,14 +3229,14 @@ mod tests {
         // rest on the second shape's left middle
         let p = at(&h, x + 0.5, y + 0.1);
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().unwrap().dots.len(), 4);
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 8);
         h.now += 1700.0;
         i.moved(&mut h, &p, &[]);
-        // move off it, along the edge: the side expands into 15 sub-anchors
+        // move off it, along the edge: the side expands into 15 sub-anchors after its corner
         h.now += 50.0;
         let p = at(&h, x + 0.5, y + 0.0375); // t = 0.8125 on the left side (it runs bottom to top)
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().unwrap().dots.len(), 3 + 15);
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 4 + 3 + 15);
         i.end(&mut h, &p, true);
         let Some(Shape::Line { b: Some(b), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
         assert_eq!((b.s, b.t), (3, 0.8125));
@@ -2926,6 +3247,183 @@ mod tests {
         let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
         let seg = sc.seg(&it.id).unwrap();
         assert!((seg.p[3] - (y + 0.0375)).abs() < 1e-9, "{:?}", seg.p);
+    }
+
+    // ---- corner anchors and the gliding end (A-185) ----
+
+    /// One of my shapes drawn from board point `p` to `q`: its node name and its box.
+    fn node_at(h: &mut Rec, i: &mut Input, kind: BoxKind, p: (f64, f64), q: (f64, f64)) -> (String, [f64; 4]) {
+        h.pen.tool = Tool::Shape(kind);
+        let sent = h.sent.len();
+        drag(h, i, p, q);
+        let n = sh_of(&h.sent[sent]).and_then(|s| s.node().map(String::from)).expect("a shape with a name");
+        (n, shape::norm_box(&h.board.strokes.last().unwrap().pts).unwrap())
+    }
+
+    /// Where the ghost of the line being drawn ends, board units (a solid line without heads).
+    fn ghost_end(h: &Rec) -> (f64, f64) {
+        let o = h.over.as_ref().expect("a ghost while dragging");
+        let [(_, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
+        let Some(Op::LineTo(x, y)) = ops.iter().rev().find(|op| matches!(op, Op::LineTo(..))) else { panic!("{ops:?}") };
+        (x / h.view.bw, y / h.view.bw)
+    }
+
+    fn near(p: (f64, f64), q: (f64, f64)) -> bool {
+        (p.0 - q.0).hypot(p.1 - q.1) < 1e-9
+    }
+
+    #[test]
+    fn a_line_end_dropped_by_a_corner_attaches_there_and_the_wire_keeps_it_as_t_0() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let (a, abb) = node_at(&mut h, &mut i, BoxKind::Rect, (x, y), (x + 0.1, y + 0.1));
+        let (b, bbb) = node_at(&mut h, &mut i, BoxKind::Tri, (x + 0.3, y), (x + 0.4, y + 0.1));
+        h.pen.tool = Tool::Line;
+        // from just outside the square's bottom right corner to just above the triangle's top
+        drag(&mut h, &mut i, (abb[2] + 7.0 * px, abb[3] + 7.0 * px), ((bbb[0] + bbb[2]) / 2.0, bbb[1] - 10.0 * px));
+        let Some(Shape::Line { a: Some(ea), b: Some(eb), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
+        assert_eq!((ea.n.as_str(), ea.s, ea.t), (a.as_str(), 2, 0.0));
+        assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
+        // a corner goes over the wire as t 0, which the relay has always taken
+        let f = h.sent[2].frame();
+        assert_eq!(f.matches(r#""t":0}"#).count(), 2, "{f}");
+        // another browser draws both ends on those corners
+        let f = f.replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
+        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else { panic!("{f}") };
+        assert_eq!(it.sh, sh_of(&h.sent[2]));
+        let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
+        let seg = sc.seg(&it.id).unwrap();
+        assert!(near((seg.p[0], seg.p[1]), (abb[2], abb[3])) && near((seg.p[2], seg.p[3]), ((bbb[0] + bbb[2]) / 2.0, bbb[1])), "{:?}", seg.p);
+        // twelve px is the reach: from 14 px off the corner the end stays free
+        drag(&mut h, &mut i, (abb[2] + 10.0 * px, abb[3] + 10.0 * px), (abb[2] + 0.1, abb[3] + 0.1));
+        let Some(Shape::Line { a: None, b: None, .. }) = sh_of(&h.sent[3]) else { panic!("{:?}", h.frames()) };
+    }
+
+    #[test]
+    fn the_corners_and_middles_show_at_once_when_a_dragged_end_comes_near_a_shape() {
+        for (kind, n) in [(BoxKind::Rect, 8), (BoxKind::Tri, 6), (BoxKind::Ellipse, 8)] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            let (x, y) = mid(&h);
+            let px = 1.0 / (h.view.bw * h.view.zoom);
+            let (name, bb) = node_at(&mut h, &mut i, kind, (x + 0.3, y), (x + 0.4, y + 0.1));
+            let quarter = bb[1] + (bb[3] - bb[1]) / 4.0;
+            h.pen.tool = Tool::Line;
+            let t0 = h.now;
+            // the mouse near the shape with nothing pressed shows them all
+            let p = at(&h, bb[0] - 20.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            assert_eq!(h.over.as_ref().map(|o| o.dots.len()), Some(n), "{kind:?}");
+            // a line begun well away: 40 px from the shape there is nothing to show
+            let p = at(&h, x + 0.1, y - 0.1);
+            i.down(&mut h, &p);
+            let p = at(&h, bb[0] - 40.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            assert_eq!(h.over.as_ref().unwrap().dots, vec![], "{kind:?}");
+            // 20 px from it, on the very next move: every corner and middle, and none taken yet
+            let p = at(&h, bb[0] - 20.0 * px, quarter);
+            i.moved(&mut h, &p, &[]);
+            let dots = h.over.as_ref().unwrap().dots.clone();
+            assert_eq!((dots.len(), dots.iter().filter(|d| d.2).count()), (n, 0), "{kind:?}");
+            // by its first corner: that one dot lights, and a release would attach there
+            let (cx, cy) = shape::anchor_point(kind, &bb, 0, 0.0);
+            let p = at(&h, cx - 3.0 * px, cy - 3.0 * px);
+            i.moved(&mut h, &p, &[]);
+            let dots = h.over.as_ref().unwrap().dots.clone();
+            assert_eq!(dots.len(), n, "{kind:?}");
+            assert_eq!(dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [(cx, cy)], "{kind:?}");
+            let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = &i.gest else { panic!("{:?}", i.gest) };
+            assert_eq!((on.n.as_str(), on.s, on.t), (name.as_str(), 0, 0.0), "{kind:?}");
+            // none of it waited for the clock
+            assert_eq!(h.now, t0);
+        }
+    }
+
+    #[test]
+    fn the_drawn_end_glides_onto_an_anchor_and_the_committed_end_is_there_at_once() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let (b, bb) = node_at(&mut h, &mut i, BoxKind::Rect, (x + 0.3, y), (x + 0.4, y + 0.1));
+        let (corner, middle) = ((bb[0], bb[1]), (bb[0], (bb[1] + bb[3]) / 2.0));
+        let part = |from: (f64, f64), to: (f64, f64), k: f64| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+        let rafs = |h: &Rec| h.log.iter().filter(|l| *l == "raf").count();
+        h.pen.tool = Tool::Line;
+        h.pen.heads = Heads::None;
+        h.log.clear();
+        let p = at(&h, x + 0.1, y - 0.1);
+        i.down(&mut h, &p);
+        // a free end is drawn under the pointer and asks for no frame
+        let free = (x + 0.25, y - 0.05);
+        let p = at(&h, free.0, free.1);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 0);
+        // within reach of the corner: the end a release would commit is on the corner at once,
+        // and its dot is lit. The drawn end has not jumped: it is where it was last drawn.
+        let p = at(&h, corner.0 - 6.0 * px, corner.1 - 6.0 * px);
+        i.moved(&mut h, &p, &[]);
+        let Some(Gest::Line { b: End { x: bx, y: by, at: Some(on) }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        assert!(near((bx, by), corner));
+        assert_eq!((on.n.as_str(), on.s, on.t), (b.as_str(), 0, 0.0));
+        assert_eq!(h.over.as_ref().unwrap().dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [corner]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 1, "one frame is asked for");
+        // half way through the glide it is seven eighths of the way there: fast at first
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), part(free, corner, 0.875)), "{:?}", ghost_end(&h));
+        assert_eq!(h.over.as_ref().unwrap().dots.len(), 8, "the dots stay through the frames");
+        assert_eq!(rafs(&h), 2, "and the next frame");
+        // when the glide is over it is on the corner, and the frames stop
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), corner), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 2);
+        let drawn = h.log.len();
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn, "a frame with nothing to move draws nothing");
+        // a move within reach of the same corner starts nothing new
+        h.now += 500.0;
+        let p = at(&h, corner.0 - 3.0 * px, corner.1 - 8.0 * px);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), corner));
+        assert_eq!(rafs(&h), 2);
+        // on to the middle of that side: committed there at once, drawn from the corner
+        let p = at(&h, middle.0 - 5.0 * px, middle.1);
+        i.moved(&mut h, &p, &[]);
+        let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        assert_eq!((on.s, on.t), (3, 0.5));
+        assert!(near(ghost_end(&h), corner), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 3);
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert!(near(ghost_end(&h), part(corner, middle, 0.875)), "{:?}", ghost_end(&h));
+        assert_eq!(rafs(&h), 4);
+        // off the shape: the drawn end is under the pointer at once, with no easing, and the
+        // frame that was already asked for draws nothing
+        let p = at(&h, free.0, free.1);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        assert_eq!(h.over.as_ref().unwrap().dots, vec![]);
+        let drawn = h.log.len();
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn);
+        // back by the corner and released before the glide is over: the line is on the corner
+        let p = at(&h, corner.0 - 6.0 * px, corner.1 - 6.0 * px);
+        i.moved(&mut h, &p, &[]);
+        assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
+        i.end(&mut h, &p, true);
+        let Some(Shape::Line { a: None, b: Some(eb), .. }) = sh_of(&h.sent[1]) else { panic!("{:?}", h.frames()) };
+        assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
+        let id = h.mine[1].clone();
+        let seg = h.scene().seg(&id).unwrap().clone();
+        assert!(near((seg.p[2], seg.p[3]), corner), "{:?}", seg.p);
+        // the frame it had asked for comes after the release and draws nothing
+        let drawn = h.log.len();
+        h.now += GLIDE_MS / 2.0;
+        i.flush(&mut h);
+        assert_eq!(h.log.len(), drawn);
     }
 
 }

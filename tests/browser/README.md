@@ -15,5 +15,11 @@ Each script drives the page in a headless browser against a local relay and prin
   Remove the `swallow` return from the toolbar's click listener in `page/src/web.rs` and it fails.
 - `lag`: the pen lag readout is not there without `?lag=1`; with it, it times a mouse's strokes and then the pen's, lets the pen draw through it, stays as it is while a stroke is drawn, copies its numbers, and keeps the flag on a shared board's address and off the links to share (Chromium for the strokes and the pen; Firefox for the readout set in type, which Chromium has no font for: it fits the window, clear of the other controls).
   Remove the `lag::flag` check from `lag_start()` in `page/src/web.rs` and it fails.
+- `select`: the select tool's Delete is on the toolbar with that tool only, and off until something is selected; a pen tap, which always rolls a little, picks one item and moves nothing; Delete and the Delete key take just that item, one arrow of several included; a pen drag still moves what it starts on by the whole distance; a finger does the same where no pen has been seen (Chromium).
+  Remove the `"delBtn"` case from `bar` in `page/src/web.rs` and it fails.
+- `shapes`: line style, thickness and arrowheads sit right after the shape picker, with no separator between, whatever the tool, and each opens its own menu under itself; Dotted, Large and green, then the Square tool, draw one green dotted square that thick, and it is saved so; Solid and Small draw a plain thin square beside it and leave the first as it was; a Dashed line has a head at both ends with Both and none with None (Chromium).
+  Remove `a.page.style.d = d;` from the line style menu's listener in `page/src/web.rs` and it fails.
+- `anchors`: a shape's corners are anchors for an arrow as well as its side middles; all eight show the moment the Line tool comes near a shape, dragging or not, and a corner lights the moment an end is within its reach; the drawn end then glides onto the anchor with no further move of the pointer; an end dropped by a corner, or started by one, is saved on it, follows its shape and is there again after a reload (Chromium).
+  Remove the `queue_flush` call from `line_ghost` in `page/src/input.rs` and it fails.
 
 They are not part of `make test`: they need node, playwright-core and the browsers.

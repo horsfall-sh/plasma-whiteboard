@@ -1,8 +1,9 @@
-//! The toolbar, read straight from `web/index.html`. Its line section: thickness, arrowheads and
-//! line style are three buttons side by side, each opening its own menu, and new arrows start
-//! with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
+//! The toolbar, read straight from `web/index.html`. Its line section: line style, thickness and
+//! arrowheads are three buttons side by side, right after the shape picker, each opening its own
+//! menu, and new arrows start with a head at the end. And what v0.3.2 moved: the eraser sits beside Undo, a tool's options are
 //! behind a hold on its button (`hold`), and handwriting has a canvas of its own over the diagram.
 //! And the pen lag meter's readout (`lag`): on the page, hidden, and off the toolbar.
+//! And the select tool's Delete: beside Group, and like it shown with the select tool only.
 
 use wb_page::hold::{menu_of, HOLDS, MENUS};
 use wb_page::shape::{Dash, Heads};
@@ -73,8 +74,8 @@ fn svg(b: &str) -> &str {
 fn line_section_is_three_menu_buttons_side_by_side() {
     let bar = block("<div id=\"bar\"", "</div>");
     let ids: Vec<_> = buttons(bar).iter().filter_map(|b| attr(b, "id")).collect();
-    let at = ids.iter().position(|&i| i == "widthBtn").expect("widthBtn in the bar");
-    assert_eq!(&ids[at..at + 3], ["widthBtn", "headBtn", "dashBtn"]);
+    let at = ids.iter().position(|&i| i == "dashBtn").expect("dashBtn in the bar");
+    assert_eq!(&ids[at..at + 3], ["dashBtn", "widthBtn", "headBtn"]);
     for (btn, m) in [("widthBtn", "widthMenu"), ("headBtn", "headMenu"), ("dashBtn", "dashMenu")] {
         let b = buttons(bar).into_iter().find(|b| attr(b, "id") == Some(btn)).unwrap();
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
@@ -83,6 +84,26 @@ fn line_section_is_three_menu_buttons_side_by_side() {
     }
     // the old S/M/L buttons are gone: thickness lives only in its menu
     assert!(!bar.contains("data-w="), "no thickness buttons left in the bar");
+}
+
+/// A-185: line style and thickness were a separator and four buttons away from the shape
+/// picker. They sit right after it now, line style first, with nothing between them: a shape
+/// is picked and styled in one place. They stay buttons of their own, because the thickness
+/// is the pen's and the text's as well.
+#[test]
+fn line_style_and_thickness_sit_right_after_the_shape_picker() {
+    let ids = bar_ids();
+    let at = ids.iter().position(|&i| i == "shapeBtn").expect("the shape picker is on the bar");
+    assert_eq!(&ids[at..at + 5], ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "selectBtn"], "{ids:?}");
+    // not even a separator comes between the picker and its options
+    let bar = bar();
+    let (from, to) = (bar.find(" id=\"shapeBtn\"").unwrap(), bar.find(" id=\"selectBtn\"").unwrap());
+    assert!(!bar[from..to].contains("class=\"sep"), "a separator sits between the shape picker and the line options");
+    // the tools that act on what is drawn come next, and one separator closes the run before the eraser
+    assert_eq!(&ids[at + 4..at + 9], ["selectBtn", "bucketBtn", "groupBtn", "delBtn", "eraser"], "{ids:?}");
+    let (from, to) = (bar.find(" id=\"selectBtn\"").unwrap(), bar.find(" id=\"eraser\"").unwrap());
+    assert_eq!(bar[from..to].matches("class=\"sep").count(), 1, "one separator before the eraser");
+    assert!(bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"), "and it is after Delete");
 }
 
 #[test]
@@ -257,4 +278,32 @@ fn the_pen_lag_readout_is_served_hidden_off_the_toolbar_and_lets_the_pen_through
     // showing it must not change what it times: it does not fade or move while a stroke is drawn
     assert!(!lag.contains("transition") && !lag.contains("filter"), "{lag}");
     assert!(CSS.lines().filter(|l| l.contains("body.drawing")).all(|l| !l.contains("#lag")), "it is no part of the fade");
+}
+
+/// A-185: a tablet has no Delete key, so the select tool has a Delete button. It sits with
+/// Group, the page shows both with the select tool only, and both start disabled: nothing is
+/// selected when the page opens.
+#[test]
+fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
+    let ids = bar_ids();
+    let at = ids.iter().position(|&i| i == "groupBtn").expect("Group is on the bar");
+    assert_eq!(ids.get(at + 1), Some(&"delBtn"), "Delete comes straight after Group: {ids:?}");
+    let (group, del) = (bar_button("groupBtn"), bar_button("delBtn"));
+    for b in [group, del] {
+        let tag = &b[..b.find('>').unwrap() + 1];
+        assert!(tag.ends_with(" hidden>"), "the page shows it with the select tool: {tag}");
+        assert_eq!(attr(b, "aria-disabled"), Some("true"), "nothing is selected yet: {tag}");
+        assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");
+        // the page rewrites the title as the selection changes, and this is one of its own
+        let title = attr(b, "title").unwrap();
+        assert_eq!(attr(b, "aria-label"), Some(title));
+        assert!(include_str!("../src/web.rs").contains(&format!("\"{title}\"")), "the page never writes {title:?}");
+    }
+    assert_eq!(attr(del, "title"), Some("Delete: select something first"));
+    assert!(rule("#groupBtn[aria-disabled=\"true\"], #delBtn[aria-disabled=\"true\"]").contains("opacity: .4"), "a disabled one is dimmed");
+    // Crumple's bin throws the whole board away: Delete must not look like it, or like anything else
+    let same = buttons(bar()).into_iter().filter(|b| b.contains("<svg") && svg(b) == svg(del)).count();
+    assert_eq!(same, 1, "Delete's icon is its own");
+    assert!(!svg(del).contains("M4 7h16"), "and it is not the bin: {}", svg(del));
+    assert!(svg(bar_button("crumpleBtn")).contains("M4 7h16"), "which is Crumple's");
 }
