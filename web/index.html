@@ -24,7 +24,7 @@
 </div>
 
 <div id="bar" role="toolbar" aria-label="Whiteboard tools">
-  <button type="button" id="colorBtn" class="tools" title="Colour: tap to draw in it. Hold for more colours" aria-label="Colour: tap to draw in it. Hold for more colours" aria-haspopup="menu" aria-expanded="false" aria-controls="colorMenu"><span id="colorDot"></span></button>
+  <button type="button" id="colorBtn" class="tools" title="Colour: tap to pick one" aria-label="Colour: tap to pick one" aria-haspopup="menu" aria-expanded="false" aria-controls="colorMenu"><span id="colorDot"></span></button>
   <button type="button" id="penBtn" class="tools on" title="Pen" aria-label="Pen" aria-pressed="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z"/><path d="M14.5 6.5l3 3"/></svg></button>
   <button type="button" id="textBtn" class="tools" title="Text. Hold for bold and italic." aria-label="Text annotation" aria-haspopup="menu" aria-expanded="false" aria-controls="textMenu" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/></svg></button>
   <button type="button" id="pingBtn" class="tools act-ping" title="Ping: circle something to point it out. It glows for everyone and is not kept." aria-label="Ping: circle an area to point it out" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4"/><path d="M17.7 6.3a8 8 0 0 1 0 11.4"/></svg></button>
@@ -147,10 +147,13 @@
   <button type="button" role="menuitemradio" data-grid="show" aria-checked="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16" stroke-width="1"/></svg><span>Show grid</span></button>
   <button type="button" role="menuitemradio" data-grid="snap" aria-checked="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16" stroke-width="1"/><circle cx="14.67" cy="9.33" r="2.2" fill="currentColor"/></svg><span>Snap to grid</span></button>
 </div>
-<div id="colorMenu" class="menu" role="dialog" aria-label="More colours" hidden>
-  <div id="shadeArea" class="shade" aria-label="Shade: drag to choose how light and how strong"><span id="shadeMark" class="mark"></span></div>
-  <div id="hueStrip" class="hue" aria-label="Hue: drag to choose the colour"><span id="hueMark" class="mark"></span></div>
-  <div id="swatches" aria-label="Recent colours"></div>
+<div id="colorMenu" class="menu" role="dialog" aria-label="Colours" hidden>
+  <button type="button" id="newColour" aria-expanded="false" aria-controls="colorPicker"><span class="plus" aria-hidden="true">+</span> New colour</button>
+  <div id="colorPicker" hidden>
+    <div id="shadeArea" class="shade" aria-label="Shade: drag to choose how light and how strong"><span id="shadeMark" class="mark"></span></div>
+    <div id="hueStrip" class="hue" aria-label="Hue: drag to choose the colour"><span id="hueMark" class="mark"></span></div>
+  </div>
+  <div id="swatches" aria-label="Recent colours, the latest first"></div>
 </div>
 <div id="shareAsk" class="modal" hidden>
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="shareAskText">

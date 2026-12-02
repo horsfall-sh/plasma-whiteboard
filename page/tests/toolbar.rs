@@ -212,7 +212,7 @@ fn the_ripple_where_lines_cross_is_a_switch_in_the_line_options_and_starts_off()
 
 #[test]
 fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu() {
-    for (btn, m) in HOLDS {
+    for (btn, m) in HOLDS.iter().copied().chain([("colorBtn", "colorMenu")]) {
         let b = bar_button(btn);
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
         assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
@@ -224,9 +224,16 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
         assert_eq!(attr(menu_tag(m), "role"), Some(role), "{m}");
     }
     // a tap on these is the tool itself, so the tooltip is what says there is more
-    for btn in ["eraser", "textBtn", "colorBtn"] {
+    for btn in ["eraser", "textBtn"] {
         assert!(attr(bar_button(btn), "title").unwrap().contains("Hold for"), "{btn}");
     }
+    // the colour button opens on a tap: no hold in its words, none in its code
+    assert!(!attr(bar_button("colorBtn"), "title").unwrap().contains("Hold"), "colorBtn opens on a tap");
+    let web = include_str!("../src/web.rs");
+    let arm = &web[web.find("\"colorBtn\" => {").unwrap()..];
+    let arm = &arm[..arm.find("_ => {}").unwrap()];
+    let code: String = arm.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+    assert!(code.contains("toggle_menu(\"colorMenu\")") && !code.contains("timeout") && !code.contains("hold"), "{code}");
 }
 
 #[test]
@@ -316,6 +323,11 @@ fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
 fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
     assert!(!bar().contains("id=\"swatches\""), "no swatch row on the bar");
     assert!(block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"").contains("id=\"swatches\""), "the recents are in the colour menu");
+    let menu = block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"");
+    let first = menu.find("<button").unwrap();
+    assert!(menu[first..].starts_with("<button type=\"button\" id=\"newColour\""), "row 1 of the dropdown is New colour");
+    assert!(menu.find("id=\"newColour\"").unwrap() < menu.find("id=\"swatches\"").unwrap(), "the recents come below it");
+    assert!(menu.contains("id=\"colorPicker\" hidden"), "the picker waits behind New colour");
     let b = bar_button("colorBtn");
     assert!(b.contains("id=\"colorDot\""), "the button shows the colour in use: {b}");
     assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.1
+
+- **The colour button is a dropdown.** A tap opens it at once, with no hold. Row 1 is "New colour",
+  which opens the shade and hue picker; the colour picked there becomes current, goes to the top of
+  the list and closes the menus. Below it are the colours used before, latest first, with no
+  duplicates (eight at most, this session). Tapping one makes it current and moves it to the top.
+  A tap outside, or a second tap on the button, closes it with no change. With the eraser or another
+  tool in hand, choosing a colour switches back to the pen. Other buttons keep hold-to-discover.
+
 ## v0.4.0 (in progress)
 
 - The eraser shows its size: a thin circle follows the Pencil (or mouse) while the eraser is the tool, on hover where the iPad reports it, and under a finger only while it touches. Hidden otherwise.

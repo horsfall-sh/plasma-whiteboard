@@ -11,7 +11,7 @@ Each script drives the page in a headless browser against a local relay and prin
   Remove `std::panic::set_hook` from `start()` in `page/src/web.rs` and it fails.
 - `eraser`: the eraser rubs out handwriting and nothing else, for the person erasing and for a second person; the grid always shows through; "Also erase into shapes" behind a hold (Chromium).
   Make `Surface::erase` in `page/src/render.rs` paint instead of erasing and it fails.
-- `hold`: holding a tool shows its options after 0.4 s for a mouse, a finger and a pen, and a tap never does; the crossing ripple is off until asked for, small, and remembered (Chromium for the pixels, the finger and the pen; Firefox for the text, typed for real).
+- `hold`: holding a tool shows its options after 0.4 s for a mouse, a finger and a pen, and a tap never does (except the colour button, which opens its picker on a tap within one frame, with no hold); the crossing ripple is off until asked for, small, and remembered (Chromium for the pixels, the finger and the pen; Firefox for the text, typed for real).
   Remove the `swallow` return from the toolbar's click listener in `page/src/web.rs` and it fails.
 - `lag`: the pen lag readout is not there without `?lag=1`; with it, it times a mouse's strokes and then the pen's, lets the pen draw through it, stays as it is while a stroke is drawn, copies its numbers, and keeps the flag on a shared board's address and off the links to share (Chromium for the strokes and the pen; Firefox for the readout set in type, which Chromium has no font for: it fits the window, clear of the other controls).
   Remove the `lag::flag` check from `lag_start()` in `page/src/web.rs` and it fails.

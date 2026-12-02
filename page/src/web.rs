@@ -1240,10 +1240,11 @@ impl Page {
     /// Shows one of the toolbar's menus under its button, or none.
     fn open_menu(&mut self, m: Option<&str>) {
         if m == Some("colorMenu") {
-            if let Some(c) = self.color.clone() {
-                self.picker.seed(&c);
+            // the dropdown opens on its list: the picker waits behind "New colour"
+            set_hidden("colorPicker", true);
+            if let Some(b) = html("newColour") {
+                attr(&b, "aria-expanded", "false");
             }
-            self.paint_picker();
         }
         for (btn, menu) in hold::MENUS {
             let on = m == Some(menu);
@@ -1614,16 +1615,23 @@ impl Page {
         let Some(sw) = html("swatches") else { return };
         clear(&sw);
         let Some(mine) = self.my_color.clone() else { return };
-        let mut list = vec![mine.clone()];
-        list.extend(self.recent.iter().filter(|c| !list.contains(c)).cloned().collect::<Vec<_>>());
+        // the colours used, the latest first; my own colour sits below them until it is used
+        let mut list: Vec<String> = self.recent.clone();
+        if !list.contains(&mine) {
+            list.push(mine.clone());
+        }
         for c in &list {
             let b = el("button", Some("sw"), None);
             attr(&b, "type", "button");
             attr(&b, "data-c", c);
-            css(&b, "background", c);
             let label = if *c == mine { "My colour".to_string() } else { colour::name(c).map_or_else(|| format!("Recent colour {c}"), str::to_string) };
             attr(&b, "aria-label", &label);
             attr(&b, "title", &label);
+            let dot = el("span", Some("dot"), None);
+            css(&dot, "background", c);
+            let _ = b.append_child(&dot);
+            let name = el("span", None, Some(&label));
+            let _ = b.append_child(&name);
             let _ = sw.append_child(&b);
         }
         if self.color.is_none() {
@@ -1666,9 +1674,11 @@ impl Page {
     /// The pointer let go of the picker: keep the colour among the recent ones.
     fn pick_done(&mut self) {
         if let Some(c) = self.color.clone() {
-            colour::remember(&mut self.recent, &c, self.my_color.as_deref());
+            colour::remember(&mut self.recent, &c, None);
             self.build_swatches();
         }
+        // a pick sets the colour and puts the picker away
+        self.open_menu(None);
     }
 
     fn mark_tools(&self) {
@@ -2545,23 +2555,36 @@ impl App {
             "headBtn" => return self.page.toggle_menu("headMenu"),
             "gridBtn" => return self.page.toggle_menu("gridMenu"),
             "dashBtn" => return self.page.toggle_menu("dashMenu"),
-            "colorBtn" => {
-                // a tap uses the colour in hand: the pen, in the colour the button shows. The
-                // more colours are behind a hold (`hold`).
-                self.page.open_menu(None);
-                if !matches!(self.page.tool, Tool::Text | Tool::Bucket) {
-                    self.page.tool = Tool::Pen;
+            "newColour" => {
+                // "New colour" opens the picker under the list; a second tap puts it away
+                let hide = !is_hidden("colorPicker");
+                if !hide {
+                    if let Some(c) = self.page.color.clone() {
+                        self.page.picker.seed(&c);
+                    }
+                    self.page.paint_picker();
                 }
-                self.page.mark_tools();
+                set_hidden("colorPicker", hide);
+                if let Some(b) = html("newColour") {
+                    attr(&b, "aria-expanded", if hide { "false" } else { "true" });
+                }
                 return;
+            }
+            "colorBtn" => {
+                // a tap opens the picker and the recent colours at once: no hold, no timer. A
+                // second tap closes it with no change; a pick takes the colour (`pick_at`).
+                return self.page.toggle_menu("colorMenu");
             }
             _ => {}
         }
         if let Some(c) = b.get_attribute("data-c").filter(|c| !c.is_empty()) {
+            // the colour becomes current and goes to the top of the recent list
+            colour::remember(&mut self.page.recent, &c, None);
             self.page.color = Some(c);
             if !matches!(self.page.tool, Tool::Text | Tool::Bucket) {
                 self.page.tool = Tool::Pen;
             }
+            self.page.build_swatches();
             self.page.mark_tools();
             self.page.open_menu(None);
             return;
@@ -3340,6 +3363,11 @@ fn wire(page: &Page) {
             }
             AskKey::None => {}
         }
+    });
+    // the colour dropdown sits beside the bar, not in it: its buttons go the same way
+    listen_id("colorMenu", "click", |e| {
+        let Some(b) = closest(&e, "button") else { return };
+        with(|a| a.bar(&b));
     });
     listen_id("shapeMenu", "click", |e| {
         with(|a| {
