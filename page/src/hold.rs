@@ -14,7 +14,7 @@ pub const HOLD_MS: i32 = 400;
 pub const SLOP: f64 = 10.0;
 
 /// The toolbar buttons that show options when held, and the menu each one opens.
-pub const HOLDS: [(&str, &str); 3] = [("eraser", "eraserMenu"), ("textBtn", "textMenu"), ("dashBtn", "dashMenu")];
+pub const HOLDS: [(&str, &str); 4] = [("eraser", "eraserMenu"), ("textBtn", "textMenu"), ("dashBtn", "dashMenu"), ("colorBtn", "colorMenu")];
 
 /// Every menu of the toolbar, with the button it opens under: the ones a click opens and the
 /// ones a hold opens. One list, so that whatever opens a menu, the same things close it (a
@@ -124,6 +124,7 @@ mod tests {
         assert_eq!(menu_of("eraser"), Some("eraserMenu"));
         assert_eq!(menu_of("textBtn"), Some("textMenu"));
         assert_eq!(menu_of("dashBtn"), Some("dashMenu"));
+        assert_eq!(menu_of("colorBtn"), Some("colorMenu"));
         assert_eq!(menu_of("penBtn"), None);
         for (i, (b, m)) in HOLDS.iter().enumerate() {
             assert!(HOLDS.iter().skip(i + 1).all(|(b2, m2)| b != b2 && m != m2), "{b} and {m} are listed once");
