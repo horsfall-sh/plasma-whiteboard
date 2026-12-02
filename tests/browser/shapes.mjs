@@ -133,12 +133,12 @@ try {
   ok('a pick shuts the line style menu and is marked in it', (await open(p)) === '' && (await picked(p, 'dashMenu')) === 'dot', `(open: ${await open(p)}; marked: ${await picked(p, 'dashMenu')})`);
   await pick(p, '#widthBtn', '#widthMenu [data-w="0.009"]');
   ok('and so with the thickness', (await open(p)) === '' && (await picked(p, 'widthMenu')) === '0.009', `(open: ${await open(p)}; marked: ${await picked(p, 'widthMenu')})`);
-  // one colour button: a hold opens the menu, a press on the hue strip and the shade area picks green, a tap uses it
-  { const cb = await (await p.$('#colorBtn')).boundingBox();
-    await p.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2); await p.mouse.down(); await sleep(600); await p.mouse.up(); await sleep(150);
+  // one colour button: a tap opens the dropdown, New colour shows the picker, a press on the hue strip picks (and shuts the menus); a second round presses the shade area's bright, saturated corner
+  { await p.click('#colorBtn'); await sleep(150); await p.click('#newColour'); await sleep(150);
     const hb = await (await p.$('#hueStrip')).boundingBox();
     await p.mouse.click(hb.x + hb.width / 3, hb.y + hb.height / 2); await sleep(150);
     // a hue alone leaves a near-black shade black: press the shade area at its bright, saturated corner too
+    await p.click('#colorBtn'); await sleep(150); await p.click('#newColour'); await sleep(150);
     const sb = await (await p.$('#shadeArea')).boundingBox();
     await p.mouse.click(sb.x + sb.width * 0.95, sb.y + sb.height * 0.05); await sleep(150);
     await p.keyboard.press('Escape'); await sleep(100);
