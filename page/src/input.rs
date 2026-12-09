@@ -313,6 +313,8 @@ pub struct Input {
     pub drag: Option<Drag>,
     /// A tap that will place text on release.
     pub text_tap: Option<i32>,
+    /// A-247: the box whose own text box is open (the text will be bound to it).
+    box_bind: Option<Item>,
     pub space_down: bool,
     gesture_zoom: f64,
     last_touch_at: f64,
@@ -352,6 +354,7 @@ impl Default for Input {
             pinch: None,
             drag: None,
             text_tap: None,
+            box_bind: None,
             space_down: false,
             gesture_zoom: 1.0,
             last_touch_at: -1e9,
@@ -782,6 +785,7 @@ impl Input {
     /// `closeEditor`.
     pub fn close_editor(&mut self, h: &mut impl Host, save: bool) {
         let Some(ed) = self.editor.take() else { return };
+        let bind = self.box_bind.take();
         let txt = clean_text(&h.editor_text());
         h.editor_hide();
         if let Some(old) = &ed.old {
@@ -806,8 +810,34 @@ impl Input {
         }
         let id = h.new_id();
         // a re-edited text keeps its groups
-        let st = Style { b: ed.b, i: ed.i, g: ed.old.map(|o| o.st.g).unwrap_or_default(), ..Style::default() };
-        let f = Item { id: id.clone(), l: me, q: None, c: ed.c, w: r5(ed.w), pts: vec![r5(ed.x), r5(ed.y), 0.5], txt: Some(txt), sh: None, st };
+        let mut g = ed.old.map(|o| o.st.g).unwrap_or_default();
+        // A-247: a new text from a box's own text box is bound to that box (unless it is
+        // as deep in groups as the relay allows, when it stays an ordinary text)
+        let mut rebound = None;
+        if let (true, Some(bx)) = (g.is_empty(), bind.and_then(|b| h.board().strokes.iter().find(|s| s.id == b.id).cloned())) {
+            if let Some(Shape::Box { n, .. }) = &bx.sh {
+                let bid = bind_id(n);
+                let mut bg = bx.st.g.clone();
+                if bg.last() != Some(&bid) {
+                    if bg.len() < shape::MAX_GROUP_DEPTH {
+                        bg.push(bid.clone());
+                        rebound = Some((bx.clone(), Item { id: h.new_id(), q: None, st: Style { g: bg.clone(), ..bx.st.clone() }, ..bx.clone() }));
+                    } else {
+                        bg.clear();
+                    }
+                }
+                g = bg;
+            }
+        }
+        let st = Style { b: ed.b, i: ed.i, g, ..Style::default() };
+        let mut f = Item { id: id.clone(), l: me, q: None, c: ed.c, w: r5(ed.w), pts: vec![r5(ed.x), r5(ed.y), 0.5], txt: Some(txt), sh: None, st };
+        if let Some(bx) = rebound.clone().map(|r| r.1).or_else(|| Self::bound_box(h, &f)) {
+            Self::centre_in(h, &mut f, &bx);
+        }
+        if let Some((was, nb)) = rebound {
+            self.edit(h, vec![was], vec![nb, f]);
+            return;
+        }
         h.insert_stroke(f.clone());
         h.board().pending.insert(id.clone(), f.clone());
         h.mine().push(id.clone());
@@ -1338,6 +1368,19 @@ fn shifted(pts: &[f64], dx: f64, dy: f64) -> Vec<f64> {
     pts.chunks(3).flat_map(|c| [r5(c[0] + dx), r5(c.get(1).copied().unwrap_or(0.0) + dy), c.get(2).copied().unwrap_or(0.5)]).collect()
 }
 
+/// A-247: the group id that binds a box's text to the box. It is the innermost group of both
+/// items, named after the box's node name, so it needs nothing new on the wire: an older page
+/// sees an ordinary group, and a board saved before this loads unchanged.
+const BIND_PREFIX: &str = "bt_";
+
+fn bind_id(node: &str) -> String {
+    format!("{BIND_PREFIX}{node}")
+}
+
+fn is_bind(g: &str) -> bool {
+    g.starts_with(BIND_PREFIX)
+}
+
 /// What a click picks: the group `g[depth]` when the item is deeper than `path`, else the item.
 /// `None` when the item is not inside `path` at all.
 fn unit_of(it: &Item, path: &[String]) -> Option<String> {
@@ -1486,28 +1529,38 @@ impl Input {
         }
     }
 
-    /// A-247: open the text box of box `bx`. My text already inside the box is edited; else a
-    /// new text starts centred in it. (A box has no text field of its own: it is a text item.)
+    /// A-247: open the text box of box `bx`. The text bound to the box is edited; else a new
+    /// text starts centred in it, and is bound to the box when it is saved.
     fn box_text(&mut self, h: &mut impl Host, bx: &Item) {
-        let Some(bb) = shape::norm_box(&bx.pts) else { return };
+        let (Some(bb), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else { return };
         let me = h.pen().me;
-        let n = h.board().strokes.len();
-        for i in (0..n).rev() {
-            let s = h.board().strokes[i].clone();
-            if s.txt.is_none() || s.l != me || h.hidden(s.l) {
-                continue;
-            }
-            let b = h.bbox(&s);
-            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-            if cx >= bb[0] && cx <= bb[2] && cy >= bb[1] && cy <= bb[3] {
-                let [ax, ay] = [s.pts.first(), s.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
-                return self.open_editor(h, ax, ay, Some(s));
-            }
+        let bid = bind_id(n);
+        let bound = h.board().strokes.iter().rev().find(|s| s.txt.is_some() && s.l == me && s.st.g.last() == Some(&bid)).cloned();
+        if let Some(t) = bound.filter(|t| !h.hidden(t.l)) {
+            let [ax, ay] = [t.pts.first(), t.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
+            self.open_editor(h, ax, ay, Some(t));
+        } else {
+            let hh = h.pen().width * TEXT_SCALE * LINE_HEIGHT;
+            let x = (bb[0] + bb[2]) / 2.0 - hh;
+            let y = clamp((bb[1] + bb[3]) / 2.0 - hh / 2.0, WY, WY + WH - hh);
+            self.open_editor(h, x, y, None);
         }
-        let hh = h.pen().width * TEXT_SCALE * LINE_HEIGHT;
-        let x = (bb[0] + bb[2]) / 2.0 - hh;
-        let y = clamp((bb[1] + bb[3]) / 2.0 - hh / 2.0, WY, WY + WH - hh);
-        self.open_editor(h, x, y, None);
+        self.box_bind = Some(bx.clone());
+    }
+
+    /// The box that text `t` is bound to, if it still is on the board and is mine.
+    fn bound_box(h: &mut impl Host, t: &Item) -> Option<Item> {
+        let node = t.st.g.last()?.strip_prefix(BIND_PREFIX)?.to_string();
+        let me = h.pen().me;
+        h.board().strokes.iter().rev().find(|s| s.l == me && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str())).cloned()
+    }
+
+    /// Move text `t` so that its centre is the centre of box `bx`.
+    fn centre_in(h: &mut impl Host, t: &mut Item, bx: &Item) {
+        let Some(bb) = shape::norm_box(&bx.pts) else { return };
+        let b = h.bbox(t);
+        let (dx, dy) = ((bb[0] + bb[2]) / 2.0 - (b[0] + b[2]) / 2.0, (bb[1] + bb[3]) / 2.0 - (b[1] + b[3]) / 2.0);
+        t.pts = shifted(&t.pts, dx, dy);
     }
 
     fn select_down(&mut self, h: &mut impl Host, e: &Ptr) {
@@ -1531,12 +1584,16 @@ impl Input {
         let double = self.last_click.as_ref().is_some_and(|(t, id)| now - t < DOUBLE_MS && *id == hit.id);
         self.last_click = Some((now, hit.id.clone()));
         let mut unit = unit_of(&hit, &self.group_path).unwrap_or_else(|| hit.id.clone());
-        if double && unit == hit.id && matches!(hit.sh, Some(Shape::Box { .. })) {
-            // A-247: a double-click on a box opens that box's own text box at once
+        let is_box = matches!(hit.sh, Some(Shape::Box { .. }));
+        if double && (unit == hit.id || is_bind(&unit)) && (is_box || (hit.txt.is_some() && is_bind(&unit))) {
+            // A-247: a double-click on a box (or on its text) opens that box's own text box
             self.last_click = None;
-            self.sel = vec![hit.id.clone()];
+            self.sel = Self::members(h, &unit);
             self.show_sel(h, Overlay::default());
-            self.box_text(h, &hit);
+            let bx = if is_box { Some(hit.clone()) } else { Self::bound_box(h, &hit) };
+            if let Some(bx) = bx {
+                self.box_text(h, &bx);
+            }
             return;
         }
         if double && unit != hit.id {
@@ -1731,7 +1788,7 @@ impl Input {
     /// Shift+Ctrl/Cmd+G: the selected groups below the entered one come apart one level.
     pub fn ungroup_sel(&mut self, h: &mut impl Host) {
         let at = self.group_path.len();
-        let old: Vec<Item> = self.sel_items(h).into_iter().filter(|s| s.st.g.len() > at).collect();
+        let old: Vec<Item> = self.sel_items(h).into_iter().filter(|s| s.st.g.get(at).is_some_and(|g| !is_bind(g))).collect();
         if old.is_empty() || self.gest.is_some() {
             return;
         }
@@ -2801,6 +2858,77 @@ mod tests {
         let ed = i.editor.clone().expect("the second click opens the text box");
         assert!(ed.old.is_none());
         assert_eq!(i.sel.len(), 1, "the box stays selected");
+    }
+
+    /// Double-click a box, type, close: the text is bound to the box by `bt_<node>`.
+    fn bound_pair(h: &mut Rec, i: &mut Input) -> (f64, f64) {
+        let (x, y) = three_boxes_and_a_line(h, i);
+        let a = (x + 0.02, y + 0.09);
+        click(h, i, a.0, a.1, false);
+        let p = at(h, a.0, a.1);
+        h.now += 100.0;
+        i.down(h, &p);
+        i.end(h, &p, true);
+        assert!(i.editor.is_some());
+        h.text = "hello".into();
+        i.close_editor(h, true);
+        (a.0, a.1)
+    }
+
+    #[test]
+    fn a_boxs_text_is_bound_to_the_box_and_follows_it() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (ax, ay) = bound_pair(&mut h, &mut i);
+        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).expect("text").clone();
+        assert_eq!(t.st.g.len(), 1);
+        assert!(is_bind(&t.st.g[0]));
+        let bx = h.board.strokes.iter().find(|s| s.st.g == t.st.g && s.txt.is_none()).expect("bound box").clone();
+        assert_eq!(bind_id(bx.sh.as_ref().and_then(Shape::node).unwrap()), t.st.g[0]);
+        // the text is centred in the box
+        let bb = shape::norm_box(&bx.pts).unwrap();
+        let tb = h.bbox(&t);
+        assert!(((bb[0] + bb[2]) - (tb[0] + tb[2])).abs() < 0.01);
+        // a click on the box picks the pair
+        i.deselect(&mut h);
+        click(&mut h, &mut i, ax, ay, false);
+        assert_eq!(i.sel.len(), 2, "box and text are one unit");
+        // a second double-click edits the same text
+        let p = at(&h, ax, ay);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert_eq!(i.editor.as_ref().and_then(|e| e.old.as_ref()).map(|o| o.id.clone()), Some(t.id.clone()));
+        i.close_editor(&mut h, false);
+        // delete takes both
+        i.deselect(&mut h);
+        click(&mut h, &mut i, ax, ay, false);
+        i.key(&mut h, Key::Delete);
+        assert!(h.board.strokes.iter().all(|s| s.txt.as_deref() != Some("hello") && s.id != bx.id));
+    }
+
+    #[test]
+    fn ungroup_never_breaks_a_boxs_text_binding() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (ax, ay) = bound_pair(&mut h, &mut i);
+        i.deselect(&mut h);
+        click(&mut h, &mut i, ax, ay, false);
+        i.key(&mut h, Key::Ungroup);
+        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).unwrap();
+        assert!(is_bind(&t.st.g[0]), "the bind stays");
+    }
+
+    #[test]
+    fn a_text_without_a_bind_stays_an_ordinary_text() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        h.pen.tool = Tool::Text;
+        let p = at(&h, x - 0.2, y - 0.2);
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        h.text = "plain".into();
+        i.close_editor(&mut h, true);
+        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("plain")).expect("text");
+        assert!(t.st.g.is_empty());
     }
 
     #[test]
