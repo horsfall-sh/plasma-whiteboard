@@ -925,13 +925,23 @@ impl Page {
         }
         if let Some(r) = &o.sel {
             let (x, y, w, h) = px(r);
-            let pad = 4.0 * u;
-            let dash = js_sys::Array::of2(&JsValue::from_f64(4.0 * u), &JsValue::from_f64(3.0 * u));
-            let _ = ctx.set_line_dash(&dash);
-            ctx.set_line_width(1.5 * u);
+            // A-247: a clearly visible selected state: a tinted wash, a solid blue border with a
+            // white halo (so it reads on light and dark boards), and a square at each corner.
+            let pad = 5.0 * u;
+            let (bx, by, bw2, bh2) = (x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad);
+            ctx.set_fill_style_str("rgba(43,124,255,0.10)");
+            ctx.fill_rect(bx, by, bw2, bh2);
+            ctx.set_line_width(4.0 * u);
+            ctx.set_stroke_style_str("rgba(255,255,255,0.9)");
+            ctx.stroke_rect(bx, by, bw2, bh2);
+            ctx.set_line_width(2.0 * u);
             ctx.set_stroke_style_str("#2b7cff");
-            ctx.stroke_rect(x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad);
-            let _ = ctx.set_line_dash(&js_sys::Array::new());
+            ctx.stroke_rect(bx, by, bw2, bh2);
+            let k = 4.0 * u;
+            ctx.set_fill_style_str("#2b7cff");
+            for (cx, cy) in [(bx, by), (bx + bw2, by), (bx, by + bh2), (bx + bw2, by + bh2)] {
+                ctx.fill_rect(cx - k, cy - k, 2.0 * k, 2.0 * k);
+            }
         }
         for &(x, y, hot) in &o.dots {
             ctx.begin_path();
