@@ -411,6 +411,8 @@ pub struct Page {
     erase_all: bool,
     /// Lines ripple where they cross: this viewer's choice, remembered, off until asked for.
     hop: bool,
+    /// Select a box or line when it is drawn (just for this viewer; localStorage).
+    auto_select: bool,
     /// The eraser strokes in progress that have erased from the canvases. One that ends
     /// without becoming an item (dropped, undone, cut off) gives back what it erased.
     erasing: HashSet<String>,
@@ -538,6 +540,7 @@ impl Page {
             fill: false,
             erase_all: false,
             hop: recall("wb.hop").as_deref() == Some("1"),
+            auto_select: recall("wb.autosel").as_deref() == Some("1"),
             erasing: HashSet::new(),
             hold: Hold::default(),
             hold_timer: 0,
@@ -1762,7 +1765,7 @@ impl Page {
         // the switches behind a held tool: the open text box's bold/italic, else the next new
         // text's; whether the eraser also rubs out shapes; whether crossing lines ripple
         let (tb, ti) = self.editor.as_ref().map_or((self.style.b, self.style.i), |e| (e.b, e.i));
-        for (id, on) in [("boldBtn", tb), ("italicBtn", ti), ("eraseAllBtn", self.erase_all), ("hopBtn", self.hop)] {
+        for (id, on) in [("boldBtn", tb), ("italicBtn", ti), ("eraseAllBtn", self.erase_all), ("hopBtn", self.hop), ("autoSelBtn", self.auto_select)] {
             if let Some(b) = html(id) {
                 checked(&b, on);
             }
@@ -2104,6 +2107,7 @@ impl input::Host for Page {
             style: self.style.clone(),
             snap: self.grid == Grid::Snap,
             erase_all: self.erase_all,
+            auto_select: self.auto_select,
         }
     }
 
@@ -3480,6 +3484,15 @@ fn wire(page: &Page) {
         }
     }
     listen_id("gridMenu", "click", |e| {
+        if closest(&e, "#autoSelBtn").is_some() {
+            with(|a| {
+                let page = &mut a.page;
+                page.auto_select = !page.auto_select;
+                remember("wb.autosel", if page.auto_select { "1" } else { "0" });
+                page.mark_tools();
+            });
+            return;
+        }
         let Some(b) = closest(&e, "button[data-grid]") else { return };
         let Some(g) = b.get_attribute("data-grid").as_deref().and_then(Grid::from_key) else { return };
         with(|a| {

@@ -99,6 +99,8 @@ pub struct Pen {
     /// The eraser also erases the shapes, arrows and text under it. Off, it erases handwriting
     /// only (per viewer, never synced).
     pub erase_all: bool,
+    /// A finished box or line is selected, as if clicked (per viewer, never synced; off by default).
+    pub auto_select: bool,
 }
 
 /// The socket as input sees it.
@@ -1238,7 +1240,8 @@ impl Input {
                 }
                 let n = h.new_id();
                 let pts = [pt(x0, y0), pt(x1, y1)].concat();
-                self.commit(h, c, w, pts, Shape::Box { kind, fill: pen.fill, n });
+                let id = self.commit(h, c, w, pts, Shape::Box { kind, fill: pen.fill, n });
+                self.pick_drawn(h, id);
             }
             Gest::MoveBox { old, dx, dy, .. } => {
                 if dx.abs().max(dy.abs()) < 2.0 * px || old.pts.len() < 6 {
@@ -1256,23 +1259,32 @@ impl Input {
                 let pts = [pt(a.x, a.y), pt(b.x, b.y)].concat();
                 // the relay refuses a line with both ends on one shape (end_at never makes one)
                 let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
-                self.commit(h, c, w, pts, Shape::Line { h: pen.heads, a: a.at, b: bt });
+                let id = self.commit(h, c, w, pts, Shape::Line { h: pen.heads, a: a.at, b: bt });
+                self.pick_drawn(h, id);
             }
             Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. } => {}
         }
     }
 
     /// A finished shape or line on my layer, sent as one `s`.
-    fn commit(&mut self, h: &mut impl Host, c: String, w: f64, pts: Vec<f64>, sh: Shape) {
+    fn commit(&mut self, h: &mut impl Host, c: String, w: f64, pts: Vec<f64>, sh: Shape) -> Option<String> {
         let me = h.pen().me;
-        if me.is_none() {
-            return;
-        }
+        me?;
         let st = h.pen().style.clone();
         let id = h.new_id();
         let f = Item { id: id.clone(), l: me, q: None, c, w, pts, txt: None, sh: Some(sh), st };
         self.change(h, &[], vec![f]);
-        h.mine().push(id);
+        h.mine().push(id.clone());
+        Some(id)
+    }
+
+    /// The shape just drawn is the selection when the viewer asked for that.
+    fn pick_drawn(&mut self, h: &mut impl Host, id: Option<String>) {
+        if let (Some(id), true) = (id, h.pen().auto_select) {
+            self.sel = vec![id];
+            self.group_path.clear();
+            self.show_sel(h, Overlay::default());
+        }
     }
 
     /// Replace my items `old` with `new` as ONE change: one `x` to the relay (applied whole or
@@ -2247,7 +2259,7 @@ mod tests {
                 board: Board::default(),
                 view,
                 mine: vec![],
-                pen: Pen { edit: true, me: Some(1), tool: Tool::Pen, color: Some("#111111".into()), my_color: Some("#abcdef".into()), width: 0.004, fill: false, heads: Heads::End, style: Style::default(), snap: false, erase_all: false },
+                pen: Pen { edit: true, me: Some(1), tool: Tool::Pen, color: Some("#111111".into()), my_color: Some("#abcdef".into()), width: 0.004, fill: false, heads: Heads::End, style: Style::default(), snap: false, erase_all: false, auto_select: false },
                 net: Net { online: true, ready: true, local: false },
                 now: 10_000.0,
                 ids: 0,
@@ -3192,6 +3204,34 @@ mod tests {
         i.end(&mut h, &p, true);
         let moved = h.board.strokes.iter().find(|s| s.sh.as_ref().is_some_and(|sh| sh.node().is_some()) && s.id != id && s.pts[1] > y + 0.2).expect("moved box");
         assert!((moved.pts[0] - x).abs() < 1e-3, "left edges line up: {} vs {}", moved.pts[0], x);
+    }
+
+    #[test]
+    fn a_drawn_box_and_line_are_selected_only_when_the_setting_is_on() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&mut h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        // off (the default): nothing is selected after drawing
+        drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
+        assert!(i.sel.is_empty(), "off: the new box is not selected");
+        // on: a box is selected as if clicked, and shows the selected state
+        h.pen.auto_select = true;
+        drag(&mut h, &mut i, (x + 0.3, y), (x + 0.4, y + 0.1));
+        assert_eq!(i.sel, vec![h.mine.last().unwrap().clone()], "on: the new box is selected");
+        assert!(h.over.as_ref().is_some_and(|o| o.sel.is_some()), "and drawn as selected");
+        // and so is a line
+        i.deselect(&mut h);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x, y + 0.3), (x + 0.2, y + 0.3));
+        assert_eq!(i.sel, vec![h.mine.last().unwrap().clone()], "on: the new line is selected");
+        // a click that draws nothing selects nothing new
+        i.deselect(&mut h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        let p = at(&h, x + 0.6, y + 0.6);
+        h.now += 1000.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert!(i.sel.is_empty(), "a click is not a drawing");
     }
 
     #[test]

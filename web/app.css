@@ -267,7 +267,7 @@ body.local #bar #pingBtn { display: none; }
 .menu button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 8px; font-size: 13px; text-align: left; }
 .menu button svg { flex: none; pointer-events: none; }
 .menu button[aria-checked="true"] { border-color: #fff; }
-#fillBtn, #hopBtn { margin-top: 4px; }
+#fillBtn, #hopBtn, #autoSelBtn { margin-top: 4px; }
 #colorMenu { gap: 8px; padding: 8px; }
 #colorMenu .shade, #colorMenu .hue { position: relative; width: 200px; border-radius: 6px; touch-action: none; cursor: crosshair; }
 #colorMenu .shade { height: 140px; }
