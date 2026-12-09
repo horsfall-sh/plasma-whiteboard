@@ -1486,6 +1486,30 @@ impl Input {
         }
     }
 
+    /// A-247: open the text box of box `bx`. My text already inside the box is edited; else a
+    /// new text starts centred in it. (A box has no text field of its own: it is a text item.)
+    fn box_text(&mut self, h: &mut impl Host, bx: &Item) {
+        let Some(bb) = shape::norm_box(&bx.pts) else { return };
+        let me = h.pen().me;
+        let n = h.board().strokes.len();
+        for i in (0..n).rev() {
+            let s = h.board().strokes[i].clone();
+            if s.txt.is_none() || s.l != me || h.hidden(s.l) {
+                continue;
+            }
+            let b = h.bbox(&s);
+            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            if cx >= bb[0] && cx <= bb[2] && cy >= bb[1] && cy <= bb[3] {
+                let [ax, ay] = [s.pts.first(), s.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
+                return self.open_editor(h, ax, ay, Some(s));
+            }
+        }
+        let hh = h.pen().width * TEXT_SCALE * LINE_HEIGHT;
+        let x = (bb[0] + bb[2]) / 2.0 - hh;
+        let y = clamp((bb[1] + bb[3]) / 2.0 - hh / 2.0, WY, WY + WH - hh);
+        self.open_editor(h, x, y, None);
+    }
+
     fn select_down(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let pointer = e.id;
@@ -1507,6 +1531,14 @@ impl Input {
         let double = self.last_click.as_ref().is_some_and(|(t, id)| now - t < DOUBLE_MS && *id == hit.id);
         self.last_click = Some((now, hit.id.clone()));
         let mut unit = unit_of(&hit, &self.group_path).unwrap_or_else(|| hit.id.clone());
+        if double && unit == hit.id && matches!(hit.sh, Some(Shape::Box { .. })) {
+            // A-247: a double-click on a box opens that box's own text box at once
+            self.last_click = None;
+            self.sel = vec![hit.id.clone()];
+            self.show_sel(h, Overlay::default());
+            self.box_text(h, &hit);
+            return;
+        }
         if double && unit != hit.id {
             // enter the group: the next click picks inside it
             self.group_path.push(unit);
@@ -2753,6 +2785,22 @@ mod tests {
         i.undo(&mut h);
         assert_eq!(h.board.strokes.len(), 3);
         assert!(!h.board.strokes.iter().any(|s| s.sh.as_ref().is_some_and(Shape::is_line)));
+    }
+
+    #[test]
+    fn double_click_on_a_box_opens_its_text_box() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let a = (x + 0.02, y + 0.09);
+        click(&mut h, &mut i, a.0, a.1, false);
+        assert!(i.editor.is_none(), "one click only selects");
+        let p = at(&h, a.0, a.1);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        let ed = i.editor.clone().expect("the second click opens the text box");
+        assert!(ed.old.is_none());
+        assert_eq!(i.sel.len(), 1, "the box stays selected");
     }
 
     #[test]
