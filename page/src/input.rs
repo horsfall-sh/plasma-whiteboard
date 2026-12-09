@@ -3076,7 +3076,8 @@ mod tests {
         i.deselect(&mut h);
         click(&mut h, &mut i, x + 0.15, y + 0.05, false);
         assert_eq!(i.sel.len(), 1, "the line is selected");
-        let end = h.scene().seg(&line(&h).id).unwrap().p;
+        let lid = line(&h).id;
+        let end = h.scene().seg(&lid).unwrap().p;
         drag(&mut h, &mut i, (end[2], end[3]), (x + 0.4, y + 0.05));
         let (a1, b1) = ends(&line(&h));
         assert_eq!(a1, a0, "the other end stays");
