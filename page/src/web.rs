@@ -3025,7 +3025,7 @@ fn wire(page: &Page) {
         }
         with(|a| match key {
             Key::None => {}
-            Key::Undo | Key::Space | Key::Delete | Key::Group | Key::Ungroup | Key::Bold | Key::Italic => {
+            Key::Undo | Key::Space | Key::Delete | Key::Group | Key::Ungroup | Key::Bold | Key::Italic | Key::Copy | Key::Paste => {
                 let App { inp, page, .. } = a;
                 inp.key(page, key);
                 mark_pan(inp, page);

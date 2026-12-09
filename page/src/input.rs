@@ -341,6 +341,9 @@ pub struct Input {
     pub group_path: Vec<String>,
     /// The last select click: when, and on which item (for a double-click).
     last_click: Option<(f64, String)>,
+    /// A-247: what Ctrl/Cmd+C copied, and how many times it has been pasted since.
+    clip: Vec<Item>,
+    pastes: u32,
 }
 
 /// One change of my items, undone as one: `gone` are the items it took away (put back with
@@ -374,6 +377,8 @@ impl Default for Input {
             sel: vec![],
             group_path: vec![],
             last_click: None,
+            clip: vec![],
+            pastes: 0,
         }
     }
 }
@@ -925,6 +930,8 @@ impl Input {
             Key::Ungroup => self.ungroup_sel(h),
             Key::Bold => self.text_style(h, true),
             Key::Italic => self.text_style(h, false),
+            Key::Copy => self.copy_sel(h),
+            Key::Paste => self.paste(h),
             _ => {}
         }
     }
@@ -1897,6 +1904,69 @@ impl Input {
         self.show_sel(h, Overlay::default());
     }
 
+    /// Ctrl/Cmd+C: the selection goes to the page's own clipboard. A box's bound text is in the
+    /// selection already (they share a group), so it is copied with the box.
+    pub fn copy_sel(&mut self, h: &mut impl Host) {
+        let items = self.sel_items(h);
+        if items.is_empty() || self.gest.is_some() {
+            return;
+        }
+        self.clip = items;
+        self.pastes = 0;
+    }
+
+    /// Ctrl/Cmd+V: the copied items come back as new items a little down and to the right of
+    /// where they were (further on each paste), on top of the board, and are selected. Each
+    /// box gets a new node name, so lines on the original stay on it; a line copied with its
+    /// boxes follows the copies, and a line copied without them is left unattached at that end.
+    /// A bound text's group is renamed after its box's new node name.
+    pub fn paste(&mut self, h: &mut impl Host) {
+        if self.clip.is_empty() || self.gest.is_some() {
+            return;
+        }
+        let me = h.pen().me;
+        let step = 12.0 * Self::per_px(h);
+        self.pastes += 1;
+        let d = step * f64::from(self.pastes);
+        let mut nodes: HashMap<String, String> = HashMap::new();
+        for it in &self.clip {
+            if let Some(n) = it.sh.as_ref().and_then(Shape::node) {
+                nodes.insert(n.to_string(), h.new_id());
+            }
+        }
+        let mut groups: HashMap<String, String> = HashMap::new();
+        for it in &self.clip {
+            for g in &it.st.g {
+                if groups.contains_key(g) {
+                    continue;
+                }
+                let to = match g.strip_prefix(BIND_PREFIX).and_then(|n| nodes.get(n)) {
+                    Some(n) => bind_id(n),
+                    None => h.new_id(),
+                };
+                groups.insert(g.clone(), to);
+            }
+        }
+        let clip = self.clip.clone();
+        let mut new = Vec::with_capacity(clip.len());
+        for it in clip {
+            let mut st = it.st.clone();
+            st.g = it.st.g.iter().filter_map(|g| groups.get(g).cloned()).collect();
+            let sh = it.sh.as_ref().map(|sh| match sh {
+                Shape::Box { kind, fill, n } => Shape::Box { kind: *kind, fill: *fill, n: nodes.get(n).cloned().unwrap_or_else(|| n.clone()) },
+                Shape::Line { h: heads, a, b } => {
+                    let map = |e: &Option<Anchor>| e.as_ref().and_then(|e| nodes.get(&e.n).map(|n| Anchor { n: n.clone(), ..e.clone() }));
+                    Shape::Line { h: *heads, a: map(a), b: map(b) }
+                }
+            });
+            new.push(Item { id: h.new_id(), l: me, q: None, pts: shifted(&it.pts, d, d), sh, st, ..it });
+        }
+        let ids: Vec<String> = new.iter().map(|n| n.id.clone()).collect();
+        self.edit(h, vec![], new);
+        self.sel = ids;
+        self.show_sel(h, Overlay::default());
+    }
+
     /// Ctrl/Cmd+G: the selected units become one group, inside the entered one.
     pub fn group_sel(&mut self, h: &mut impl Host) {
         let old = self.sel_items(h);
@@ -1999,12 +2069,15 @@ pub enum Key {
     /// Ctrl/Cmd+B and Ctrl/Cmd+I: bold and italic text.
     Bold,
     Italic,
+    /// Ctrl/Cmd+C and Ctrl/Cmd+V: copy and paste the selection.
+    Copy,
+    Paste,
 }
 
 impl Key {
     /// Whether the handler calls `preventDefault`.
     pub fn prevents(self) -> bool {
-        matches!(self, Key::Undo | Key::Space | Key::Group | Key::Ungroup | Key::Bold | Key::Italic)
+        matches!(self, Key::Undo | Key::Space | Key::Group | Key::Ungroup | Key::Bold | Key::Italic | Key::Copy | Key::Paste)
     }
 }
 
@@ -2024,6 +2097,8 @@ pub fn key(key: &str, ctrl: bool, meta: bool, shift: bool, alt: bool, in_input: 
         match key.to_lowercase().as_str() {
             "b" => return Key::Bold,
             "i" => return Key::Italic,
+            "c" => return Key::Copy,
+            "v" => return Key::Paste,
             _ => {}
         }
     }
@@ -3008,6 +3083,48 @@ mod tests {
         h.text = "hello".into();
         i.close_editor(h, true);
         (a.0, a.1)
+    }
+
+    #[test]
+    fn paste_copies_a_bound_box_and_its_text_a_little_down_and_right() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (ax, ay) = bound_pair(&mut h, &mut i);
+        i.deselect(&mut h);
+        click(&mut h, &mut i, ax, ay, false);
+        assert_eq!(i.sel.len(), 2);
+        let before = h.board.strokes.len();
+        let old_ids = i.sel.clone();
+        let old_box = h.board.strokes.iter().find(|s| old_ids.contains(&s.id) && s.txt.is_none()).expect("box").clone();
+        let old_node = old_box.sh.as_ref().and_then(Shape::node).unwrap().to_string();
+        i.key(&mut h, Key::Copy);
+        i.key(&mut h, Key::Paste);
+        assert_eq!(h.board.strokes.len(), before + 2);
+        assert_eq!(i.sel.len(), 2);
+        assert!(i.sel.iter().all(|id| !old_ids.contains(id)));
+        let nb = h.board.strokes.iter().find(|s| i.sel.contains(&s.id) && s.txt.is_none()).expect("new box").clone();
+        let nt = h.board.strokes.iter().find(|s| i.sel.contains(&s.id) && s.txt.is_some()).expect("new text").clone();
+        assert_eq!(nt.txt.as_deref(), Some("hello"));
+        let new_node = nb.sh.as_ref().and_then(Shape::node).unwrap().to_string();
+        assert_ne!(new_node, old_node);
+        assert_eq!(nt.st.g, vec![bind_id(&new_node)]);
+        assert_eq!(nb.st.g, nt.st.g);
+        assert!(nb.pts[0] > old_box.pts[0] && nb.pts[1] > old_box.pts[1], "down and right");
+        // the original is untouched, and one undo takes the whole paste away
+        assert!(h.board.strokes.iter().any(|s| s.id == old_box.id));
+        i.key(&mut h, Key::Undo);
+        assert_eq!(h.board.strokes.len(), before);
+        // a second paste lands further on
+        i.key(&mut h, Key::Paste);
+        i.key(&mut h, Key::Paste);
+        assert_eq!(h.board.strokes.len(), before + 4);
+    }
+
+    #[test]
+    fn paste_keys_are_read() {
+        assert_eq!(key("c", true, false, false, false, false), Key::Copy);
+        assert_eq!(key("V", false, true, false, false, false), Key::Paste);
+        assert_eq!(key("v", true, false, false, false, true), Key::None);
+        assert!(Key::Copy.prevents() && Key::Paste.prevents());
     }
 
     #[test]
