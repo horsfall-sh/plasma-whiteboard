@@ -1526,6 +1526,8 @@ impl Input {
                     Some(p) => [p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3])],
                     None => h.bbox(&s),
                 },
+                // a box is its drawn rectangle, not its padded bounds: the guides compare edges
+                Some(Shape::Box { .. }) => shape::norm_box(&s.pts).unwrap_or_else(|| h.bbox(&s)),
                 _ => h.bbox(&s),
             };
             bb = Some(match bb {
