@@ -12,6 +12,7 @@
 use crate::geom::{self, r5, ERASER_COLOR, ERASER_INK, ERASER_SCALE, EPS, LINE_HEIGHT, TEXT_SCALE};
 use crate::model::Board;
 use crate::geom::Op;
+use crate::guides::{self, Guide};
 use crate::proto::{Item, Layer, Out};
 use crate::shape::{self, Anchor, BoxKind, Heads, Hover, Node, Scene, Shape, Style};
 use crate::view::{clamp, js_round, View, MAX_ZOOM, WH, WY};
@@ -177,6 +178,8 @@ pub struct Overlay {
     pub sel: Option<[f64; 4]>,
     /// The marquee being dragged, board units.
     pub marquee: Option<[f64; 4]>,
+    /// A-247: alignment guides to draw while a box is drawn, moved or resized.
+    pub guides: Vec<Guide>,
 }
 
 /// One end of a line being drawn: where it is, and the anchor it is on.
@@ -1160,15 +1163,23 @@ impl Input {
         let o = match &mut g {
             Gest::NewBox { kind, x0, y0, x1, y1, .. } => {
                 (*x1, *y1) = Self::snap(h, x, y);
+                let others = Self::other_boxes(h, &[]);
+                let (q, guides) = guides::snap_corner((*x0, *y0), (*x1, *y1), &others, Self::guide_tol(h));
+                (*x1, *y1) = q;
                 let bb = [x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)];
-                Overlay { ghosts: vec![(c, shape::box_ops(*kind, &bb, pen.fill, None, pen.style.d, w, bw))], ..Overlay::default() }
+                Overlay { ghosts: vec![(c, shape::box_ops(*kind, &bb, pen.fill, None, pen.style.d, w, bw))], guides, ..Overlay::default() }
             }
             Gest::MoveBox { old, sx, sy, dx, dy, .. } => {
                 (*dx, *dy) = (x - *sx, y - *sy);
-                if let Some([x0, y0, ..]) = shape::norm_box(&old.pts) {
+                let mut gs = vec![];
+                if let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) {
                     (*dx, *dy) = Self::snap_by(h, x0, y0, *dx, *dy);
+                    let others = Self::other_boxes(h, &[old.id.clone()]);
+                    let (gx, gy, g) = guides::snap_move([x0 + *dx, y0 + *dy, x1 + *dx, y1 + *dy], &others, Self::guide_tol(h));
+                    (*dx, *dy) = (*dx + gx, *dy + gy);
+                    gs = g;
                 }
-                self.move_ghost(h, old, *dx, *dy)
+                Overlay { guides: gs, ..self.move_ghost(h, old, *dx, *dy) }
             }
             Gest::Line { a, b, shown, .. } => {
                 let except = a.at.as_ref().map(|e| e.n.clone());
@@ -1495,6 +1506,36 @@ impl Input {
     }
 
     /// Show the selection's box (and `extra`), and tell the toolbar what Group and Delete can do.
+    /// How near (board units) an edge, centre, size or gap must be to snap to a guide.
+    fn guide_tol(h: &impl Host) -> f64 {
+        6.0 * Self::per_px(h)
+    }
+
+    /// A-247: the rectangles of every box on the board except those in `skip`: what guides
+    /// line up against.
+    fn other_boxes(h: &mut impl Host, skip: &[String]) -> Vec<[f64; 4]> {
+        h.board().strokes.iter().filter(|s| !skip.contains(&s.id)).filter(|s| matches!(s.sh, Some(Shape::Box { .. }))).filter_map(|s| shape::norm_box(&s.pts)).collect()
+    }
+
+    /// The rectangle round the selection (line ends, boxes, text, ink), board units.
+    fn sel_rect(&self, h: &mut impl Host) -> Option<[f64; 4]> {
+        let mut bb: Option<[f64; 4]> = None;
+        for s in self.sel_items(h) {
+            let b = match &s.sh {
+                Some(Shape::Line { .. }) => match h.scene().seg(&s.id).map(|sg| sg.p) {
+                    Some(p) => [p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3])],
+                    None => h.bbox(&s),
+                },
+                _ => h.bbox(&s),
+            };
+            bb = Some(match bb {
+                None => b,
+                Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+            });
+        }
+        bb
+    }
+
     fn show_sel(&mut self, h: &mut impl Host, extra: Overlay) {
         let items = self.sel_items(h);
         self.sel.retain(|id| items.iter().any(|s| &s.id == id));
@@ -1517,7 +1558,7 @@ impl Input {
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
         h.sel_changed(can_group, can_ungroup, !items.is_empty());
         let o = Overlay { sel: if extra.ghosts.is_empty() { bb } else { None }, ..extra };
-        let empty = o.ghosts.is_empty() && o.dots.is_empty() && o.sel.is_none() && o.marquee.is_none();
+        let empty = o.ghosts.is_empty() && o.dots.is_empty() && o.sel.is_none() && o.marquee.is_none() && o.guides.is_empty();
         self.show(h, (!empty).then_some(o));
     }
 
@@ -1726,7 +1767,14 @@ impl Input {
                     if let Some((ox, oy)) = *corner {
                         (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
                     }
-                    self.sel_ghost(h, *dx, *dy)
+                    let mut gs = vec![];
+                    if let Some([a, b, c, d]) = self.sel_rect(h) {
+                        let others = Self::other_boxes(h, &self.sel);
+                        let (gx, gy, g) = guides::snap_move([a + *dx, b + *dy, c + *dx, d + *dy], &others, Self::guide_tol(h));
+                        (*dx, *dy) = (*dx + gx, *dy + gy);
+                        gs = g;
+                    }
+                    Overlay { guides: gs, ..self.sel_ghost(h, *dx, *dy) }
                 }
             }
             Gest::LineEnd { old, to_b, fixed, mov, dots, .. } => {
@@ -1744,10 +1792,12 @@ impl Input {
             }
             Gest::ResizeBox { old, fx, fy, bb, .. } => {
                 let (px, py) = Self::snap(h, x, y);
+                let others = Self::other_boxes(h, &[old.id.clone()]);
+                let ((px, py), guides) = guides::snap_corner((*fx, *fy), (px, py), &others, Self::guide_tol(h));
                 *bb = [fx.min(px), fy.min(py), fx.max(px), fy.max(py)];
                 let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
                 match &old.sh {
-                    Some(Shape::Box { kind, fill, .. }) => Overlay { ghosts: vec![(old.c.clone(), shape::box_ops(*kind, bb, *fill, old.st.fc.as_deref(), old.st.d, w, bwid))], ..Overlay::default() },
+                    Some(Shape::Box { kind, fill, .. }) => Overlay { ghosts: vec![(old.c.clone(), shape::box_ops(*kind, bb, *fill, old.st.fc.as_deref(), old.st.d, w, bwid))], guides, ..Overlay::default() },
                     _ => Overlay::default(),
                 }
             }
@@ -3117,6 +3167,29 @@ mod tests {
         i.key(&mut h, Key::Paste);
         i.key(&mut h, Key::Paste);
         assert_eq!(h.board.strokes.len(), before + 4);
+    }
+
+    #[test]
+    fn a_moved_box_snaps_its_left_edge_to_another_boxs_and_shows_a_guide() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&mut h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
+        drag(&mut h, &mut i, (x + 0.4, y + 0.3), (x + 0.5, y + 0.4));
+        h.pen.tool = Tool::Select;
+        click(&mut h, &mut i, x + 0.42, y + 0.38, false);
+        assert_eq!(i.sel.len(), 1);
+        let id = i.sel[0].clone();
+        // down, then a drag that ends 0.003 to the right of the other box's left edge
+        h.now += 1000.0;
+        let p = at(&h, x + 0.42, y + 0.38);
+        i.down(&mut h, &p);
+        let p = at(&h, x + 0.42 - 0.397, y + 0.38);
+        i.moved(&mut h, &p, &[]);
+        assert!(h.over.as_ref().is_some_and(|o| !o.guides.is_empty()), "a guide is shown");
+        i.end(&mut h, &p, true);
+        let moved = h.board.strokes.iter().find(|s| s.sh.as_ref().is_some_and(|sh| sh.node().is_some()) && s.id != id && s.pts[1] > y + 0.2).expect("moved box");
+        assert!((moved.pts[0] - x).abs() < 1e-3, "left edges line up: {} vs {}", moved.pts[0], x);
     }
 
     #[test]

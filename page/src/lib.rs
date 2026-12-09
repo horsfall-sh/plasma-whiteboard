@@ -18,6 +18,7 @@ pub mod input;
 pub mod net;
 pub mod names;
 pub mod shape;
+pub mod guides;
 pub mod colour;
 pub mod ask;
 pub mod hold;

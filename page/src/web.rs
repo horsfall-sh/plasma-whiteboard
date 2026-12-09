@@ -943,6 +943,15 @@ impl Page {
                 ctx.fill_rect(cx - k, cy - k, 2.0 * k, 2.0 * k);
             }
         }
+        // A-247: alignment guides, a thin magenta line; equal sizes and gaps in orange
+        for g in &o.guides {
+            ctx.begin_path();
+            ctx.move_to(g.x0 * bw, g.y0 * bw);
+            ctx.line_to(g.x1 * bw, g.y1 * bw);
+            ctx.set_line_width(1.5 * u);
+            ctx.set_stroke_style_str(if g.gap { "#ff9500" } else { "#ff2e93" });
+            ctx.stroke();
+        }
         for &(x, y, hot) in &o.dots {
             ctx.begin_path();
             let _ = ctx.arc(x * bw, y * bw, if hot { 6.0 } else { 4.0 } * u, 0.0, std::f64::consts::TAU);
