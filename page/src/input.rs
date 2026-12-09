@@ -242,6 +242,9 @@ pub enum Gest {
     /// (board units; `TAP_SLOP_PX` for a pen or a finger, nothing for a mouse); it is zero once
     /// the drag has begun.
     MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)>, slop: f64 },
+    /// A-247: a selected box being resized by a corner. `(fx, fy)` is the opposite corner, which
+    /// stays; `bb` is the box as it now stands; `text` is the text bound to the box, if any.
+    ResizeBox { pointer: i32, old: Item, text: Option<Item>, fx: f64, fy: f64, bb: [f64; 4] },
 }
 
 impl Gest {
@@ -251,7 +254,8 @@ impl Gest {
             | Gest::MoveBox { pointer, .. }
             | Gest::Line { pointer, .. }
             | Gest::Marquee { pointer, .. }
-            | Gest::MoveSel { pointer, .. } => *pointer,
+            | Gest::MoveSel { pointer, .. }
+            | Gest::ResizeBox { pointer, .. } => *pointer,
         }
     }
 }
@@ -603,7 +607,7 @@ impl Input {
             }
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. }) {
+            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. }) {
                 self.select_move(h, e);
             } else {
                 self.shape_move(h, e);
@@ -696,7 +700,7 @@ impl Input {
             return;
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. }) {
+            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. }) {
                 self.select_end(h, up);
             } else {
                 self.shape_end(h, up);
@@ -1164,7 +1168,7 @@ impl Input {
                 shown.dots = dots;
                 self.line_ghost(h, a, b, shown)
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } => Overlay::default(),
+            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } => Overlay::default(),
         };
         self.gest = Some(g);
         self.show(h, Some(o));
@@ -1232,7 +1236,7 @@ impl Input {
                 let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
                 self.commit(h, c, w, pts, Shape::Line { h: pen.heads, a: a.at, b: bt });
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } => {}
+            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } => {}
         }
     }
 
@@ -1563,10 +1567,47 @@ impl Input {
         t.pts = shifted(&t.pts, dx, dy);
     }
 
+    /// A-247: the single selected box (and its bound text, if that is selected too) when
+    /// `(x, y)` is on one of the box's corners: the box, its text, and the opposite corner.
+    fn resize_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, Option<Item>, f64, f64)> {
+        let items = self.sel_items(h);
+        let mut boxes = items.iter().filter(|s| matches!(s.sh, Some(Shape::Box { .. })));
+        let bx = boxes.next()?.clone();
+        if boxes.next().is_some() {
+            return None;
+        }
+        let Some(Shape::Box { n, .. }) = &bx.sh else { return None };
+        let bid = bind_id(n);
+        let mut text = None;
+        for s in items.iter().filter(|s| s.id != bx.id) {
+            if s.txt.is_some() && s.st.g.last() == Some(&bid) && text.is_none() {
+                text = Some(s.clone());
+            } else {
+                return None; // anything else selected: no handles
+            }
+        }
+        let me = h.pen().me;
+        if bx.l != me || h.hidden(bx.l) {
+            return None;
+        }
+        let [x0, y0, x1, y1] = shape::norm_box(&bx.pts)?;
+        let r = 10.0 * Self::per_px(h);
+        [(x0, y0, x1, y1), (x1, y0, x0, y1), (x0, y1, x1, y0), (x1, y1, x0, y0)]
+            .into_iter()
+            .find(|(cx, cy, ..)| (x - cx).hypot(y - cy) <= r)
+            .map(|(_, _, fx, fy)| (bx, text, fx, fy))
+    }
+
     fn select_down(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let pointer = e.id;
         let now = h.now();
+        if let Some((old, text, fx, fy)) = self.resize_hit(h, x, y) {
+            let bb = shape::norm_box(&old.pts).unwrap_or_default();
+            self.last_click = None;
+            self.gest = Some(Gest::ResizeBox { pointer, old, text, fx, fy, bb });
+            return;
+        }
         let Some(hit) = Self::pick(h, x, y) else {
             let base = if e.shift { self.sel.clone() } else { vec![] };
             if !e.shift {
@@ -1648,6 +1689,15 @@ impl Input {
                         (*dx, *dy) = Self::snap_by(h, ox, oy, *dx, *dy);
                     }
                     self.sel_ghost(h, *dx, *dy)
+                }
+            }
+            Gest::ResizeBox { old, fx, fy, bb, .. } => {
+                let (px, py) = Self::snap(h, x, y);
+                *bb = [fx.min(px), fy.min(py), fx.max(px), fy.max(py)];
+                let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
+                match &old.sh {
+                    Some(Shape::Box { kind, fill, .. }) => Overlay { ghosts: vec![(old.c.clone(), shape::box_ops(*kind, bb, *fill, old.st.fc.as_deref(), old.st.d, w, bwid))], ..Overlay::default() },
+                    _ => Overlay::default(),
                 }
             }
             _ => Overlay::default(),
@@ -1733,6 +1783,25 @@ impl Input {
 
     fn select_end(&mut self, h: &mut impl Host, up: bool) {
         let g = self.gest.take();
+        if let (Some(Gest::ResizeBox { old, text, bb, .. }), true) = (g.clone(), up) {
+            let px = Self::per_px(h);
+            let was = shape::norm_box(&old.pts).unwrap_or(bb);
+            let moved = bb.iter().zip(was.iter()).any(|(a, b)| (a - b).abs() >= 2.0 * px);
+            if moved && bb[2] - bb[0] >= 4.0 * px && bb[3] - bb[1] >= 4.0 * px {
+                let pts = vec![r5(bb[0]), r5(bb[1]), 0.5, r5(bb[2]), r5(bb[3]), 0.5];
+                let nb = Item { id: h.new_id(), q: None, pts, ..old.clone() };
+                let mut olds = vec![old];
+                let mut news = vec![nb.clone()];
+                if let Some(t) = text {
+                    let mut nt = Item { id: h.new_id(), q: None, ..t.clone() };
+                    Self::centre_in(h, &mut nt, &nb);
+                    olds.push(t);
+                    news.push(nt);
+                }
+                self.replace_sel(h, olds, news);
+            }
+            return self.show_sel(h, Overlay::default());
+        }
         if let (Some(Gest::MoveSel { dx, dy, .. }), true) = (g, up) {
             if dx.abs().max(dy.abs()) >= 2.0 * Self::per_px(h) {
                 let old = self.sel_items(h);
@@ -2904,6 +2973,27 @@ mod tests {
         click(&mut h, &mut i, ax, ay, false);
         i.key(&mut h, Key::Delete);
         assert!(h.board.strokes.iter().all(|s| s.txt.as_deref() != Some("hello") && s.id != bx.id));
+    }
+
+    #[test]
+    fn resizing_a_box_by_a_corner_keeps_its_text_centred() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (ax, ay) = bound_pair(&mut h, &mut i);
+        let (x, y) = (ax - 0.02, ay - 0.09);
+        i.deselect(&mut h);
+        click(&mut h, &mut i, ax, ay, false);
+        assert_eq!(i.sel.len(), 2);
+        let node_box = |h: &Rec| h.board.strokes.iter().find(|s| s.txt.is_none() && s.st.g.len() == 1).unwrap().clone();
+        let before = shape::norm_box(&node_box(&h).pts).unwrap();
+        drag(&mut h, &mut i, (x + 0.1, y + 0.1), (x + 0.3, y + 0.25));
+        let nb = node_box(&h);
+        let after = shape::norm_box(&nb.pts).unwrap();
+        assert!(after[2] > before[2] && after[3] > before[3], "the box grew");
+        assert_eq!((after[0], after[1]), (before[0], before[1]), "the opposite corner stays");
+        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).unwrap().clone();
+        assert_eq!(t.st.g, nb.st.g, "still bound");
+        let tb = h.bbox(&t);
+        assert!(((after[0] + after[2]) - (tb[0] + tb[2])).abs() < 0.01 && ((after[1] + after[3]) - (tb[1] + tb[3])).abs() < 0.01);
     }
 
     #[test]
