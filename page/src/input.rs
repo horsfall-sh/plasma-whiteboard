@@ -1861,7 +1861,7 @@ impl Input {
                 // the relay refuses a line with both ends on one shape
                 let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
                 if let Some(Shape::Line { h: heads, .. }) = old.sh.clone() {
-                    let pts = [pt(a.x, a.y), pt(b.x, b.y)].concat();
+                    let pts = vec![r5(a.x), r5(a.y), 0.5, r5(b.x), r5(b.y), 0.5];
                     let nl = Item { id: h.new_id(), q: None, pts, sh: Some(Shape::Line { h: heads, a: a.at, b: bt }), ..old.clone() };
                     self.replace_sel(h, vec![old], vec![nl]);
                 }
