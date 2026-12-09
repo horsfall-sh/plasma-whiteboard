@@ -3447,11 +3447,13 @@ mod tests {
         i.moved(&mut h, &q, &[]);
         i.end(&mut h, &q, true);
         assert_eq!((i.sel.clone(), h.sent.len()), (vec![first.clone()], sent), "a finger's tap picks and moves nothing");
-        // a mouse is as it was: the same 3 px with the button down is a move
+        // a mouse is as it was: a drag with the button down is a move from the first pixel (here
+        // 12 px, past the guides' 6 px reach: the box already sits on its neighbours' guides, so
+        // a drag of 3 px would be pulled straight back onto them)
         i.deselect(&mut h);
         let p = at(&h, x + 0.02, y + 0.02);
         i.down(&mut h, &p);
-        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        let q = Ptr { x: p.x + 12.0, y: p.y + 1.0, ..p };
         i.moved(&mut h, &q, &[]);
         assert!(h.over.as_ref().is_some_and(|o| !o.ghosts.is_empty()), "a mouse drags from the first pixel");
         i.end(&mut h, &q, true);
