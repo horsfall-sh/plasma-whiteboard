@@ -245,6 +245,9 @@ pub enum Gest {
     /// A-247: a selected box being resized by a corner. `(fx, fy)` is the opposite corner, which
     /// stays; `bb` is the box as it now stands; `text` is the text bound to the box, if any.
     ResizeBox { pointer: i32, old: Item, text: Option<Item>, fx: f64, fy: f64, bb: [f64; 4] },
+    /// A-247: one end of a selected line being dragged, to a free point or to an anchor.
+    /// `fixed` is the other end; `mov` is the end under the pointer; `to_b` says it is end b.
+    LineEnd { pointer: i32, old: Item, to_b: bool, fixed: End, mov: End, dots: Vec<(f64, f64, bool)> },
 }
 
 impl Gest {
@@ -255,7 +258,8 @@ impl Gest {
             | Gest::Line { pointer, .. }
             | Gest::Marquee { pointer, .. }
             | Gest::MoveSel { pointer, .. }
-            | Gest::ResizeBox { pointer, .. } => *pointer,
+            | Gest::ResizeBox { pointer, .. }
+            | Gest::LineEnd { pointer, .. } => *pointer,
         }
     }
 }
@@ -607,7 +611,7 @@ impl Input {
             }
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. }) {
+            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. }) {
                 self.select_move(h, e);
             } else {
                 self.shape_move(h, e);
@@ -700,7 +704,7 @@ impl Input {
             return;
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. }) {
+            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. }) {
                 self.select_end(h, up);
             } else {
                 self.shape_end(h, up);
@@ -1168,7 +1172,7 @@ impl Input {
                 shown.dots = dots;
                 self.line_ghost(h, a, b, shown)
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } => Overlay::default(),
+            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. } => Overlay::default(),
         };
         self.gest = Some(g);
         self.show(h, Some(o));
@@ -1236,7 +1240,7 @@ impl Input {
                 let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
                 self.commit(h, c, w, pts, Shape::Line { h: pen.heads, a: a.at, b: bt });
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } => {}
+            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. } => {}
         }
     }
 
@@ -1598,6 +1602,28 @@ impl Input {
             .map(|(_, _, fx, fy)| (bx, text, fx, fy))
     }
 
+    /// A-247: the one selected line when `(x, y)` is on one of its ends: the line, whether it is
+    /// end b, the other end and this end.
+    fn line_end_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, bool, End, End)> {
+        let items = self.sel_items(h);
+        let [ln] = items.as_slice() else { return None };
+        let Some(Shape::Line { a, b, .. }) = &ln.sh else { return None };
+        if ln.l != h.pen().me || h.hidden(ln.l) {
+            return None;
+        }
+        let p = h.scene().seg(&ln.id)?.p;
+        let r = 10.0 * Self::per_px(h);
+        let ea = End { x: p[0], y: p[1], at: a.clone() };
+        let eb = End { x: p[2], y: p[3], at: b.clone() };
+        if (x - eb.x).hypot(y - eb.y) <= r {
+            Some((ln.clone(), true, ea, eb))
+        } else if (x - ea.x).hypot(y - ea.y) <= r {
+            Some((ln.clone(), false, eb, ea))
+        } else {
+            None
+        }
+    }
+
     fn select_down(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let pointer = e.id;
@@ -1606,6 +1632,11 @@ impl Input {
             let bb = shape::norm_box(&old.pts).unwrap_or_default();
             self.last_click = None;
             self.gest = Some(Gest::ResizeBox { pointer, old, text, fx, fy, bb });
+            return;
+        }
+        if let Some((old, to_b, fixed, mov)) = self.line_end_hit(h, x, y) {
+            self.last_click = None;
+            self.gest = Some(Gest::LineEnd { pointer, old, to_b, fixed, mov, dots: vec![] });
             return;
         }
         let Some(hit) = Self::pick(h, x, y) else {
@@ -1690,6 +1721,19 @@ impl Input {
                     }
                     self.sel_ghost(h, *dx, *dy)
                 }
+            }
+            Gest::LineEnd { old, to_b, fixed, mov, dots, .. } => {
+                let except = fixed.at.as_ref().map(|a| a.n.clone());
+                let (end, d) = self.end_at(h, x, y, except.as_deref());
+                *mov = Self::snap_end(h, end);
+                *dots = d;
+                let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
+                let heads = match &old.sh {
+                    Some(Shape::Line { h, .. }) => *h,
+                    _ => Heads::End,
+                };
+                let p = if *to_b { [fixed.x, fixed.y, mov.x, mov.y] } else { [mov.x, mov.y, fixed.x, fixed.y] };
+                Overlay { ghosts: vec![(old.c.clone(), shape::line_ops(&p, w, heads, &[], old.st.d, bwid))], dots: dots.clone(), ..Overlay::default() }
             }
             Gest::ResizeBox { old, fx, fy, bb, .. } => {
                 let (px, py) = Self::snap(h, x, y);
@@ -1799,6 +1843,28 @@ impl Input {
                     news.push(nt);
                 }
                 self.replace_sel(h, olds, news);
+            }
+            return self.show_sel(h, Overlay::default());
+        }
+        if let (Some(Gest::LineEnd { old, to_b, fixed, mov, .. }), true) = (g.clone(), up) {
+            let px = Self::per_px(h);
+            let (a, b) = if to_b { (fixed, mov) } else { (mov, fixed) };
+            let was: Vec<f64> = [0, 1, 3, 4].iter().map(|i| old.pts.get(*i).copied().unwrap_or(0.0)).collect();
+            let moved = (if to_b { (was[2] - b.x).hypot(was[3] - b.y) } else { (was[0] - a.x).hypot(was[1] - a.y) }) >= 2.0 * px;
+            let same_anchor = |o: &Option<Anchor>, n: &Option<Anchor>| o == n;
+            let (oa, ob) = match &old.sh {
+                Some(Shape::Line { a, b, .. }) => (a.clone(), b.clone()),
+                _ => (None, None),
+            };
+            let repointed = if to_b { !same_anchor(&ob, &b.at) } else { !same_anchor(&oa, &a.at) };
+            if (moved || repointed) && (b.x - a.x).hypot(b.y - a.y) >= 4.0 * px {
+                // the relay refuses a line with both ends on one shape
+                let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
+                if let Some(Shape::Line { h: heads, .. }) = old.sh.clone() {
+                    let pts = [pt(a.x, a.y), pt(b.x, b.y)].concat();
+                    let nl = Item { id: h.new_id(), q: None, pts, sh: Some(Shape::Line { h: heads, a: a.at, b: bt }), ..old.clone() };
+                    self.replace_sel(h, vec![old], vec![nl]);
+                }
             }
             return self.show_sel(h, Overlay::default());
         }
@@ -2994,6 +3060,28 @@ mod tests {
         assert_eq!(t.st.g, nb.st.g, "still bound");
         let tb = h.bbox(&t);
         assert!(((after[0] + after[2]) - (tb[0] + tb[2])).abs() < 0.01 && ((after[1] + after[3]) - (tb[1] + tb[3])).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_a_selected_lines_end_repoints_it_to_another_box() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let line = |h: &Rec| h.board.strokes.iter().find(|s| matches!(s.sh, Some(Shape::Line { .. }))).unwrap().clone();
+        let ends = |l: &Item| match &l.sh {
+            Some(Shape::Line { a, b, .. }) => (a.clone(), b.clone()),
+            _ => panic!("not a line"),
+        };
+        let (a0, b0) = ends(&line(&h));
+        assert!(a0.is_some() && b0.is_some(), "both ends start on boxes");
+        i.deselect(&mut h);
+        click(&mut h, &mut i, x + 0.15, y + 0.05, false);
+        assert_eq!(i.sel.len(), 1, "the line is selected");
+        let end = h.scene().seg(&line(&h).id).unwrap().p;
+        drag(&mut h, &mut i, (end[2], end[3]), (x + 0.4, y + 0.05));
+        let (a1, b1) = ends(&line(&h));
+        assert_eq!(a1, a0, "the other end stays");
+        assert!(b1.is_some() && b1.as_ref().map(|b| &b.n) != b0.as_ref().map(|b| &b.n), "end b now on another box");
+        assert_eq!(h.board.strokes.iter().filter(|s| matches!(s.sh, Some(Shape::Line { .. }))).count(), 1, "replaced, not added");
     }
 
     #[test]
