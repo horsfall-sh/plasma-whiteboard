@@ -3074,10 +3074,12 @@ mod tests {
         let (a0, b0) = ends(&line(&h));
         assert!(a0.is_some() && b0.is_some(), "both ends start on boxes");
         i.deselect(&mut h);
-        click(&mut h, &mut i, x + 0.15, y + 0.05, false);
-        assert_eq!(i.sel.len(), 1, "the line is selected");
+        // the line's own midpoint: anchors decide where it really runs
         let lid = line(&h).id;
-        let end = h.scene().seg(&lid).unwrap().p;
+        let p = h.scene().seg(&lid).unwrap().p;
+        click(&mut h, &mut i, (p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0, false);
+        assert_eq!(i.sel, vec![lid.clone()], "the line is selected");
+        let end = p;
         drag(&mut h, &mut i, (end[2], end[3]), (x + 0.4, y + 0.05));
         let (a1, b1) = ends(&line(&h));
         assert_eq!(a1, a0, "the other end stays");
