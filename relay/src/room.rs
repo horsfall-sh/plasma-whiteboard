@@ -1169,6 +1169,7 @@ impl Room {
                         peer.layer
                     ),
                 );
+                let held = st.helds.get(&conn).cloned();
                 st.live.insert(
                     id,
                     Live {
@@ -1177,7 +1178,7 @@ impl Room {
                         c,
                         w,
                         pts: Vec::new(),
-                        spent: Spent::new(self.mem.clone(), st.helds.get(&conn).cloned()),
+                        spent: Spent::new(self.mem.clone(), held),
                     },
                 );
             }

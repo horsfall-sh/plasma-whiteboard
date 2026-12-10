@@ -738,7 +738,7 @@ mod tests {
         let held = Held::default();
         let h = held.clone();
         let (room, mut ed) = rooms
-            .join(&db, a, move |r| {
+            .join(&db, a, |r| {
                 r.join_from(1, Role::Edit, Some([1; 32]), Some("vk"), &db, Some(&h), || true)
             })
             .await
