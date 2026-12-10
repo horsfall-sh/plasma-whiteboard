@@ -89,6 +89,8 @@ async fn new_board(addr: &str) -> (String, String) {
 
 struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    /// How long a read waits for the next frame before it counts as the end.
+    wait: Duration,
 }
 
 const WHO_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -97,7 +99,7 @@ const WHO_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
 impl Client {
     async fn open(addr: &str) -> Client {
         let (ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
-        Client { ws }
+        Client { ws, wait: Duration::from_secs(3) }
     }
 
     /// Join and read up to `ready`. Returns the client, hello and the snapshot strokes.
@@ -124,7 +126,7 @@ impl Client {
 
     async fn raw(&mut self) -> Option<Value> {
         loop {
-            let m = tokio::time::timeout(Duration::from_secs(3), self.ws.next()).await.ok()??;
+            let m = tokio::time::timeout(self.wait, self.ws.next()).await.ok()??;
             match m {
                 Ok(Message::Text(t)) => return Some(serde_json::from_str(&t).unwrap()),
                 Ok(Message::Close(_)) | Err(_) => return None,
@@ -864,11 +866,15 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
     }
     let (mut b, _, strokes) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
     assert_eq!(strokes.len(), 30);
+    b.wait = Duration::from_secs(30);
 
     // A joins and does not read yet, while the board is busy: more broadcasts
     // than the ring holds go by during its snapshot.
     let mut a = Client::open(&s.addr).await;
     a.send(json!({"t": "join", "key": view})).await;
+    // a 12 MB snapshot on a busy builder can take longer than 3 s to start: the test
+    // measures order and completeness, not speed, so reads here wait up to 30 s
+    a.wait = Duration::from_secs(30);
     tokio::time::sleep(Duration::from_millis(300)).await;
     b.send(json!({"t": "b", "id": "live", "c": "#112233", "w": 0.004})).await;
     for i in 0..400 {
@@ -902,7 +908,7 @@ async fn join_from(addr: &str, key: &str, who: &str, ip: &str) -> Client {
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
     req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws };
+    let mut c = Client { ws, wait: Duration::from_secs(3) };
     c.send(json!({"t": "join", "key": key, "who": who})).await;
     c.expect("hello").await;
     while c.next().await["t"] != "ready" {}
@@ -1260,7 +1266,7 @@ async fn stall_from(addr: &str, key: &str, ip: &str) -> (Client, Value) {
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
     req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws };
+    let mut c = Client { ws, wait: Duration::from_secs(3) };
     c.send(json!({"t": "join", "key": key})).await;
     let first = c.next().await;
     (c, first)
