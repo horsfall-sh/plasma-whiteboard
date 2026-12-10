@@ -212,6 +212,19 @@ mod client_ip_tests {
     }
 
     #[test]
+    fn a_failed_send_says_why() {
+        assert_eq!(SendFail::Timeout.why().0, "slow");
+        assert_eq!(SendFail::Closed.why().0, "closed");
+        // every close reason is a real error frame, not a bare close
+        for (code, m) in [SendFail::Timeout.why(), SendFail::Closed.why(), IDLE] {
+            let Message::Text(t) = err_msg(code, m) else {
+                panic!()
+            };
+            assert!(t.contains(r#""t":"err""#) && t.contains(code));
+        }
+    }
+
+    #[test]
     fn no_header_or_junk_gives_none() {
         assert_eq!(forwarded_ip(&map(&[])), None);
         assert_eq!(forwarded_ip(&map(&["not an ip"])), None);
@@ -273,12 +286,37 @@ fn err_msg(code: &str, m: &str) -> Message {
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-async fn send(sock: &mut WebSocket, m: Message) -> bool {
-    matches!(tokio::time::timeout(SEND_TIMEOUT, sock.send(m)).await, Ok(Ok(())))
+/// Why a send failed, so the close that follows can say so.
+#[derive(Debug, PartialEq)]
+enum SendFail {
+    /// The peer did not take the frame within [`SEND_TIMEOUT`].
+    Timeout,
+    /// The socket is already closed or broken.
+    Closed,
+}
+
+impl SendFail {
+    /// What to tell the client, if it can still hear it.
+    fn why(&self) -> (&'static str, &'static str) {
+        match self {
+            SendFail::Timeout => SLOW,
+            SendFail::Closed => ("closed", "the connection was closed"),
+        }
+    }
+}
+
+const IDLE: (&str, &str) = ("idle", "nothing heard from this connection for 80 seconds");
+
+async fn send(sock: &mut WebSocket, m: Message) -> Result<(), SendFail> {
+    match tokio::time::timeout(SEND_TIMEOUT, sock.send(m)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(SendFail::Closed),
+        Err(_) => Err(SendFail::Timeout),
+    }
 }
 
 async fn bye(mut sock: WebSocket, code: &str, m: &str) {
-    send(&mut sock, err_msg(code, m)).await;
+    let _ = send(&mut sock, err_msg(code, m)).await;
     hang_up(sock).await;
 }
 
@@ -400,8 +438,8 @@ async fn catch_up(
             tokio::select! {
                 biased;
                 ok = &mut sent => {
-                    if !ok {
-                        return Err(None);
+                    if let Err(e) = ok {
+                        return Err(Some(e.why()));
                     }
                     break;
                 }
@@ -420,7 +458,7 @@ async fn catch_up(
                         queue.push_back(out.text);
                     }
                     Err(RecvError::Lagged(_)) => return Err(Some(SLOW)),
-                    Err(RecvError::Closed) => return Err(None),
+                    Err(RecvError::Closed) => return Err(Some(LOST)),
                 },
             }
         }
@@ -480,21 +518,21 @@ async fn relay(
                     if !for_peer(&out, peer) {
                         continue;
                     }
-                    if !send(sock, Message::Text(out.text)).await {
-                        return None;
+                    if let Err(e) = send(sock, Message::Text(out.text)).await {
+                        return Some(e.why());
                     }
                 }
                 // Too far behind: drop the connection, saying why; the page
                 // backs off, reconnects and gets a fresh snapshot.
                 Err(RecvError::Lagged(_)) => return Some(SLOW),
-                Err(RecvError::Closed) => return None,
+                Err(RecvError::Closed) => return Some(LOST),
             },
             _ = ping.tick() => {
                 if heard.elapsed() > Duration::from_secs(80) {
-                    return None;
+                    return Some(IDLE);
                 }
-                if !send(sock, Message::Ping(Default::default())).await {
-                    return None;
+                if let Err(e) = send(sock, Message::Ping(Default::default())).await {
+                    return Some(e.why());
                 }
             }
         }
