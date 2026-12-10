@@ -55,11 +55,13 @@ clean:
 #   make ship HOST=root@server DOMAIN=whiteboard.example.org
 HOST ?=
 DOMAIN ?= whiteboard.example.com
+CADDYFILE ?= /etc/caddy/Caddyfile
 # Only a committed tree ships, so what is live is always a commit.
 clean-tree:
 	@test -z "$$(git status --porcelain)" || { echo "uncommitted changes: commit or stash them before shipping" >&2; git status --short >&2; exit 1; }
 
 ship: clean-tree test linux
 	@test -n "$(HOST)" || { echo "HOST is not set: run make ship HOST=user@server DOMAIN=your.domain" >&2; exit 1; }
+	sh deploy/check-proxy.sh $(HOST) $(CADDYFILE)
 	sh deploy/deploy.sh $(HOST)
 	@curl -fsS -o /dev/null -w "live: %{http_code}\n" https://$(DOMAIN)/healthz

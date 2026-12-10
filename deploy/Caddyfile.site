@@ -2,7 +2,10 @@
 whiteboard.example.com {
     encode gzip zstd
     header Strict-Transport-Security "max-age=31536000"
-    # Caddy replaces any X-Forwarded-For a client sends with the real address,
-    # which is what the relay's rate limits read (WB_TRUST_PROXY=1).
-    reverse_proxy 127.0.0.1:8787
+    # Replace, never append, any X-Forwarded-For a client sends: the relay's
+    # rate limits read the last entry (WB_TRUST_PROXY=1). `make ship` checks
+    # that the live Caddyfile carries this exact line.
+    reverse_proxy 127.0.0.1:8787 {
+        header_up X-Forwarded-For {remote_host}
+    }
 }

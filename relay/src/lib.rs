@@ -159,18 +159,63 @@ fn foreign_origin(headers: &HeaderMap) -> bool {
     !origin_host.eq_ignore_ascii_case(host)
 }
 
+/// The address the trusted proxy appended: the last entry of the last
+/// X-Forwarded-For header. Anything before it is client text, so it is never
+/// read, and a second header counts as more client text too.
+fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .last()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+}
+
 fn client_ip(app: &App, headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
     if app.cfg.trust_proxy {
-        let forwarded = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|v| v.trim().parse::<IpAddr>().ok());
-        if let Some(ip) = forwarded {
+        if let Some(ip) = forwarded_ip(headers) {
             return ip;
         }
     }
     addr.ip()
+}
+
+#[cfg(test)]
+mod client_ip_tests {
+    use super::*;
+
+    fn map(values: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for v in values {
+            h.append("x-forwarded-for", v.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn the_last_entry_of_one_header_is_the_proxys() {
+        let h = map(&["6.6.6.6, 203.0.113.9"]);
+        assert_eq!(forwarded_ip(&h), Some("203.0.113.9".parse().unwrap()));
+    }
+
+    #[test]
+    fn two_headers_read_the_last_header() {
+        let h = map(&["6.6.6.6", "203.0.113.9"]);
+        assert_eq!(forwarded_ip(&h), Some("203.0.113.9".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_spoofed_first_header_is_ignored() {
+        let h = map(&["10.1.2.3, 10.4.5.6", "198.51.100.7"]);
+        assert_eq!(forwarded_ip(&h), Some("198.51.100.7".parse().unwrap()));
+    }
+
+    #[test]
+    fn no_header_or_junk_gives_none() {
+        assert_eq!(forwarded_ip(&map(&[])), None);
+        assert_eq!(forwarded_ip(&map(&["not an ip"])), None);
+    }
 }
 
 async fn create_board(
