@@ -9,8 +9,12 @@ ssh "$HOST" 'set -eu
   S=/etc/systemd/system/whiteboard.service
   [ -e $B.prev ] || { echo "no previous relay on this server" >&2; exit 1; }
   cp -p $B.prev $B
-  [ -e $S.prev ] && cp -p $S.prev $S
-  command -v restorecon >/dev/null && restorecon $B $S
+  if [ -e $S.prev ]; then
+    cp -p $S.prev $S
+  fi
+  if command -v restorecon >/dev/null; then
+    restorecon $B $S
+  fi
   systemctl daemon-reload
   systemctl restart whiteboard
   for _ in 1 2 3 4 5 6 7 8 9 10; do

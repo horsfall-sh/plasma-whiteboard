@@ -24,11 +24,17 @@ ssh "$HOST" 'set -eu
     return 1
   }
   chmod 755 $B.new
-  [ -e $B ] && cp -p $B $B.prev
-  [ -e $S ] && cp -p $S $S.prev
+  if [ -e $B ]; then
+    cp -p $B $B.prev
+  fi
+  if [ -e $S ]; then
+    cp -p $S $S.prev
+  fi
   mv $B.new $B
   mv $S.new $S
-  command -v restorecon >/dev/null && restorecon $B $S
+  if command -v restorecon >/dev/null; then
+    restorecon $B $S
+  fi
   systemctl daemon-reload
   systemctl enable whiteboard >/dev/null 2>&1
   systemctl restart whiteboard
@@ -40,8 +46,12 @@ ssh "$HOST" 'set -eu
   journalctl -u whiteboard -n 20 --no-pager >&2 || true
   [ -e $B.prev ] || { echo "no previous relay to roll back to" >&2; exit 1; }
   cp -p $B.prev $B
-  [ -e $S.prev ] && cp -p $S.prev $S
-  command -v restorecon >/dev/null && restorecon $B $S
+  if [ -e $S.prev ]; then
+    cp -p $S.prev $S
+  fi
+  if command -v restorecon >/dev/null; then
+    restorecon $B $S
+  fi
   systemctl daemon-reload
   systemctl restart whiteboard
   if healthy; then
