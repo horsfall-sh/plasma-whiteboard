@@ -793,7 +793,10 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> String {
-        std::env::temp_dir()
+        // Resolved, as SQLite reports a path: on macOS the temp dir is under /var, a
+        // symlink to /private/var, and FAIL_BEGIN is matched against `conn.path()`.
+        std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
             .join(format!("wb-db-{name}-{}.db", std::process::id()))
             .to_string_lossy()
             .into_owned()
@@ -804,13 +807,40 @@ mod tests {
     /// Size asked in the same batch is refused.
     #[tokio::test]
     async fn a_batch_that_cannot_begin_applies_nothing_and_refuses_reads() {
-        let path = temp("nobegin");
+        cannot_begin(temp("nobegin")).await;
+        // One test, not two: FAIL_BEGIN is global, so they must not overlap.
+        #[cfg(unix)]
+        cannot_begin_through_a_symlinked_dir().await;
+    }
+
+    /// The same when the db is reached through a symlinked directory (the macOS temp
+    /// dir is one): the hook must match the path SQLite reports, not the one asked for.
+    #[cfg(unix)]
+    async fn cannot_begin_through_a_symlinked_dir() {
+        let real = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-real-{}", std::process::id()));
+        let link = real.with_file_name(format!("wb-link-{}", std::process::id()));
+        std::fs::create_dir_all(&real).unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        cannot_begin(link.join("x.db").to_string_lossy().into_owned()).await;
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&real);
+    }
+
+    async fn cannot_begin(path: String) {
         let db = Db::open(&path).unwrap();
         let board = db.create_board([1; 32], [2; 32]).await.unwrap();
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         let link = Link::new(board, move || flag.store(true, Ordering::SeqCst));
-        *FAIL_BEGIN.lock().unwrap() = Some(path.clone());
+        // `conn.path()` is SQLite's resolved name for the file.
+        let key = std::fs::canonicalize(&path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        *FAIL_BEGIN.lock().unwrap() = Some(key);
         db.add_layer(&link, 1, [3; 32], "#000".into());
         let loaded = db.load(board).await;
         let size = db.size(board).await;
