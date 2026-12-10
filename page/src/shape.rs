@@ -301,13 +301,16 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             }
             f
         }
-        Some(Shape::Line { h, a, b }) => {
+        Some(Shape::Line { h, a, b, bends }) => {
             let mut f = vec![("k", J::str("line")), ("h", J::str(h.key()))];
             if let Some(a) = a {
                 f.push(("a", a.to_json()));
             }
             if let Some(b) = b {
                 f.push(("b", b.to_json()));
+            }
+            if !bends.is_empty() {
+                f.push(("w", J::Arr(bends.iter().map(|&(x, y)| J::nums(&[x, y])).collect())));
             }
             f
         }
@@ -354,7 +357,25 @@ pub enum Shape {
         h: Heads,
         a: Option<Anchor>,
         b: Option<Anchor>,
+        /// Bend nodes between the two ends, in order (ADR 0003; wire key `w`). Empty: straight.
+        bends: Vec<(f64, f64)>,
     },
+}
+
+/// Most bend nodes on a line; the relay refuses more.
+pub const MAX_BENDS: usize = 16;
+
+/// The bend nodes of a wire line: 1..=MAX_BENDS finite `[x, y]` pairs. A bad list is `None`.
+fn bends_from_value(v: Option<&Value>) -> Option<Vec<(f64, f64)>> {
+    let Some(v) = v else { return Some(vec![]) };
+    let l = v.as_array().filter(|l| !l.is_empty() && l.len() <= MAX_BENDS)?;
+    l.iter()
+        .map(|p| {
+            let p = p.as_array().filter(|p| p.len() == 2)?;
+            let (x, y) = (p[0].as_f64()?, p[1].as_f64()?);
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        })
+        .collect()
 }
 
 impl Shape {
@@ -375,6 +396,7 @@ impl Shape {
                     h,
                     a: end("a")?,
                     b: end("b")?,
+                    bends: bends_from_value(v.get("w"))?,
                 })
             }
             k => {
@@ -485,6 +507,8 @@ pub struct Seg {
     pub w: f64,
     pub h: Heads,
     ends: [Option<Anchor>; 2],
+    /// Bend nodes, in order from the start to the end (empty: a straight line).
+    pub bends: Vec<(f64, f64)>,
 }
 
 /// What drawing a line needs to know about the rest of the board: where every shape is, and
@@ -553,7 +577,7 @@ impl Scene {
     /// [`Scene::resolve`], with the nodes `moved` gives standing where it says (a selection
     /// being dragged).
     pub fn resolve_in(&self, it: &Item, moved: impl Fn(&str) -> Option<Node>) -> Option<Seg> {
-        let Some(Shape::Line { h, a, b }) = &it.sh else {
+        let Some(Shape::Line { h, a, b, bends }) = &it.sh else {
             return None;
         };
         if it.pts.len() < 6 {
@@ -578,6 +602,7 @@ impl Scene {
             w: it.w,
             h: *h,
             ends: [a.clone(), b.clone()],
+            bends: bends.clone(),
         })
     }
 
@@ -1036,9 +1061,23 @@ mod tests {
             Some(Shape::Line {
                 h: Heads::End,
                 a: None,
-                b: None
+                b: None,
+                bends: vec![],
             })
         );
+        // bend nodes (ADR 0003): read, written back as sent, and a bad list is no shape
+        let bent = json!({"k": "line", "w": [[0.25, 0.5], [0.5, 0.125]]});
+        let Some(Shape::Line { bends, .. }) = Shape::from_value(&bent) else {
+            panic!("a line with bend nodes is a line")
+        };
+        assert_eq!(bends, vec![(0.25, 0.5), (0.5, 0.125)]);
+        assert_eq!(
+            Shape::from_value(&bent).unwrap().to_json().stringify(),
+            r#"{"k":"line","h":"end","w":[[0.25,0.5],[0.5,0.125]]}"#
+        );
+        for bad in [json!([]), json!([[0.5]]), json!([["a", 1]]), json!("x"), json!(vec![json!([0.5, 0.5]); MAX_BENDS + 1])] {
+            assert_eq!(Shape::from_value(&json!({"k": "line", "w": bad})), None);
+        }
         assert_eq!(Shape::from_value(&json!({"k": "star", "n": "a"})), None);
         assert_eq!(
             Shape::from_value(&json!({"k": "line", "a": {"n": "a", "s": 9, "t": 0.5}})),

@@ -1681,6 +1681,7 @@ impl Input {
                         h: pen.heads,
                         a: a.at,
                         b: bt,
+                        bends: vec![],
                     },
                 );
                 self.pick_drawn(h, id);
@@ -2730,7 +2731,7 @@ impl Input {
                 // the relay refuses a line with both ends on one shape
                 let bt =
                     b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
-                if let Some(Shape::Line { h: heads, .. }) = old.sh.clone() {
+                if let Some(Shape::Line { h: heads, bends: old_bends, .. }) = old.sh.clone() {
                     let pts = vec![r5(a.x), r5(a.y), 0.5, r5(b.x), r5(b.y), 0.5];
                     let nl = Item {
                         id: h.new_id(),
@@ -2740,6 +2741,7 @@ impl Input {
                             h: heads,
                             a: a.at,
                             b: bt,
+                            bends: old_bends,
                         }),
                         ..old.clone()
                     };
@@ -2849,7 +2851,7 @@ impl Input {
                     fill: *fill,
                     n: nodes.get(n).cloned().unwrap_or_else(|| n.clone()),
                 },
-                Shape::Line { h: heads, a, b } => {
+                Shape::Line { h: heads, a, b, bends } => {
                     let map = |e: &Option<Anchor>| {
                         e.as_ref().and_then(|e| {
                             nodes.get(&e.n).map(|n| Anchor {
@@ -2862,6 +2864,7 @@ impl Input {
                         h: *heads,
                         a: map(a),
                         b: map(b),
+                        bends: bends.clone(),
                     }
                 }
             });
@@ -5593,6 +5596,7 @@ mod tests {
             h: Heads::Both,
             a: Some(a),
             b: Some(b),
+            ..
         }) = sh_of(&h.sent[2])
         else {
             panic!("{:?}", h.frames())
