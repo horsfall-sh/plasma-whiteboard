@@ -1050,6 +1050,12 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
     for i in 0..400 {
         b.send(json!({"t": "p", "id": "live", "pts": [f64::from(i) / 1000.0, 0.1, 0.5]}))
             .await;
+        // Overflow the ring over time, not in one burst: a builder running other jobs can
+        // leave the relay's catch-up task unscheduled for the whole burst, and the relay
+        // then rightly drops the join as slow (f2750fad27b9, run /3: lagged n=69).
+        if i % 32 == 31 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
 
