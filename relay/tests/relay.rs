@@ -861,7 +861,11 @@ async fn a_board_has_a_size_budget_and_undo_frees_it() {
 async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
     use wb_relay::keys;
     let db = temp_db("slow");
-    let s = start(&db).await;
+    // The relay drops a join whose snapshot takes longer than catch_up_min plus size/rate
+    // (about 77 s for 12 MB). A busy builder reading 12 MB in a test build can pass that,
+    // and the relay then rightly says "slow" and closes. This test is about order and
+    // completeness, not speed, so it gets a deadline no builder reaches.
+    let s = start_with(Config { catch_up_min: Duration::from_secs(600), ..config(&db) }).await;
     new_board(&s.addr).await; // the schema is in place
     // A board of about 12 MB: its snapshot cannot all go out while nobody reads.
     let edit = keys::random_key();
