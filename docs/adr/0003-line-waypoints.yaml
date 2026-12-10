@@ -1,0 +1,21 @@
+status: proposed       # proposed -> accepted (after red-keep delta review) -> built
+id: 0003
+title: Lines carry an optional list of bend nodes (waypoints)
+order: 440e35f91e72 (A-251 amendment), 66ece4e110da
+decided_by: James (bends he places himself; straight or bent in the line menu; click a straight line to add a node)
+context: >
+  A line is {"k":"line","h","a"?,"b"?,"d"?,"g"?} with pts = its two ends. The relay refuses any other key.
+  A bent line needs the bend points on the wire so every peer draws the same path.
+decision:
+  wire: one new optional key on a line, "w": a list of 1..16 points [[x,y],...], board units, in order from end a to end b.
+  absent_means: straight (old boards and old lines unchanged). Present means bent. No separate style key.
+  relay_change: in clean_shape only. Allow "w" on "line". Refuse unless it is an array of 1..=16 pairs of finite numbers.
+    Clamp x to -1..2 and y to -ASPECT..2*ASPECT (as clean_pts), round to 4 decimals, write canonically after a/b and before d.
+    An empty list or a non-pair is refused. No change to the share, E2E, auth or room protocol. One new test file section.
+  page: rounded corners are drawn by the page (radius capped by the neighbour segment); nodes are handles on a selected line.
+  attached_ends: a and b stay anchors; nodes are free points and stay where they were put. Moving a shape moves only the end segments.
+  old_client: ignores nothing it must read; it draws the straight line between the ends. (To verify on the old page: Shape::from_value on a line with an unknown key.)
+  export_and_mcp: the A-250 SVG export draws the node path; the A-248 diagram tool may write w.
+consequences:
+  - Moving a node is an undo of the old item plus a new item, as moving a line end is today.
+  - A line with w shows no change in how groups, layers or ownership work.
