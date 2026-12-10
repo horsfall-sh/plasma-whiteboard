@@ -723,4 +723,87 @@ mod tests {
         assert!(!Arc::ptr_eq(&now, &old));
         assert_eq!(joined.conns(), 1);
     }
+
+    /// Council H2: a live stroke's points (up to 60,000 f32 each, 64 a room) were held
+    /// uncharged, so live drawing could grow the process past the budget. Now they are
+    /// charged to the memory budget and to the drawing address, and given back when the
+    /// stroke ends, is undone, or its connection leaves.
+    #[tokio::test]
+    async fn live_stroke_points_are_charged_and_given_back() {
+        use crate::limits::{Bucket, Budget};
+        use crate::memory::Held;
+        let db = temp_db();
+        let a = db.create_board([21; 32], [22; 32]).await.unwrap();
+        let rooms = Rooms::new(Duration::from_secs(60), Memory::new(usize::MAX / 2, 100));
+        let held = Held::default();
+        let h = held.clone();
+        let (room, mut ed) = rooms
+            .join(&db, a, move |r| {
+                r.join_from(1, Role::Edit, Some([1; 32]), Some("vk"), &db, Some(&h), || true)
+            })
+            .await
+            .unwrap();
+        ed.hold = None;
+        ed.live = None;
+        let mut b = Budget::new(
+            Arc::new(std::sync::Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(std::sync::Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let used = || rooms.mem.used().0;
+        let base = used();
+        let send = |s: &str, b: &mut Budget| room.handle(ed.peer, s, &db, b);
+        let pts = "0.1,0.2,0.5,0.3,0.4,0.5"; // two points: 6 f32 = 24 bytes
+        send(r##"{"t":"b","id":"L1","c":"#112233","w":0.004}"##, &mut b);
+        send(&format!(r#"{{"t":"p","id":"L1","pts":[{pts}]}}"#), &mut b);
+        send(&format!(r#"{{"t":"p","id":"L1","pts":[{pts}]}}"#), &mut b);
+        assert_eq!(used(), base + 48, "live points are charged to the budget");
+        assert_eq!(held.bytes(), 48, "and to the address drawing them");
+        // Ending the stroke gives the live charge back (the stroke is then stored and weighed).
+        send(r##"{"t":"e","id":"L1"}"##, &mut b);
+        assert_eq!(held.bytes(), 0, "End credits the address");
+        // Undo of a live stroke credits.
+        send(r##"{"t":"b","id":"L2","c":"#112233","w":0.004}"##, &mut b);
+        send(&format!(r#"{{"t":"p","id":"L2","pts":[{pts}]}}"#), &mut b);
+        assert_eq!(held.bytes(), 24);
+        send(r#"{"t":"u","id":"L2"}"#, &mut b);
+        assert_eq!(held.bytes(), 0, "Undo credits the address");
+        // Leaving with a stroke in hand credits too.
+        send(r##"{"t":"b","id":"L3","c":"#112233","w":0.004}"##, &mut b);
+        send(&format!(r#"{{"t":"p","id":"L3","pts":[{pts}]}}"#), &mut b);
+        assert_eq!(held.bytes(), 24);
+        let before = used();
+        room.leave(ed.peer);
+        assert_eq!(held.bytes(), 0, "leave credits the address");
+        assert_eq!(used(), before - 24, "and the budget");
+    }
+
+    /// Council H2: with no room in the budget, a live stroke's points are refused, not held.
+    #[tokio::test]
+    async fn live_points_beyond_the_budget_are_refused() {
+        use crate::limits::{Bucket, Budget};
+        let db = temp_db();
+        let a = db.create_board([23; 32], [24; 32]).await.unwrap();
+        // Room for the board itself and 30 bytes of live points, no more.
+        let cap = crate::memory::weight(0) + 30;
+        let rooms = Rooms::new(Duration::from_secs(60), Memory::new(cap, 100));
+        let (room, mut ed) = rooms
+            .join(&db, a, |r| {
+                r.join(1, Role::Edit, Some([1; 32]), Some("vk"), &db, || true)
+            })
+            .await
+            .unwrap();
+        ed.hold = None;
+        ed.live = None;
+        let mut b = Budget::new(
+            Arc::new(std::sync::Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(std::sync::Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let pts = "0.1,0.2,0.5,0.3,0.4,0.5"; // 24 bytes
+        room.handle(ed.peer, r##"{"t":"b","id":"M1","c":"#112233","w":0.004}"##, &db, &mut b);
+        room.handle(ed.peer, &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#), &db, &mut b);
+        let one = rooms.mem.used().0;
+        room.handle(ed.peer, &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#), &db, &mut b);
+        assert_eq!(rooms.mem.used().0, one, "the second batch did not fit and was dropped");
+        assert!(one <= cap);
+    }
 }
