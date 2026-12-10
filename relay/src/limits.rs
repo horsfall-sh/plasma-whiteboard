@@ -66,6 +66,21 @@ impl<V> Tracked<V> {
     /// `self[k]`, made if absent, and marked as touched now. A new entry into a map already
     /// at `cap` first evicts the entry touched longest ago.
     fn touch(&mut self, k: IpKey, cap: usize, make: impl FnOnce() -> V) -> &mut V {
+        self.touch_unless(k, cap, make, |_| false)
+    }
+
+    /// [`Tracked::touch`], but the entry evicted is the oldest one `live` says is not in use
+    /// (an address with an open connection holds state its connections share: dropping it
+    /// would hand the address a fresh bucket or a fresh share while the old one is in use).
+    /// If every entry is in use nothing is evicted and the map is one over the cap; it can
+    /// only be over by addresses with open connections, which `conns` bounds.
+    fn touch_unless(
+        &mut self,
+        k: IpKey,
+        cap: usize,
+        make: impl FnOnce() -> V,
+        live: impl Fn(&IpKey) -> bool,
+    ) -> &mut V {
         let n = self.next;
         self.next += 1;
         if let Some((_, at)) = self.map.get_mut(&k) {
@@ -73,8 +88,10 @@ impl<V> Tracked<V> {
             *at = n;
         } else {
             if self.map.len() >= cap {
-                if let Some((_, oldest)) = self.order.pop_first() {
-                    self.map.remove(&oldest);
+                let oldest = self.order.iter().find(|(_, a)| !live(a)).map(|(t, a)| (*t, *a));
+                if let Some((t, a)) = oldest {
+                    self.order.remove(&t);
+                    self.map.remove(&a);
                 }
             }
             self.map.insert(k, (make(), n));
@@ -298,20 +315,36 @@ impl IpLimits {
             return Err("connecting too often; wait a moment");
         }
         *g.conns.entry(k).or_insert(0) += 1;
-        let out = g
-            .outs
-            .touch(k, MAX_TRACKED, || {
-                Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC)))
-            })
+        // The state a connection shares is not evicted while any address's connection is
+        // open on it (this address's own count was just raised, so it is spared too).
+        let Inner {
+            conns,
+            outs,
+            stores,
+            helds,
+            ..
+        } = &mut *g;
+        let in_use = |a: &IpKey| conns.contains_key(a);
+        let out = outs
+            .touch_unless(
+                k,
+                MAX_TRACKED,
+                || Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC))),
+                in_use,
+            )
             .clone();
         let (cap, per_sec) = self.store;
-        let store = g
-            .stores
-            .touch(k, MAX_TRACKED, || {
-                Arc::new(Mutex::new(Bucket::new(cap, per_sec)))
-            })
+        let store = stores
+            .touch_unless(
+                k,
+                MAX_TRACKED,
+                || Arc::new(Mutex::new(Bucket::new(cap, per_sec))),
+                in_use,
+            )
             .clone();
-        let held = g.helds.touch(k, MAX_TRACKED, Held::default).clone();
+        let held = helds
+            .touch_unless(k, MAX_TRACKED, Held::default, in_use)
+            .clone();
         Ok(IpGuard {
             inner: self.inner.clone(),
             key: k,
@@ -505,6 +538,24 @@ mod tests {
         );
         let other = IpAddr::from([198, 51, 100, 3]);
         assert!(l.connect(other).unwrap().budget().send(half));
+    }
+
+    /// Eviction skips an address with a live connection: its out/store buckets and held
+    /// share stay the ones its connections use, so a flood of new addresses cannot reset them.
+    #[test]
+    fn a_full_map_does_not_evict_an_address_in_use() {
+        let k = |n: u8| IpKey([n; 16]);
+        let mut m: Tracked<u8> = Tracked::default();
+        for n in 1..=3u8 {
+            m.touch(k(n), 3, || n);
+        }
+        // 1 is the oldest but in use: 2 goes instead.
+        m.touch_unless(k(4), 3, || 4, |a| *a == k(1));
+        assert!(m.contains_key(&k(1)) && !m.contains_key(&k(2)));
+        assert_eq!((m.len(), m.order.len()), (3, 3));
+        // every entry in use: nothing is evicted, the map is one over, the index in step.
+        m.touch_unless(k(5), 3, || 5, |_| true);
+        assert_eq!((m.len(), m.order.len()), (4, 4));
     }
 
     /// The same through `connect`: an address holding connections keeps its held share
