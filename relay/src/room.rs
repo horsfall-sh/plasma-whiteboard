@@ -1174,6 +1174,16 @@ impl Room {
                 if !st.strokes.iter().any(|s| s.layer == l && s.state == DELETED) {
                     return;
                 }
+                // W3: bringing a layer back must not take over a node name another layer
+                // now holds live (the arrows attached to it would follow the wrong shape).
+                let taken = st
+                    .strokes
+                    .iter()
+                    .filter(|s| s.layer == l && s.state == DELETED)
+                    .any(|s| s.node.as_deref().is_some_and(|n| node_taken(&st, n, l)));
+                if taken {
+                    return;
+                }
                 let size = sheet_size(st.strokes.iter().filter(|s| s.layer == l && s.state == DELETED));
                 if !heavy.take() || !may_broadcast(&mut st.sheets, budget, size) {
                     return;

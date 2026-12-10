@@ -499,6 +499,41 @@ async fn layer_delete_and_restore() {
     s.stop().await;
 }
 
+/// W3: a peer may still delete or restore another layer, but a restore may not bring back a
+/// node name that another layer now holds live.
+#[tokio::test]
+async fn a_restore_cannot_take_a_node_name_another_layer_holds() {
+    let s = start(&temp_db("restore-node")).await;
+    let (edit, _view) = new_board(&s.addr).await;
+    let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+    let (mut b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
+    let bx = json!([0.1, 0.1, 0.5, 0.2, 0.15, 0.5]);
+    a.send(json!({"t": "s", "id": "r1", "c": "#0a66d8", "w": 0.004, "pts": bx, "sh": {"k": "rect", "n": "nA", "f": true}})).await;
+    a.want("ok").await;
+    b.want("e").await;
+
+    // B deletes A's layer, then draws a shape with the freed node name.
+    b.send(json!({"t": "ld", "l": 1})).await;
+    b.want("ld").await;
+    a.want("ld").await;
+    b.send(json!({"t": "s", "id": "r2", "c": "#0a66d8", "w": 0.004, "pts": bx, "sh": {"k": "rect", "n": "nA", "f": true}})).await;
+    b.want("ok").await;
+    a.want("e").await;
+
+    // Restoring A's layer would put a second live nA on the board: refused, nothing is sent.
+    a.send(json!({"t": "lr", "l": 1})).await;
+    a.quiet().await;
+    b.quiet().await;
+
+    // Once B's shape is gone the name is free and the same restore goes through.
+    b.send(json!({"t": "u", "id": "r2"})).await;
+    a.want("u").await;
+    a.send(json!({"t": "lr", "l": 1})).await;
+    assert_eq!(b.want("lr").await["a"][0]["id"], "r1");
+    a.want("lr").await;
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn undo_is_for_your_own_strokes() {
     let s = start(&temp_db("undo")).await;
