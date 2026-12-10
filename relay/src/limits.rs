@@ -1,7 +1,7 @@
 //! Rate limits: a token bucket, and per-address counters for new boards and
 //! open connections.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -30,25 +30,69 @@ const LAYER_PER_SEC: f64 = 1.0 / 30.0;
 const CREATE_BURST: f64 = 10.0;
 const CREATE_PER_SEC: f64 = 0.1;
 
-/// Most addresses each of the create, join and layer maps tracks (W4). `prune` only drops
-/// full buckets, so a flood from many addresses could grow them between sweeps; at the cap
-/// the entry touched longest ago makes room.
+/// Most addresses each of the six per-address maps tracks (W4, WB2). `prune` only drops
+/// settled entries, so a flood from many addresses could grow them between sweeps; at the
+/// cap the entry touched longest ago makes room.
 const MAX_TRACKED: usize = 50_000;
 
-/// `map[k]`, made if absent. A new entry into a map already at `cap` first evicts the entry
-/// whose bucket was touched longest ago.
-fn capped_entry<'a>(
-    map: &'a mut HashMap<IpKey, Bucket>,
-    k: IpKey,
-    cap: usize,
-    make: impl FnOnce() -> Bucket,
-) -> &'a mut Bucket {
-    if !map.contains_key(&k) && map.len() >= cap {
-        if let Some(oldest) = map.iter().min_by_key(|(_, b)| b.at).map(|(k, _)| *k) {
-            map.remove(&oldest);
+/// A per-address map that remembers the order its entries were touched in, so a full map
+/// evicts the oldest in O(log N) under the global lock (WB3), not by scanning.
+struct Tracked<V> {
+    map: HashMap<IpKey, (V, u64)>,
+    /// Touch number -> address; the first entry is the one touched longest ago.
+    order: BTreeMap<u64, IpKey>,
+    next: u64,
+}
+
+impl<V> Default for Tracked<V> {
+    fn default() -> Self {
+        Tracked {
+            map: HashMap::new(),
+            order: BTreeMap::new(),
+            next: 0,
         }
     }
-    map.entry(k).or_insert_with(make)
+}
+
+impl<V> Tracked<V> {
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn contains_key(&self, k: &IpKey) -> bool {
+        self.map.contains_key(k)
+    }
+
+    /// `self[k]`, made if absent, and marked as touched now. A new entry into a map already
+    /// at `cap` first evicts the entry touched longest ago.
+    fn touch(&mut self, k: IpKey, cap: usize, make: impl FnOnce() -> V) -> &mut V {
+        let n = self.next;
+        self.next += 1;
+        if let Some((_, at)) = self.map.get_mut(&k) {
+            self.order.remove(at);
+            *at = n;
+        } else {
+            if self.map.len() >= cap {
+                if let Some((_, oldest)) = self.order.pop_first() {
+                    self.map.remove(&oldest);
+                }
+            }
+            self.map.insert(k, (make(), n));
+        }
+        self.order.insert(n, k);
+        &mut self.map.get_mut(&k).unwrap().0
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&IpKey, &mut V) -> bool) {
+        let order = &mut self.order;
+        self.map.retain(|k, (v, at)| {
+            let keep = keep(k, v);
+            if !keep {
+                order.remove(at);
+            }
+            keep
+        });
+    }
 }
 
 pub struct Bucket {
@@ -123,16 +167,16 @@ fn key(ip: IpAddr) -> IpKey {
 
 #[derive(Default)]
 struct Inner {
-    creates: HashMap<IpKey, Bucket>,
-    joins: HashMap<IpKey, Bucket>,
-    layers: HashMap<IpKey, Bucket>,
+    creates: Tracked<Bucket>,
+    joins: Tracked<Bucket>,
+    layers: Tracked<Bucket>,
     conns: HashMap<IpKey, u32>,
     /// Kept after the last connection closes, so reconnecting does not refill it.
-    outs: HashMap<IpKey, Arc<Mutex<Bucket>>>,
+    outs: Tracked<Arc<Mutex<Bucket>>>,
     /// Bytes of strokes the address may still store; kept like `outs`.
-    stores: HashMap<IpKey, Arc<Mutex<Bucket>>>,
+    stores: Tracked<Arc<Mutex<Bucket>>>,
     /// What the address's joins hold of the memory budget (P3-B).
-    helds: HashMap<IpKey, Held>,
+    helds: Tracked<Held>,
 }
 
 /// What one address may store, as a share of the storage quota: it can hold at most this
@@ -182,7 +226,7 @@ impl IpGuard {
     pub fn may_add_layer(&self) -> bool {
         let mut g = self.inner.lock().unwrap();
         let new = || Bucket::new(LAYER_BURST, LAYER_PER_SEC);
-        capped_entry(&mut g.layers, self.key, MAX_TRACKED, new).take()
+        g.layers.touch(self.key, MAX_TRACKED, new).take()
     }
 }
 
@@ -239,7 +283,7 @@ impl IpLimits {
     pub fn may_create(&self, ip: IpAddr) -> bool {
         let mut g = self.inner.lock().unwrap();
         let new = || Bucket::new(CREATE_BURST, CREATE_PER_SEC);
-        capped_entry(&mut g.creates, key(ip), MAX_TRACKED, new).take()
+        g.creates.touch(key(ip), MAX_TRACKED, new).take()
     }
 
     /// Open a connection slot. Err: why not, for the client.
@@ -250,22 +294,24 @@ impl IpLimits {
             return Err("too many connections from this address");
         }
         let new = || Bucket::new(JOIN_BURST, JOIN_PER_SEC);
-        if !capped_entry(&mut g.joins, k, MAX_TRACKED, new).take() {
+        if !g.joins.touch(k, MAX_TRACKED, new).take() {
             return Err("connecting too often; wait a moment");
         }
         *g.conns.entry(k).or_insert(0) += 1;
         let out = g
             .outs
-            .entry(k)
-            .or_insert_with(|| Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC))))
+            .touch(k, MAX_TRACKED, || {
+                Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC)))
+            })
             .clone();
         let (cap, per_sec) = self.store;
         let store = g
             .stores
-            .entry(k)
-            .or_insert_with(|| Arc::new(Mutex::new(Bucket::new(cap, per_sec))))
+            .touch(k, MAX_TRACKED, || {
+                Arc::new(Mutex::new(Bucket::new(cap, per_sec)))
+            })
             .clone();
-        let held = g.helds.entry(k).or_default().clone();
+        let held = g.helds.touch(k, MAX_TRACKED, Held::default).clone();
         Ok(IpGuard {
             inner: self.inner.clone(),
             key: k,
@@ -298,24 +344,53 @@ impl IpLimits {
 mod tests {
     use super::*;
 
-    /// W4: a map at its cap evicts the entry touched longest ago, never grows past it.
+    /// W4/WB3: a map at its cap evicts the entry touched longest ago, never grows past it.
     #[test]
     fn a_full_map_evicts_the_oldest_entry() {
         let k = |n: u8| IpKey([n; 16]);
-        let mut m: HashMap<IpKey, Bucket> = HashMap::new();
+        let mut m: Tracked<u8> = Tracked::default();
         for n in 1..=3u8 {
-            capped_entry(&mut m, k(n), 3, || Bucket::new(1.0, 1.0));
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            m.touch(k(n), 3, || n);
         }
         // touching 1 makes 2 the oldest
-        capped_entry(&mut m, k(1), 3, || Bucket::new(1.0, 1.0)).take();
-        capped_entry(&mut m, k(4), 3, || Bucket::new(1.0, 1.0));
+        m.touch(k(1), 3, || 0);
+        m.touch(k(4), 3, || 4);
         assert_eq!(m.len(), 3);
+        assert_eq!(m.order.len(), 3, "the order index tracks the map");
         assert!(m.contains_key(&k(1)) && m.contains_key(&k(3)) && m.contains_key(&k(4)));
         assert!(!m.contains_key(&k(2)));
         // an address already tracked never evicts anyone
-        capped_entry(&mut m, k(3), 3, || Bucket::new(1.0, 1.0));
+        m.touch(k(3), 3, || 0);
         assert_eq!(m.len(), 3);
+        // retain keeps the order index in step
+        m.retain(|k2, _| *k2 != k(1));
+        assert_eq!((m.len(), m.order.len()), (2, 2));
+    }
+
+    /// WB2: a flood of distinct addresses never grows any of the six maps past the cap,
+    /// including outs, stores and helds, which `connect` makes.
+    #[test]
+    fn a_flood_of_addresses_cannot_grow_any_map_past_the_cap() {
+        let l = IpLimits::default();
+        for n in 0..(MAX_TRACKED as u32 + 500) {
+            let ip = IpAddr::from([10, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
+            l.may_create(ip);
+            if let Ok(g) = l.connect(ip) {
+                assert!(g.may_add_layer());
+            }
+        }
+        let g = l.inner.lock().unwrap();
+        for (name, n) in [
+            ("creates", g.creates.len()),
+            ("joins", g.joins.len()),
+            ("layers", g.layers.len()),
+            ("outs", g.outs.len()),
+            ("stores", g.stores.len()),
+            ("helds", g.helds.len()),
+        ] {
+            assert!(n <= MAX_TRACKED, "{name} grew to {n}");
+            assert_eq!(n, MAX_TRACKED, "{name} should sit at the cap");
+        }
     }
 
     /// Council H5: one address holds at most its share of storage, across its connections,

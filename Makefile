@@ -24,6 +24,7 @@ test: wasm
 	cd crumple && cargo test
 	cd relay && cargo test
 	cd page && cargo test
+	sh deploy/test-check-proxy.sh
 	node --check web/boot.js
 
 # Local run on http://127.0.0.1:8787, serving web/ from disk so page edits show on reload.
