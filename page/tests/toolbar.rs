@@ -130,8 +130,8 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
         .position(|&i| i == "shapeBtn")
         .expect("the shape picker is on the bar");
     assert_eq!(
-        &ids[at..at + 5],
-        ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "selectBtn"],
+        &ids[at..at + 6],
+        ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "routeBtn", "selectBtn"],
         "{ids:?}"
     );
     // not even a separator comes between the picker and its options

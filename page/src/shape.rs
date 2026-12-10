@@ -596,13 +596,21 @@ impl Scene {
         };
         let (ax, ay) = end(a, it.pts[0], it.pts[1])?;
         let (bx, by) = end(b, it.pts[3], it.pts[4])?;
+        let p = [ax, ay, bx, by];
+        // an automatic route follows the ends it is attached to; any other keeps its nodes
+        let written = [it.pts[0], it.pts[1], it.pts[3], it.pts[4]];
+        let bends = if is_auto(&written, bends) {
+            elbow(&p)
+        } else {
+            bends.clone()
+        };
         Some(Seg {
             id: it.id.clone(),
-            p: [ax, ay, bx, by],
+            p,
             w: it.w,
             h: *h,
             ends: [a.clone(), b.clone()],
-            bends: bends.clone(),
+            bends,
         })
     }
 
@@ -692,6 +700,43 @@ impl Scene {
         }
         Some([x0 - m, y0 - m, x1 + m, y1 + m])
     }
+}
+
+/// How far a node may sit from the automatic elbow and still count as on it, board units
+/// (0.5% of the board's width). ADR 0003.
+pub const AUTO_TOL: f64 = 0.005;
+
+/// The automatic route between the ends `p` (A-251): two nodes, so the line leaves each end
+/// straight and turns twice. It runs across first when it is wider than tall, down first when
+/// it is taller. Ends in line with each other need no node (empty). Rounded to 4 places, as the
+/// wire keeps them.
+pub fn elbow(p: &[f64; 4]) -> Vec<(f64, f64)> {
+    let [ax, ay, bx, by] = *p;
+    let r = |v: f64| (v * 1e4).round() / 1e4;
+    let (dx, dy) = ((bx - ax).abs(), (by - ay).abs());
+    if dx < 1e-4 || dy < 1e-4 {
+        return vec![];
+    }
+    if dx >= dy {
+        let mx = r((ax + bx) / 2.0);
+        vec![(mx, r(ay)), (mx, r(by))]
+    } else {
+        let my = r((ay + by) / 2.0);
+        vec![(r(ax), my), (r(bx), my)]
+    }
+}
+
+/// Whether a line with ends `p` (as last written) and nodes `bends` is on its automatic route:
+/// the nodes are the [`elbow`] of its ends, to within [`AUTO_TOL`]. Such a line is routed again
+/// when a shape it is attached to moves; one whose node was dragged elsewhere stays put, and
+/// one dragged back onto the elbow is automatic again. A straight line (no nodes) is not.
+pub fn is_auto(p: &[f64; 4], bends: &[(f64, f64)]) -> bool {
+    let e = elbow(p);
+    !bends.is_empty()
+        && e.len() == bends.len()
+        && e.iter()
+            .zip(bends)
+            .all(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) <= AUTO_TOL)
 }
 
 /// Two lines with an end on the same anchor meet there; that is not a crossing.
@@ -1713,5 +1758,152 @@ mod tests {
         );
         let sc = Scene::build([&l, &a2, &t2], |_| false);
         assert_eq!(sc.seg("l1").unwrap().p, [2.0, 4.0, 6.0, 3.0]);
+    }
+    // ---- A-251: bent lines ----
+
+    #[test]
+    fn the_elbow_turns_twice_across_first_when_wider_and_down_first_when_taller() {
+        assert_eq!(
+            elbow(&[0.0, 0.0, 1.0, 0.5]),
+            vec![(0.5, 0.0), (0.5, 0.5)],
+            "wider than tall"
+        );
+        assert_eq!(
+            elbow(&[0.0, 0.0, 0.2, 0.6]),
+            vec![(0.0, 0.3), (0.2, 0.3)],
+            "taller than wide"
+        );
+        assert!(elbow(&[0.1, 0.2, 0.9, 0.2]).is_empty(), "level: no node");
+        assert!(elbow(&[0.1, 0.2, 0.1, 0.9]).is_empty(), "plumb: no node");
+    }
+
+    #[test]
+    fn a_line_is_automatic_only_while_its_nodes_sit_on_the_elbow() {
+        let p = [0.0, 0.0, 1.0, 0.5];
+        let on = elbow(&p);
+        assert!(is_auto(&p, &on));
+        // within 0.5% of the board's width still counts; past it does not
+        let near = vec![(on[0].0 + 0.004, on[0].1), on[1]];
+        let far = vec![(on[0].0 + 0.006, on[0].1), on[1]];
+        assert!(is_auto(&p, &near));
+        assert!(!is_auto(&p, &far));
+        assert!(!is_auto(&p, &[]), "a straight line stays straight");
+        assert!(!is_auto(&p, &on[..1]), "one node is not the two of an elbow");
+    }
+
+    #[test]
+    fn a_bent_line_draws_one_stroke_with_a_rounded_corner_at_each_node() {
+        let bw = 1000.0;
+        let p = [0.0, 0.0, 1.0, 0.5];
+        let b = elbow(&p);
+        let o = bent_ops(&p, &b, 0.004, Heads::None, Dash::Solid, bw);
+        let curves = o.iter().filter(|op| matches!(op, Op::Bezier(..))).count();
+        assert_eq!(curves, 2, "{o:?}");
+        assert_eq!(
+            o.iter().filter(|op| matches!(op, Op::Stroke)).count(),
+            1,
+            "one stroke"
+        );
+        // no nodes: exactly the straight line
+        assert_eq!(
+            bent_ops(&p, &[], 0.004, Heads::End, Dash::Solid, bw),
+            line_ops(&p, 0.004, Heads::End, &[], Dash::Solid, bw)
+        );
+        // a node on top of an end is dropped, not a zero-length side
+        let o = bent_ops(&p, &[(0.0, 0.0)], 0.004, Heads::None, Dash::Solid, bw);
+        assert!(o.iter().all(|op| !matches!(op, Op::Bezier(..))), "{o:?}");
+    }
+
+    #[test]
+    fn the_head_of_a_bent_line_points_along_its_last_side() {
+        let bw = 1000.0;
+        // across, then down: the end head points down
+        let o = bent_ops(
+            &[0.0, 0.0, 0.5, 0.5],
+            &[(0.5, 0.0)],
+            0.004,
+            Heads::End,
+            Dash::Solid,
+            bw,
+        );
+        let tip = o.iter().rposition(|op| matches!(op, Op::MoveTo(..))).unwrap();
+        let (Op::MoveTo(tx, ty), Op::LineTo(x1, y1), Op::LineTo(x2, _)) =
+            (&o[tip], &o[tip + 1], &o[tip + 2])
+        else {
+            panic!("{o:?}");
+        };
+        assert_eq!((*tx, *ty), (500.0, 500.0));
+        assert!(*y1 < *ty && (x1 - 500.0) * (x2 - 500.0) < 0.0, "{o:?}");
+    }
+
+    #[test]
+    fn a_bent_lines_box_holds_its_nodes() {
+        let l = item(
+            "l",
+            vec![0.1, 0.1, 0.5, 0.2, 0.2, 0.5],
+            json!({"k": "line", "w": [[0.9, 0.1], [0.9, 0.7]]}),
+        );
+        let sc = Scene::build([&l], |_| false);
+        let bb = sc.bbox("l", 1000.0).unwrap();
+        assert!(bb[2] > 0.9 && bb[3] > 0.7 && bb[0] < 0.1, "{bb:?}");
+    }
+
+    /// An automatic route follows the shape it is attached to; a line whose node was dragged
+    /// away stays put; one dragged back onto the elbow follows again (ADR 0003).
+    #[test]
+    fn an_automatic_route_follows_a_moved_shape_and_a_dragged_one_does_not() {
+        let r = item(
+            "r",
+            vec![0.6, 0.4, 0.5, 0.8, 0.6, 0.5],
+            json!({"k": "rect", "n": "R"}),
+        );
+        let nd = Node {
+            kind: BoxKind::Rect,
+            bb: [0.6, 0.4, 0.8, 0.6],
+        };
+        let at = anchor_point(nd.kind, &nd.bb, 1, 0.5);
+        let drawn = [0.0, 0.0, at.0, at.1];
+        let on = elbow(&drawn);
+        let mk = |bends: &[(f64, f64)]| {
+            let w: Vec<Value> = bends.iter().map(|&(x, y)| json!([x, y])).collect();
+            item(
+                "l",
+                vec![0.0, 0.0, 0.5, at.0, at.1, 0.5],
+                json!({"k": "line", "w": w, "b": {"n": "R", "s": 1, "t": 0.5}}),
+            )
+        };
+        let moved = Node {
+            kind: BoxKind::Rect,
+            bb: [0.6, 0.1, 0.8, 0.3],
+        };
+        let after = |l: &Item| {
+            let sc = Scene::build([&r, l], |_| false);
+            sc.resolve_with(l, Some(("R", &moved))).unwrap()
+        };
+        // automatic: routed again for the new end
+        let s = after(&mk(&on));
+        assert_eq!(s.bends, elbow(&s.p));
+        assert_ne!(s.bends, on);
+        // dragged away: stays
+        let off = vec![(on[0].0 + 0.1, on[0].1), on[1]];
+        assert_eq!(after(&mk(&off)).bends, off);
+        // dragged back within tolerance: follows again
+        let back = vec![(on[0].0 + 0.003, on[0].1), on[1]];
+        let s = after(&mk(&back));
+        assert_eq!(s.bends, elbow(&s.p));
+        // straight: stays straight
+        assert!(after(&mk(&[])).bends.is_empty());
+    }
+
+    /// A page written before bent lines (no `w`) reads as straight lines and writes back the same.
+    #[test]
+    fn a_line_without_nodes_is_straight_and_writes_no_w() {
+        let v = json!({"k": "line", "h": "end"});
+        let sh = Shape::from_value(&v).unwrap();
+        assert!(matches!(&sh, Shape::Line { bends, .. } if bends.is_empty()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&sh.to_json().stringify()).unwrap(),
+            v
+        );
     }
 }

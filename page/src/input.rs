@@ -95,6 +95,8 @@ pub struct Pen {
     pub fill: bool,
     /// Which ends of a new line carry an arrowhead.
     pub heads: Heads,
+    /// New lines are bent (an automatic route with rounded corners), not straight.
+    pub bent: bool,
     /// The line style, fill colour and bold/italic new items get (never groups).
     pub style: Style,
     /// Snap to grid is on (per viewer, never synced).
@@ -1446,7 +1448,9 @@ impl Input {
         if (x, y) != (b.x, b.y) {
             self.queue_flush(h);
         }
-        let ops = shape::line_ops(&[a.x, a.y, x, y], w, pen.heads, &[], pen.style.d, bw);
+        let p = [a.x, a.y, x, y];
+        let bends = if pen.bent { shape::elbow(&p) } else { vec![] };
+        let ops = shape::bent_ops(&p, &bends, w, pen.heads, pen.style.d, bw);
         Overlay {
             ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)],
             dots: shown.dots.clone(),
@@ -1681,7 +1685,11 @@ impl Input {
                         h: pen.heads,
                         a: a.at,
                         b: bt,
-                        bends: vec![],
+                        bends: if pen.bent {
+                            shape::elbow(&[a.x, a.y, b.x, b.y])
+                        } else {
+                            vec![]
+                        },
                     },
                 );
                 self.pick_drawn(h, id);
@@ -1922,6 +1930,17 @@ impl Input {
     /// Whether the select tool may pick `s`: mine, visible, not an eraser stroke.
     fn pickable(h: &impl Host, s: &Item, me: Option<Layer>) -> bool {
         s.l == me && me.is_some() && s.eraser().is_none() && !h.hidden(s.l)
+    }
+
+    /// The nodes of line `old` (nodes `bends`) once its ends are at `p`: an automatic route is
+    /// worked out again for the new ends, any other keeps its nodes (ADR 0003).
+    fn route_after(old: &Item, bends: &[(f64, f64)], p: &[f64; 4]) -> Vec<(f64, f64)> {
+        let was = [old.pts[0], old.pts[1], old.pts[3], old.pts[4]];
+        if old.pts.len() >= 6 && shape::is_auto(&was, bends) {
+            shape::elbow(p)
+        } else {
+            bends.to_vec()
+        }
     }
 
     /// My topmost item under board point `(x, y)`.
@@ -2513,19 +2532,20 @@ impl Input {
                 *mov = Self::snap_end(h, end);
                 *dots = d;
                 let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
-                let heads = match &old.sh {
-                    Some(Shape::Line { h, .. }) => *h,
-                    _ => Heads::End,
+                let (heads, ob) = match &old.sh {
+                    Some(Shape::Line { h, bends, .. }) => (*h, bends.clone()),
+                    _ => (Heads::End, vec![]),
                 };
                 let p = if *to_b {
                     [fixed.x, fixed.y, mov.x, mov.y]
                 } else {
                     [mov.x, mov.y, fixed.x, fixed.y]
                 };
+                let bends = Self::route_after(&old, &ob, &p);
                 Overlay {
                     ghosts: vec![(
                         old.c.clone(),
-                        shape::line_ops(&p, w, heads, &[], old.st.d, bwid),
+                        shape::bent_ops(&p, &bends, w, heads, old.st.d, bwid),
                     )],
                     dots: dots.clone(),
                     ..Overlay::default()
@@ -2753,6 +2773,7 @@ impl Input {
                     b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
                 if let Some(Shape::Line { h: heads, bends: old_bends, .. }) = old.sh.clone() {
                     let pts = vec![r5(a.x), r5(a.y), 0.5, r5(b.x), r5(b.y), 0.5];
+                    let old_bends = Self::route_after(&old, &old_bends, &[r5(a.x), r5(a.y), r5(b.x), r5(b.y)]);
                     let nl = Item {
                         id: h.new_id(),
                         q: None,
@@ -3190,6 +3211,7 @@ mod tests {
                     width: 0.004,
                     fill: false,
                     heads: Heads::End,
+                    bent: false,
                     style: Style::default(),
                     snap: false,
                     erase_all: false,

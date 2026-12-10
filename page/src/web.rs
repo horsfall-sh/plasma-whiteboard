@@ -462,6 +462,8 @@ pub struct Page {
     hold: Hold,
     hold_timer: i32,
     heads: Heads,
+    /// New lines are bent (A-251).
+    bent: bool,
     grid: Grid,
     /// The style new items get (line style, fill colour, bold/italic).
     style: Style,
@@ -594,6 +596,7 @@ impl Page {
             hold: Hold::default(),
             hold_timer: 0,
             heads: Heads::default(),
+            bent: false,
             grid: Grid::Board,
             style: Style::default(),
             shape_pick: Tool::Shape(BoxKind::Rect),
@@ -2011,6 +2014,11 @@ impl Page {
                 if on_shape { shape_key(self.tool) } else { "" },
             ),
             ("#headMenu [data-head]", "data-head", self.heads.key()),
+            (
+                "#routeMenu [data-route]",
+                "data-route",
+                if self.bent { "bent" } else { "straight" },
+            ),
             ("#gridMenu [data-grid]", "data-grid", self.grid.key()),
             (
                 "#dashMenu [data-dash]",
@@ -2053,6 +2061,18 @@ impl Page {
             html("headBtn"),
             doc()
                 .query_selector(&format!("#headMenu [data-head={}] svg", self.heads.key()))
+                .ok()
+                .flatten(),
+        ) {
+            b.set_inner_html(&svg.outer_html());
+        }
+        if let (Some(b), Some(svg)) = (
+            html("routeBtn"),
+            doc()
+                .query_selector(&format!(
+                    "#routeMenu [data-route={}] svg",
+                    if self.bent { "bent" } else { "straight" }
+                ))
                 .ok()
                 .flatten(),
         ) {
@@ -2408,6 +2428,7 @@ impl input::Host for Page {
             width: self.width,
             fill: self.fill,
             heads: self.heads,
+            bent: self.bent,
             style: self.style.clone(),
             snap: self.grid == Grid::Snap,
             erase_all: self.erase_all,
@@ -2926,6 +2947,7 @@ impl App {
             "shapeBtn" => return self.page.toggle_menu("shapeMenu"),
             "widthBtn" => return self.page.toggle_menu("widthMenu"),
             "headBtn" => return self.page.toggle_menu("headMenu"),
+            "routeBtn" => return self.page.toggle_menu("routeMenu"),
             "gridBtn" => return self.page.toggle_menu("gridMenu"),
             "dashBtn" => return self.page.toggle_menu("dashMenu"),
             "newColour" => {
@@ -4021,6 +4043,22 @@ fn wire(page: &Page) {
         };
         with(|a| {
             a.page.heads = h;
+            a.page.open_menu(None);
+            a.page.mark_tools();
+        });
+    });
+
+    listen_id("routeMenu", "click", |e| {
+        let Some(b) = closest(&e, "button[data-route]") else {
+            return;
+        };
+        let bent = match b.get_attribute("data-route").as_deref() {
+            Some("bent") => true,
+            Some("straight") => false,
+            _ => return,
+        };
+        with(|a| {
+            a.page.bent = bent;
             a.page.open_menu(None);
             a.page.mark_tools();
         });

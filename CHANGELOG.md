@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.2
+
+- **Bent lines.** A new Line route menu in the toolbar (after Arrowheads): Straight or Bent. A bent
+  line leaves each end straight and turns twice, with rounded corners, and is routed again when a
+  shape it is joined to moves. On the wire a bent line carries an optional list of nodes `w` (1 to 16
+  points); old lines have none and are unchanged, and an older page shows the straight line between the
+  ends. A bent line draws no ripple where it crosses another. Drag-to-bend handles come in v0.5.3
+  (see `docs/adr/0003-line-waypoints.yaml`).
+
 ## v0.5.1
 
 - **Cylinder.** A new shape in the shape menu. It draws as a can (flat top ring, curved base) and has
