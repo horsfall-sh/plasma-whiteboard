@@ -1086,7 +1086,13 @@ mod tests {
         assert!(j.contains(r#""k":"rect""#) && j.contains("cyl_ab12"), "{j}");
         // an ordinary rect stays a rect, and a name for a cylinder carries the prefix
         let plain = serde_json::json!({"k": "rect", "n": "ab12"});
-        assert!(matches!(Shape::from_value(&plain), Some(Shape::Box { kind: BoxKind::Rect, .. })));
+        assert!(matches!(
+            Shape::from_value(&plain),
+            Some(Shape::Box {
+                kind: BoxKind::Rect,
+                ..
+            })
+        ));
         assert_eq!(BoxKind::Cyl.node_name("x1"), "cyl_x1");
         assert_eq!(BoxKind::Rect.node_name("x1"), "x1");
         // anchors are the box's, and the outline has a top ellipse and curved bottom
@@ -1094,7 +1100,10 @@ mod tests {
         assert_eq!(anchor_point(BoxKind::Cyl, &bb, 1, 0.5), (2.0, 1.0));
         let ops = box_ops(BoxKind::Cyl, &bb, false, None, Dash::Solid, 0.5, 100.0);
         assert!(ops.iter().any(|o| matches!(o, Op::Ellipse(..))));
-        assert_eq!(ops.iter().filter(|o| matches!(o, Op::Bezier(..))).count(), 2);
+        assert_eq!(
+            ops.iter().filter(|o| matches!(o, Op::Bezier(..))).count(),
+            2
+        );
     }
 
     #[test]

@@ -2333,7 +2333,8 @@ impl Input {
                 .scene()
                 .top_node(x, y, 8.0 * px, None)
                 .and_then(|(n, nd)| {
-                    shape::outline_point(nd, x, y, 8.0 * px).map(|(s, t, p)| (n.to_string(), s, t, p))
+                    shape::outline_point(nd, x, y, 8.0 * px)
+                        .map(|(s, t, p)| (n.to_string(), s, t, p))
                 });
             if let Some((n, s, t, (ax, ay))) = on {
                 self.last_click = None;
