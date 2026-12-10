@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.4.1
+
+- **Test-only: a relay test frame that does not parse now says why.** On one Mac run of `make test` the
+  relay integration test that cycles a 10 MB shelved sheet (relay/tests/relay.rs, `raw()`) failed with
+  serde_json "invalid number" at line 1, column 10273515 (a number cut after its decimal point). The
+  test client now panics with the frame length, the bytes around the failure and the last 40 bytes,
+  so a recurrence shows what arrived. No relay or page code changed since v0.5.4.
+- **Known issue, OPEN and unexplained:** that failure has been seen once (in `make ship`'s `make test`,
+  about 73 s in). It did not recur in 28 later runs: 15 on the Mac (10 x `make test`, 5 x
+  `cargo test --test relay` under 8-core load), 10 on the build service and 3 earlier. Cause not found.
+
 ## v0.5.2
 
 - **Bent lines.** A new Line route menu in the toolbar (after Arrowheads): Straight or Bent. A bent
