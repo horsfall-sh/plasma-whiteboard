@@ -20,7 +20,10 @@ fn temp_db(name: &str) -> String {
     let mut r = [0u8; 6];
     getrandom::fill(&mut r).unwrap();
     let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
-    std::env::temp_dir().join(format!("wb-test-{name}-{hex}.db")).to_string_lossy().into_owned()
+    std::env::temp_dir()
+        .join(format!("wb-test-{name}-{hex}.db"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 async fn start(db: &str) -> Srv {
@@ -57,7 +60,12 @@ async fn start_with(cfg: Config) -> Srv {
         .await
         .unwrap();
     });
-    Srv { addr, db, stop: Some(stop), task }
+    Srv {
+        addr,
+        db,
+        stop: Some(stop),
+        task,
+    }
 }
 
 impl Srv {
@@ -70,7 +78,9 @@ impl Srv {
 
 async fn http(addr: &str, method: &str, path: &str) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    let req = format!("{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
     s.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await.unwrap();
@@ -84,7 +94,10 @@ async fn new_board(addr: &str) -> (String, String) {
     let (status, _, body) = http(addr, "POST", "/api/boards").await;
     assert_eq!(status, 201, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
-    (v["edit"].as_str().unwrap().into(), v["view"].as_str().unwrap().into())
+    (
+        v["edit"].as_str().unwrap().into(),
+        v["view"].as_str().unwrap().into(),
+    )
 }
 
 struct Client {
@@ -101,7 +114,11 @@ const WHO_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
 impl Client {
     async fn open(addr: &str) -> Client {
         let (ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
-        Client { ws, wait: Duration::from_secs(3), ended: String::new() }
+        Client {
+            ws,
+            wait: Duration::from_secs(3),
+            ended: String::new(),
+        }
     }
 
     /// Join and read up to `ready`. Returns the client, hello and the snapshot strokes.
@@ -123,7 +140,10 @@ impl Client {
     }
 
     async fn send(&mut self, v: Value) {
-        self.ws.send(Message::Text(v.to_string().into())).await.unwrap();
+        self.ws
+            .send(Message::Text(v.to_string().into()))
+            .await
+            .unwrap();
     }
 
     async fn raw(&mut self) -> Option<Value> {
@@ -254,12 +274,17 @@ async fn draw_view_and_late_join() {
     assert!(vhello["me"].is_null());
     assert!(vhello["view"].is_null(), "a viewer must not learn any key");
 
-    a.send(json!({"t": "b", "id": "s1", "c": "#112233", "w": 0.004})).await;
-    a.send(json!({"t": "p", "id": "s1", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.6]})).await;
+    a.send(json!({"t": "b", "id": "s1", "c": "#112233", "w": 0.004}))
+        .await;
+    a.send(json!({"t": "p", "id": "s1", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.6]}))
+        .await;
     let b = v.expect("b").await;
     assert_eq!(b["l"], 1);
     assert_eq!(b["c"], "#112233");
-    assert_eq!(v.expect("p").await["pts"], json!([0.1, 0.1, 0.5, 0.2, 0.2, 0.6]));
+    assert_eq!(
+        v.expect("p").await["pts"],
+        json!([0.1, 0.1, 0.5, 0.2, 0.2, 0.6])
+    );
 
     // Someone joining mid-stroke sees the stroke in progress.
     let (_mid, _, _) = {
@@ -276,10 +301,14 @@ async fn draw_view_and_late_join() {
     let ok = a.expect("ok").await;
     assert_eq!(ok["q"], 1);
     let e = v.expect("e").await;
-    assert_eq!((e["id"].as_str(), e["l"].as_u64(), e["q"].as_u64()), (Some("s1"), Some(1), Some(1)));
+    assert_eq!(
+        (e["id"].as_str(), e["l"].as_u64(), e["q"].as_u64()),
+        (Some("s1"), Some(1), Some(1))
+    );
 
     // A viewer can't draw, undo, or delete a layer.
-    v.send(json!({"t": "s", "id": "evil", "c": "#000000", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    v.send(json!({"t": "s", "id": "evil", "c": "#000000", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     v.send(json!({"t": "u", "id": "s1"})).await;
     v.send(json!({"t": "ld", "l": 1})).await;
     a.quiet().await;
@@ -302,14 +331,23 @@ async fn a_board_stays_loaded_for_a_grace_period_then_unloads() {
     }
     // Spoil the stored row: only a fresh read of the board can notice.
     let conn = rusqlite::Connection::open(&s.db).unwrap();
-    conn.execute("UPDATE strokes SET width = 'x' WHERE id = 'a1'", []).unwrap();
+    conn.execute("UPDATE strokes SET width = 'x' WHERE id = 'a1'", [])
+        .unwrap();
     let (_v, _, strokes) = Client::join(&s.addr, &view, None).await;
-    assert_eq!(strokes.len(), 1, "rejoined within the grace: still loaded, not read again");
+    assert_eq!(
+        strokes.len(),
+        1,
+        "rejoined within the grace: still loaded, not read again"
+    );
     drop(_v);
     tokio::time::sleep(GRACE * 3).await;
     let mut c = Client::open(&s.addr).await;
     c.send(json!({"t": "join", "key": view})).await;
-    assert_eq!(c.next().await["code"], "busy", "after the grace it was unloaded and read again");
+    assert_eq!(
+        c.next().await["code"],
+        "busy",
+        "after the grace it was unloaded and read again"
+    );
     s.stop().await;
 }
 
@@ -317,7 +355,8 @@ async fn a_board_stays_loaded_for_a_grace_period_then_unloads() {
 async fn joins_that_race_to_load_a_board_share_one_room() {
     let s = start(&temp_db("race")).await;
     let (edit, view) = new_board(&s.addr).await;
-    let viewers = futures_util::future::join_all((0..8).map(|_| Client::join(&s.addr, &view, None))).await;
+    let viewers =
+        futures_util::future::join_all((0..8).map(|_| Client::join(&s.addr, &view, None))).await;
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     a.draw("a1").await;
     for (mut v, _, _) in viewers {
@@ -346,10 +385,15 @@ async fn ok_means_stored_and_a_lost_write_drops_the_room() {
     )
     .unwrap();
     let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
-    a.send(json!({"t": "s", "id": "a2", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    a.send(json!({"t": "s", "id": "a2", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     // No ok for a stroke that was not stored: the room is dropped instead.
     let m = a.next().await;
-    assert_eq!((&m["t"], &m["code"]), (&json!("err"), &json!("busy")), "{m}");
+    assert_eq!(
+        (&m["t"], &m["code"]),
+        (&json!("err"), &json!("busy")),
+        "{m}"
+    );
     assert!(a.raw().await.is_none(), "the connection ends");
     loop {
         let m = v.next().await;
@@ -388,12 +432,14 @@ async fn a_board_that_cannot_be_read_is_refused_not_loaded_empty() {
 
     // A row that does not parse: the width is text.
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute("UPDATE strokes SET width = 'x' WHERE id = 'a2'", []).unwrap();
+    conn.execute("UPDATE strokes SET width = 'x' WHERE id = 'a2'", [])
+        .unwrap();
 
     let s = start(&db).await;
     for _ in 0..2 {
         let mut c = Client::open(&s.addr).await;
-        c.send(json!({"t": "join", "key": edit, "who": WHO_A})).await;
+        c.send(json!({"t": "join", "key": edit, "who": WHO_A}))
+            .await;
         let m = c.next().await;
         assert_eq!(m["t"], "err", "{m}");
         assert_eq!(m["code"], "busy", "{m}");
@@ -401,14 +447,21 @@ async fn a_board_that_cannot_be_read_is_refused_not_loaded_empty() {
     let db = s.stop().await;
 
     // Nothing was written over the stored board while it was refused.
-    let n: i64 = conn.query_row("SELECT count(*) FROM strokes", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM strokes", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 2);
-    conn.execute("UPDATE strokes SET width = 0.004 WHERE id = 'a2'", []).unwrap();
+    conn.execute("UPDATE strokes SET width = 0.004 WHERE id = 'a2'", [])
+        .unwrap();
     drop(conn);
     let s = start(&db).await;
     let (_v, _, strokes) = Client::join(&s.addr, &view, None).await;
     let ids: Vec<&str> = strokes.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["a1", "a2"], "once readable, the board opens with every stroke");
+    assert_eq!(
+        ids,
+        ["a1", "a2"],
+        "once readable, the board opens with every stroke"
+    );
     s.stop().await;
 }
 
@@ -486,7 +539,12 @@ async fn layer_delete_and_restore() {
     a.send(json!({"t": "lr", "l": 1})).await;
     let lr = b.expect("lr").await;
     a.expect("lr").await;
-    let ids: Vec<&str> = lr["a"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = lr["a"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["a1", "a2"]);
     let (_v2, hello, strokes) = Client::join(&s.addr, &view, None).await;
     assert_eq!(strokes.len(), 4);
@@ -551,10 +609,12 @@ async fn undo_is_for_your_own_strokes() {
     assert_eq!(b.expect("u").await["id"], "a1");
 
     // Resending an undone stroke does not bring it back.
-    a.send(json!({"t": "s", "id": "a1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    a.send(json!({"t": "s", "id": "a1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     assert_eq!(a.expect("u").await["id"], "a1");
     // And nobody else can take the id.
-    b.send(json!({"t": "s", "id": "a1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    b.send(json!({"t": "s", "id": "a1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     assert_eq!(b.expect("u").await["id"], "a1");
     let (_c, _, strokes) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     assert!(strokes.is_empty());
@@ -586,7 +646,8 @@ async fn resends_are_stored_once() {
     // Crumpled since: a resend is told to take it away, not that it is on this sheet.
     a.send(json!({"t": "cr"})).await;
     a.expect("cr").await;
-    a.send(json!({"t": "e", "id": "x1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    a.send(json!({"t": "e", "id": "x1", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     assert_eq!(a.expect("u").await["id"], "x1");
     s.stop().await;
 }
@@ -614,11 +675,14 @@ async fn bad_input_is_refused_or_clamped() {
     v.quiet().await;
 
     // Refusals that the author hears about.
-    a.send(json!({"t": "s", "id": "odd", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1]})).await;
+    a.send(json!({"t": "s", "id": "odd", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1]}))
+        .await;
     assert_eq!(a.expect("no").await["id"], "odd");
-    a.send(json!({"t": "s", "id": "empty", "c": "#112233", "w": 0.004, "pts": []})).await;
+    a.send(json!({"t": "s", "id": "empty", "c": "#112233", "w": 0.004, "pts": []}))
+        .await;
     assert_eq!(a.expect("no").await["id"], "empty");
-    a.send(json!({"t": "e", "id": "ghost", "pts": [0.1, 0.1, 0.5]})).await;
+    a.send(json!({"t": "e", "id": "ghost", "pts": [0.1, 0.1, 0.5]}))
+        .await;
     assert_eq!(a.expect("no").await["id"], "ghost");
     v.quiet().await;
 
@@ -626,17 +690,23 @@ async fn bad_input_is_refused_or_clamped() {
     a.send(json!({"t": "s", "id": "wild", "c": "#112233", "w": 0.004, "pts": [-5, 9, 3, 0.123456789, 0.2, 0.5, -0.25, -0.1, 0.5]})).await;
     a.expect("ok").await;
     // The surface is 3 by 3 pages: x -1..2, y -0.5625..1.125.
-    assert_eq!(v.expect("e").await["pts"], json!([-1, 1.125, 1, 0.12346, 0.2, 0.5, -0.25, -0.1, 0.5]));
+    assert_eq!(
+        v.expect("e").await["pts"],
+        json!([-1, 1.125, 1, 0.12346, 0.2, 0.5, -0.25, -0.1, 0.5])
+    );
 
     // Another connection can't feed or finish my live stroke.
     let (mut b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
     a.expect("l").await;
     v.expect("l").await;
-    a.send(json!({"t": "b", "id": "mine", "c": "#112233", "w": 0.004})).await;
+    a.send(json!({"t": "b", "id": "mine", "c": "#112233", "w": 0.004}))
+        .await;
     v.expect("b").await;
     b.expect("b").await;
-    b.send(json!({"t": "p", "id": "mine", "pts": [0.1, 0.1, 0.5]})).await;
-    b.send(json!({"t": "e", "id": "mine", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
+    b.send(json!({"t": "p", "id": "mine", "pts": [0.1, 0.1, 0.5]}))
+        .await;
+    b.send(json!({"t": "e", "id": "mine", "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]}))
+        .await;
     v.quiet().await;
 
     // A live stroke is abandoned when its author disconnects.
@@ -651,7 +721,8 @@ async fn join_errors() {
     let (edit, _) = new_board(&s.addr).await;
 
     let mut c = Client::open(&s.addr).await;
-    c.send(json!({"t": "join", "key": "x".repeat(24), "who": null})).await;
+    c.send(json!({"t": "join", "key": "x".repeat(24), "who": null}))
+        .await;
     assert_eq!(c.expect("err").await["code"], "gone");
     assert!(c.raw().await.is_none(), "the relay closes after an error");
 
@@ -660,7 +731,8 @@ async fn join_errors() {
     assert_eq!(c.expect("err").await["code"], "bad");
 
     let mut c = Client::open(&s.addr).await;
-    c.send(json!({"t": "b", "id": "x", "c": "#112233", "w": 0.004})).await;
+    c.send(json!({"t": "b", "id": "x", "c": "#112233", "w": 0.004}))
+        .await;
     assert_eq!(c.expect("err").await["code"], "bad");
     s.stop().await;
 }
@@ -671,7 +743,11 @@ async fn flooding_closes_the_connection() {
     let (edit, _) = new_board(&s.addr).await;
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     for _ in 0..1500 {
-        if a.ws.send(Message::Text(r#"{"t":"u","id":"nothing"}"#.into())).await.is_err() {
+        if a.ws
+            .send(Message::Text(r#"{"t":"u","id":"nothing"}"#.into()))
+            .await
+            .is_err()
+        {
             break;
         }
     }
@@ -693,7 +769,8 @@ async fn presence_counts_connections() {
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     let (v, _, _) = Client::join(&s.addr, &view, None).await;
     let mut last = 0;
-    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(300), a.ws.next()).await {
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(300), a.ws.next()).await
+    {
         if let Message::Text(t) = m {
             let m: Value = serde_json::from_str(&t).unwrap();
             if m["t"] == "n" {
@@ -725,12 +802,17 @@ async fn text_annotations() {
 
     // Refused: more than one point, empty text, control characters, too long.
     for (id, pts, txt) in [
-        ("t2", json!([0.1, 0.1, 0.5, 0.2, 0.2, 0.5]), "two points".to_string()),
+        (
+            "t2",
+            json!([0.1, 0.1, 0.5, 0.2, 0.2, 0.5]),
+            "two points".to_string(),
+        ),
         ("t3", json!([0.1, 0.1, 0.5]), "   ".to_string()),
         ("t4", json!([0.1, 0.1, 0.5]), "bell\u{7}".to_string()),
         ("t5", json!([0.1, 0.1, 0.5]), "x".repeat(501)),
     ] {
-        a.send(json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.02, "pts": pts, "txt": txt})).await;
+        a.send(json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.02, "pts": pts, "txt": txt}))
+            .await;
         assert_eq!(a.expect("no").await["id"], id);
     }
     v.quiet().await;
@@ -796,7 +878,12 @@ async fn crumple_shelves_the_sheet_and_brings_it_back() {
     v.expect("e").await;
     a.send(json!({"t": "un", "k": 1})).await;
     let un = a.expect("un").await;
-    let ids: Vec<&str> = un["a"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = un["a"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["one-a", "one-b"]);
     assert_eq!(un["shelf"], json!([{"k": 2, "n": 1}]));
     v.expect("un").await;
@@ -812,7 +899,10 @@ async fn crumple_shelves_the_sheet_and_brings_it_back() {
 
     // Bringing a sheet back onto a blank sheet shelves nothing.
     a.send(json!({"t": "cr"})).await;
-    assert_eq!(a.expect("cr").await["shelf"], json!([{"k": 2, "n": 1}, {"k": 3, "n": 2}]));
+    assert_eq!(
+        a.expect("cr").await["shelf"],
+        json!([{"k": 2, "n": 1}, {"k": 3, "n": 2}])
+    );
     a.send(json!({"t": "un", "k": 2})).await;
     assert_eq!(a.expect("un").await["shelf"], json!([{"k": 3, "n": 2}]));
 
@@ -842,8 +932,10 @@ async fn a_reconnect_can_finish_the_stroke_its_old_socket_began() {
     let (edit, view) = new_board(&s.addr).await;
     let (mut old, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
-    old.send(json!({"t": "b", "id": "half", "c": "#112233", "w": 0.004})).await;
-    old.send(json!({"t": "p", "id": "half", "pts": [0.1, 0.1, 0.5]})).await;
+    old.send(json!({"t": "b", "id": "half", "c": "#112233", "w": 0.004}))
+        .await;
+    old.send(json!({"t": "p", "id": "half", "pts": [0.1, 0.1, 0.5]}))
+        .await;
     v.expect("b").await;
     v.expect("p").await;
     // The same browser reconnects while the relay still holds the old socket,
@@ -867,13 +959,16 @@ async fn a_board_has_a_size_budget_and_undo_frees_it() {
     let (edit, _) = new_board(&s.addr).await;
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     // 20,000 points of awkward decimals: about 470 KB each once stored.
-    let pts: Vec<f64> = (0..60_000).map(|i| f64::from(12345 + i % 7) / 100000.0).collect();
+    let pts: Vec<f64> = (0..60_000)
+        .map(|i| f64::from(12345 + i % 7) / 100000.0)
+        .collect();
     let mut stored = 0;
     let mut refused = false;
     for i in 0..60 {
         // Stay under the byte-rate limit: this test is about the board budget.
         tokio::time::sleep(Duration::from_millis(1900)).await;
-        a.send(json!({"t": "s", "id": format!("big{i}"), "c": "#112233", "w": 0.004, "pts": pts})).await;
+        a.send(json!({"t": "s", "id": format!("big{i}"), "c": "#112233", "w": 0.004, "pts": pts}))
+            .await;
         let m = a.next().await;
         if m["t"] == "no" {
             refused = true;
@@ -883,11 +978,15 @@ async fn a_board_has_a_size_budget_and_undo_frees_it() {
         stored += 1;
     }
     assert!(refused, "the board never filled");
-    assert!((30..=40).contains(&stored), "stored {stored} strokes of about 470 KB in 16 MB");
+    assert!(
+        (30..=40).contains(&stored),
+        "stored {stored} strokes of about 470 KB in 16 MB"
+    );
     // Undo one: there is room again.
     a.send(json!({"t": "u", "id": "big0"})).await;
     tokio::time::sleep(Duration::from_millis(1900)).await;
-    a.send(json!({"t": "s", "id": "again", "c": "#112233", "w": 0.004, "pts": pts})).await;
+    a.send(json!({"t": "s", "id": "again", "c": "#112233", "w": 0.004, "pts": pts}))
+        .await;
     assert_eq!(a.expect("ok").await["id"], "again");
     s.stop().await;
 }
@@ -900,9 +999,13 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
     // (about 77 s for 12 MB). A busy builder reading 12 MB in a test build can pass that,
     // and the relay then rightly says "slow" and closes. This test is about order and
     // completeness, not speed, so it gets a deadline no builder reaches.
-    let s = start_with(Config { catch_up_min: Duration::from_secs(600), ..config(&db) }).await;
+    let s = start_with(Config {
+        catch_up_min: Duration::from_secs(600),
+        ..config(&db)
+    })
+    .await;
     new_board(&s.addr).await; // the schema is in place
-    // A board of about 12 MB: its snapshot cannot all go out while nobody reads.
+                              // A board of about 12 MB: its snapshot cannot all go out while nobody reads.
     let edit = keys::random_key();
     let view = keys::view_key(&edit);
     {
@@ -913,9 +1016,14 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        conn.execute("INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')", rusqlite::params![id, [0u8; 32]])
-            .unwrap();
-        let v: Vec<String> = (0..60_000).map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001)).collect();
+        conn.execute(
+            "INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')",
+            rusqlite::params![id, [0u8; 32]],
+        )
+        .unwrap();
+        let v: Vec<String> = (0..60_000)
+            .map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001))
+            .collect();
         let pts = format!("[{}]", v.join(","));
         for seq in 1..=30 {
             conn.execute(
@@ -937,9 +1045,11 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
     // measures order and completeness, not speed, so reads here wait up to 30 s
     a.wait = Duration::from_secs(30);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    b.send(json!({"t": "b", "id": "live", "c": "#112233", "w": 0.004})).await;
+    b.send(json!({"t": "b", "id": "live", "c": "#112233", "w": 0.004}))
+        .await;
     for i in 0..400 {
-        b.send(json!({"t": "p", "id": "live", "pts": [f64::from(i) / 1000.0, 0.1, 0.5]})).await;
+        b.send(json!({"t": "p", "id": "live", "pts": [f64::from(i) / 1000.0, 0.1, 0.5]}))
+            .await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -967,9 +1077,14 @@ async fn a_slow_link_gets_its_snapshot_and_everything_said_meanwhile() {
 async fn join_from(addr: &str, key: &str, who: &str, ip: &str) -> Client {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
-    req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+    req.headers_mut()
+        .insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws, wait: Duration::from_secs(3), ended: String::new() };
+    let mut c = Client {
+        ws,
+        wait: Duration::from_secs(3),
+        ended: String::new(),
+    };
     c.send(json!({"t": "join", "key": key, "who": who})).await;
     c.expect("hello").await;
     while c.next().await["t"] != "ready" {}
@@ -980,21 +1095,35 @@ async fn join_from(addr: &str, key: &str, who: &str, ip: &str) -> Client {
 async fn whole_sheets_sent_to_everyone_are_charged_to_the_board_and_the_address() {
     use wb_relay::keys;
     let db = temp_db("sheets");
-    let s = start_with(Config { trust_proxy: true, ..config(&db) }).await;
+    let s = start_with(Config {
+        trust_proxy: true,
+        ..config(&db)
+    })
+    .await;
     new_board(&s.addr).await; // the schema is in place
-    // A shelved sheet of about 10 MB, and nothing on the sheet in use.
+                              // A shelved sheet of about 10 MB, and nothing on the sheet in use.
     let edit = keys::random_key();
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute(
             "INSERT INTO boards(edit_hash, view_hash, created, touched) VALUES(?,?,?,?)",
-            rusqlite::params![keys::hash(&edit), keys::hash(&keys::view_key(&edit)), 1, i64::MAX / 2],
+            rusqlite::params![
+                keys::hash(&edit),
+                keys::hash(&keys::view_key(&edit)),
+                1,
+                i64::MAX / 2
+            ],
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        conn.execute("INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')", rusqlite::params![id, [0u8; 32]])
-            .unwrap();
-        let v: Vec<String> = (0..60_000).map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001)).collect();
+        conn.execute(
+            "INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')",
+            rusqlite::params![id, [0u8; 32]],
+        )
+        .unwrap();
+        let v: Vec<String> = (0..60_000)
+            .map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001))
+            .collect();
         let pts = format!("[{}]", v.join(","));
         for seq in 1..=25 {
             conn.execute(
@@ -1027,10 +1156,21 @@ async fn whole_sheets_sent_to_everyone_are_charged_to_the_board_and_the_address(
     // connection gets nothing the first did not leave.
     let mut a1 = join_from(&s.addr, &edit, WHO_A, "2001:db8:a::1").await;
     let mut a2 = join_from(&s.addr, &edit, WHO_A, "2001:db8:a::2").await;
-    assert_eq!(cycles(&mut a1, &mut k, "a").await, 3, "32 MB of reply budget holds three 10 MB sheets");
+    assert_eq!(
+        cycles(&mut a1, &mut k, "a").await,
+        3,
+        "32 MB of reply budget holds three 10 MB sheets"
+    );
     // a2 hears a1's frames; drain them.
-    while tokio::time::timeout(Duration::from_millis(300), a2.ws.next()).await.is_ok() {}
-    assert_eq!(cycles(&mut a2, &mut k, "b").await, 0, "the address's budget is spent");
+    while tokio::time::timeout(Duration::from_millis(300), a2.ws.next())
+        .await
+        .is_ok()
+    {}
+    assert_eq!(
+        cycles(&mut a2, &mut k, "b").await,
+        0,
+        "the address's budget is spent"
+    );
     drop((a1, a2));
     // Another address has its own budget, but the board has 48 MB in all.
     let mut b = join_from(&s.addr, &edit, WHO_B, "2001:db8:b::1").await;
@@ -1069,31 +1209,40 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
     let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
 
     // A label: spaces are tidied, the colour is lower-cased, everyone hears it.
-    a.send(json!({"t": "nm", "n": "  Amber   \"Otter\" ", "c": "#AA5500"})).await;
+    a.send(json!({"t": "nm", "n": "  Amber   \"Otter\" ", "c": "#AA5500"}))
+        .await;
     for c in [&mut a, &mut b, &mut v] {
         let m = c.expect("nm").await;
-        assert_eq!((m["l"].as_u64(), m["n"].as_str(), m["c"].as_str()), (Some(1), Some("Amber \"Otter\""), Some("#aa5500")));
+        assert_eq!(
+            (m["l"].as_u64(), m["n"].as_str(), m["c"].as_str()),
+            (Some(1), Some("Amber \"Otter\""), Some("#aa5500"))
+        );
     }
     // Bad labels are ignored.
     a.send(json!({"t": "nm", "n": "", "c": "#aa5500"})).await;
-    a.send(json!({"t": "nm", "n": "x".repeat(25), "c": "#aa5500"})).await;
+    a.send(json!({"t": "nm", "n": "x".repeat(25), "c": "#aa5500"}))
+        .await;
     a.send(json!({"t": "nm", "n": "ok", "c": "red"})).await;
     a.quiet().await;
 
     // A ping gets a letter, goes to everyone including the sender, and is clamped.
-    a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 5.0, 0.2, 0.5]})).await;
+    a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 5.0, 0.2, 0.5]}))
+        .await;
     for c in [&mut a, &mut b, &mut v] {
         let m = c.expect("pg").await;
         assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(1), Some("A")));
         assert_eq!(m["pts"], json!([0.1, 0.1, 0.5, 2, 0.2, 0.5]));
     }
     // A second ping straight away from the same person is dropped; another person's gets B.
-    a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]})).await;
-    b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]})).await;
+    a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
+        .await;
+    b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
+        .await;
     let m = a.expect("pg").await;
     assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(2), Some("B")));
     // A viewer cannot ping, and one point is not a shape.
-    v.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]})).await;
+    v.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
+        .await;
     b.expect("pg").await;
     b.quiet().await;
 
@@ -1113,7 +1262,8 @@ async fn presence_lists_the_layers_that_are_connected() {
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     let (b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
     let mut last = Value::Null;
-    while let Ok(Some(Ok(f))) = tokio::time::timeout(Duration::from_millis(300), a.ws.next()).await {
+    while let Ok(Some(Ok(f))) = tokio::time::timeout(Duration::from_millis(300), a.ws.next()).await
+    {
         let Message::Text(t) = f else { continue };
         let m: Value = serde_json::from_str(&t).unwrap();
         if m["t"] == "n" {
@@ -1161,7 +1311,11 @@ async fn previews_draw_on_the_heavy_budget_even_when_cached() {
 #[tokio::test]
 async fn boards_past_the_shared_memory_budget_are_refused_and_idle_ones_make_way() {
     // Room for two empty boards, not three.
-    let s = start_with(Config { max_loaded: 2 * ROOM_COST + 1024, ..config(&temp_db("budget")) }).await;
+    let s = start_with(Config {
+        max_loaded: 2 * ROOM_COST + 1024,
+        ..config(&temp_db("budget"))
+    })
+    .await;
     let (a, _) = new_board(&s.addr).await;
     let (b, _) = new_board(&s.addr).await;
     let (c, _) = new_board(&s.addr).await;
@@ -1173,7 +1327,8 @@ async fn boards_past_the_shared_memory_budget_are_refused_and_idle_ones_make_way
     tokio::time::sleep(GRACE * 3).await;
     // Spoil board d's row: reading it now would fail.
     let db = rusqlite::Connection::open(&s.db).unwrap();
-    db.execute("UPDATE strokes SET width = 'x' WHERE id = 'd1'", []).unwrap();
+    db.execute("UPDATE strokes SET width = 'x' WHERE id = 'd1'", [])
+        .unwrap();
     let (_a, _, _) = Client::join(&s.addr, &a, Some(WHO_A)).await;
     let (bc, _, _) = Client::join(&s.addr, &b, Some(WHO_A)).await;
     let mut x = Client::open(&s.addr).await;
@@ -1186,18 +1341,29 @@ async fn boards_past_the_shared_memory_budget_are_refused_and_idle_ones_make_way
     let (_c, _, _) = Client::join(&s.addr, &c, Some(WHO_A)).await;
     let mut y = Client::open(&s.addr).await;
     y.send(json!({"t": "join", "key": b, "who": WHO_A})).await;
-    assert_eq!(y.next().await["code"], "busy", "a and c are in use; b can't come back");
+    assert_eq!(
+        y.next().await["code"],
+        "busy",
+        "a and c are in use; b can't come back"
+    );
     let mut z = Client::open(&s.addr).await;
     z.send(json!({"t": "join", "key": d, "who": WHO_A})).await;
     let m = z.next().await;
-    assert!(m["m"].as_str().unwrap().contains("capacity"), "weighed and refused before it is read: {m}");
+    assert!(
+        m["m"].as_str().unwrap().contains("capacity"),
+        "weighed and refused before it is read: {m}"
+    );
     s.stop().await;
 }
 
 #[tokio::test]
 async fn a_stroke_past_the_shared_memory_budget_is_refused_and_undo_gives_room_back() {
     // An empty board fits with room for a few strokes.
-    let s = start_with(Config { max_loaded: ROOM_COST + COPIES * 600, ..config(&temp_db("grow")) }).await;
+    let s = start_with(Config {
+        max_loaded: ROOM_COST + COPIES * 600,
+        ..config(&temp_db("grow"))
+    })
+    .await;
     let (edit, _) = new_board(&s.addr).await;
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     let mut drawn = 0;
@@ -1213,8 +1379,12 @@ async fn a_stroke_past_the_shared_memory_budget_is_refused_and_undo_gives_room_b
         assert!(drawn < 50, "the budget never said no");
     };
     assert!(drawn > 0);
-    assert!(refused["m"].as_str().unwrap().contains("memory"), "{refused}");
-    a.send(json!({"t": "u", "id": format!("a{}", drawn - 1)})).await;
+    assert!(
+        refused["m"].as_str().unwrap().contains("memory"),
+        "{refused}"
+    );
+    a.send(json!({"t": "u", "id": format!("a{}", drawn - 1)}))
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     a.draw("again").await;
     s.stop().await;
@@ -1224,7 +1394,12 @@ async fn a_stroke_past_the_shared_memory_budget_is_refused_and_undo_gives_room_b
 async fn storage_near_its_quota_refuses_new_strokes_and_boards_without_losing_any() {
     // A quota a few dozen pages past what the empty schema takes. Council H5: one address
     // may hold only a share of it, so it takes several to reach the quota.
-    let s = start_with(Config { max_db: 160 * 1024, trust_proxy: true, ..config(&temp_db("quota")) }).await;
+    let s = start_with(Config {
+        max_db: 160 * 1024,
+        trust_proxy: true,
+        ..config(&temp_db("quota"))
+    })
+    .await;
     let (edit, view) = new_board(&s.addr).await;
     let pts: Vec<f64> = (0..201).map(|i| f64::from(i % 50) / 100.0).collect();
     let (mut stored, mut addresses, mut own_limit) = (0, 0, 0);
@@ -1243,14 +1418,27 @@ async fn storage_near_its_quota_refuses_new_strokes_and_boards_without_losing_an
                 }
                 break 'all m;
             }
-            assert_eq!(m["t"], "ok", "a stroke is stored or refused, never lost: {m}");
+            assert_eq!(
+                m["t"], "ok",
+                "a stroke is stored or refused, never lost: {m}"
+            );
             stored += 1;
         }
     };
     assert!(stored > 0, "{refused}");
-    assert!(own_limit >= 2, "one address cannot fill storage for everyone: {own_limit} of {addresses}");
-    assert!(refused["m"].as_str().unwrap().contains("storage"), "{refused}");
-    assert_eq!(http(&s.addr, "POST", "/api/boards").await.0, 503, "no new boards either");
+    assert!(
+        own_limit >= 2,
+        "one address cannot fill storage for everyone: {own_limit} of {addresses}"
+    );
+    assert!(
+        refused["m"].as_str().unwrap().contains("storage"),
+        "{refused}"
+    );
+    assert_eq!(
+        http(&s.addr, "POST", "/api/boards").await.0,
+        503,
+        "no new boards either"
+    );
     // Every stroke told ok is there.
     let (_v, _, strokes) = Client::join(&s.addr, &view, None).await;
     assert_eq!(strokes.len(), stored);
@@ -1260,7 +1448,15 @@ async fn storage_near_its_quota_refuses_new_strokes_and_boards_without_losing_an
 /// Resident memory of this process, from /proc (Linux only).
 fn rss_mb() -> f64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    let kb: f64 = s.lines().find(|l| l.starts_with("VmRSS:")).unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    let kb: f64 = s
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     kb / 1024.0
 }
 
@@ -1272,13 +1468,20 @@ fn rss_mb() -> f64 {
 async fn memory_harness() {
     use wb_relay::keys;
     let db = temp_db("harness");
-    let s = start_with(Config { max_loaded: wb_relay::memory::MAX_LOADED, max_rooms: wb_relay::memory::MAX_ROOMS, ..config(&db) }).await;
+    let s = start_with(Config {
+        max_loaded: wb_relay::memory::MAX_LOADED,
+        max_rooms: wb_relay::memory::MAX_ROOMS,
+        ..config(&db)
+    })
+    .await;
     new_board(&s.addr).await; // the schema is in place
     let base = rss_mb();
     let conn = rusqlite::Connection::open(&db).unwrap();
     // About 400 KB of JSON a stroke, 38 a board: just under the 16 MB cap.
     let pts: String = {
-        let v: Vec<String> = (0..60_000).map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001)).collect();
+        let v: Vec<String> = (0..60_000)
+            .map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001))
+            .collect();
         format!("[{}]", v.join(","))
     };
     let mut views = Vec::new();
@@ -1291,7 +1494,11 @@ async fn memory_harness() {
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        conn.execute("INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')", rusqlite::params![id, [0u8; 32]]).unwrap();
+        conn.execute(
+            "INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')",
+            rusqlite::params![id, [0u8; 32]],
+        )
+        .unwrap();
         for seq in 1..=38 {
             conn.execute(
                 "INSERT INTO strokes(board, seq, id, layer, color, width, pts) VALUES(?,?,?,1,'#112233',0.004,?)",
@@ -1317,7 +1524,10 @@ async fn memory_harness() {
         peak = peak.max(rss_mb());
         eprintln!("board {i}: loaded; rss {:.0} MB", rss_mb());
     }
-    eprintln!("baseline {base:.0} MB, peak {peak:.0} MB with {} full boards loaded", held.len());
+    eprintln!(
+        "baseline {base:.0} MB, peak {peak:.0} MB with {} full boards loaded",
+        held.len()
+    );
     s.stop().await;
 }
 
@@ -1325,9 +1535,14 @@ async fn memory_harness() {
 async fn stall_from(addr: &str, key: &str, ip: &str) -> (Client, Value) {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
-    req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+    req.headers_mut()
+        .insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws, wait: Duration::from_secs(3), ended: String::new() };
+    let mut c = Client {
+        ws,
+        wait: Duration::from_secs(3),
+        ended: String::new(),
+    };
     c.send(json!({"t": "join", "key": key})).await;
     let first = c.next().await;
     (c, first)
@@ -1362,9 +1577,14 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        conn.execute("INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')", rusqlite::params![id, [0u8; 32]])
-            .unwrap();
-        let v: Vec<String> = (0..60_000).map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001)).collect();
+        conn.execute(
+            "INSERT INTO layers(board, n, who_hash, color) VALUES(?, 1, ?, '#112233')",
+            rusqlite::params![id, [0u8; 32]],
+        )
+        .unwrap();
+        let v: Vec<String> = (0..60_000)
+            .map(|i| format!("{:.4}", f64::from(i % 50) / 100.0 + 0.0001))
+            .collect();
         let pts = format!("[{}]", v.join(","));
         for seq in 1..=30 {
             conn.execute(
@@ -1389,10 +1609,17 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
     assert_eq!(m["t"], "hello");
     draw().await;
     let (_x2, m) = stall_from(&s.addr, &view, X).await;
-    assert_eq!(m["t"], "hello", "an address's first charged join always may try");
+    assert_eq!(
+        m["t"], "hello",
+        "an address's first charged join always may try"
+    );
     draw().await;
     let (_x3, m) = stall_from(&s.addr, &view, X).await;
-    assert_eq!((m["t"].as_str(), m["code"].as_str()), (Some("err"), Some("busy")), "X is at its share: {m}");
+    assert_eq!(
+        (m["t"].as_str(), m["code"].as_str()),
+        (Some("err"), Some("busy")),
+        "X is at its share: {m}"
+    );
 
     // Another address still joins, and gets the whole board.
     let (mut y, m) = stall_from(&s.addr, &view, "2001:db8:2::1").await;
@@ -1437,33 +1664,97 @@ async fn shapes_and_arrows() {
     // `f` left out means outlined, and is written back out.
     a.send(json!({"t": "s", "id": "c1", "c": "#0a66d8", "w": 0.004, "pts": cx, "sh": {"k": "ellipse", "n": "nB"}})).await;
     a.expect("ok").await;
-    assert_eq!(v.expect("e").await["sh"], json!({"k": "ellipse", "n": "nB", "f": false}));
+    assert_eq!(
+        v.expect("e").await["sh"],
+        json!({"k": "ellipse", "n": "nB", "f": false})
+    );
     let ar = json!([0.15, 0.125, 0.5, 0.45, 0.25, 0.5]);
     a.send(json!({"t": "s", "id": "a1", "c": "#111111", "w": 0.004, "pts": ar, "sh": {"k": "line", "h": "both", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.1875}}})).await;
     a.expect("ok").await;
-    assert_eq!(v.expect("e").await["sh"], json!({"k": "line", "h": "both", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.1875}}));
+    assert_eq!(
+        v.expect("e").await["sh"],
+        json!({"k": "line", "h": "both", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.1875}})
+    );
     // A free line: no ends attached, the head defaults to the end and is written back.
-    a.send(json!({"t": "s", "id": "l2", "c": "#111111", "w": 0.004, "pts": ar, "sh": {"k": "line"}})).await;
+    a.send(
+        json!({"t": "s", "id": "l2", "c": "#111111", "w": 0.004, "pts": ar, "sh": {"k": "line"}}),
+    )
+    .await;
     a.expect("ok").await;
     assert_eq!(v.expect("e").await["sh"], json!({"k": "line", "h": "end"}));
 
     // Refused: wrong point count, unknown kind, extra keys, bad names, an arrow to itself,
     // a fill that is not a boolean, text and shape together, not an object.
     for (id, pts, sh, txt) in [
-        ("x1", json!([0.1, 0.1, 0.5]), json!({"k": "rect", "n": "n1"}), None),
+        (
+            "x1",
+            json!([0.1, 0.1, 0.5]),
+            json!({"k": "rect", "n": "n1"}),
+            None,
+        ),
         ("x2", bx.clone(), json!({"k": "star", "n": "n1"}), None),
-        ("x3", bx.clone(), json!({"k": "rect", "n": "n1", "evil": "<script>"}), None),
-        ("x4", bx.clone(), json!({"k": "rect", "n": "bad name"}), None),
-        ("x5", bx.clone(), json!({"k": "line", "a": {"n": "nA", "s": 0, "t": 0.5}, "b": {"n": "nA", "s": 2, "t": 0.5}}), None),
+        (
+            "x3",
+            bx.clone(),
+            json!({"k": "rect", "n": "n1", "evil": "<script>"}),
+            None,
+        ),
+        (
+            "x4",
+            bx.clone(),
+            json!({"k": "rect", "n": "bad name"}),
+            None,
+        ),
+        (
+            "x5",
+            bx.clone(),
+            json!({"k": "line", "a": {"n": "nA", "s": 0, "t": 0.5}, "b": {"n": "nA", "s": 2, "t": 0.5}}),
+            None,
+        ),
         ("x6", bx.clone(), json!({"k": "line", "n": "z"}), None),
-        ("x7", bx.clone(), json!({"k": "tri", "n": "n1", "f": "yes"}), None),
-        ("x8", json!([0.1, 0.1, 0.5]), json!({"k": "tri", "n": "n1"}), Some("hi")),
+        (
+            "x7",
+            bx.clone(),
+            json!({"k": "tri", "n": "n1", "f": "yes"}),
+            None,
+        ),
+        (
+            "x8",
+            json!([0.1, 0.1, 0.5]),
+            json!({"k": "tri", "n": "n1"}),
+            Some("hi"),
+        ),
         ("x9", bx.clone(), json!("rect"), None),
-        ("x10", bx.clone(), json!({"k": "line", "a": {"n": "nA", "s": 4, "t": 0.5}}), None),
-        ("x11", bx.clone(), json!({"k": "line", "a": {"n": "nA", "s": 0, "t": 1.5}}), None),
-        ("x12", bx.clone(), json!({"k": "line", "h": "sideways"}), None),
-        ("x13", bx.clone(), json!({"k": "line", "b": {"n": "nA", "s": 0, "t": 0.5, "x": 1}}), None),
-        ("x14", bx.clone(), json!({"k": "arrow", "a": "nA", "b": "nB"}), None),
+        (
+            "x10",
+            bx.clone(),
+            json!({"k": "line", "a": {"n": "nA", "s": 4, "t": 0.5}}),
+            None,
+        ),
+        (
+            "x11",
+            bx.clone(),
+            json!({"k": "line", "a": {"n": "nA", "s": 0, "t": 1.5}}),
+            None,
+        ),
+        (
+            "x12",
+            bx.clone(),
+            json!({"k": "line", "h": "sideways"}),
+            None,
+        ),
+        (
+            "x13",
+            bx.clone(),
+            json!({"k": "line", "b": {"n": "nA", "s": 0, "t": 0.5, "x": 1}}),
+            None,
+        ),
+        (
+            "x14",
+            bx.clone(),
+            json!({"k": "arrow", "a": "nA", "b": "nB"}),
+            None,
+        ),
     ] {
         let mut m = json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.004, "pts": pts, "sh": sh});
         if let Some(t) = txt {
@@ -1488,12 +1779,18 @@ async fn shapes_and_arrows() {
     let db = s.stop().await;
     let s = start(&db).await;
     let (_v, _, strokes) = Client::join(&s.addr, &view, None).await;
-    let got: Vec<(&str, &serde_json::Value)> = strokes.iter().map(|s| (s["id"].as_str().unwrap(), &s["sh"])).collect();
+    let got: Vec<(&str, &serde_json::Value)> = strokes
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), &s["sh"]))
+        .collect();
     assert_eq!(
         got,
         [
             ("c1", &json!({"k": "ellipse", "n": "nB", "f": false})),
-            ("a1", &json!({"k": "line", "h": "both", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.1875}})),
+            (
+                "a1",
+                &json!({"k": "line", "h": "both", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.1875}})
+            ),
             ("l2", &json!({"k": "line", "h": "end"})),
             ("r2", &json!({"k": "rect", "n": "nA", "f": true})),
         ]
@@ -1513,14 +1810,34 @@ async fn styles_groups_and_node_names() {
 
     // Fill colour, dash, groups, text style, a grouped freehand stroke: written back canonical.
     for (id, pts, sh, txt, want) in [
-        ("s1", bx.clone(), json!({"g": ["G1", "G2"], "d": "dot", "fc": "#AABBCC", "f": true, "n": "nA", "k": "rect"}), None,
-         json!({"k": "rect", "n": "nA", "f": true, "fc": "#aabbcc", "d": "dot", "g": ["G1", "G2"]})),
-        ("s2", bx.clone(), json!({"k": "line", "d": "dash", "a": {"n": "nA", "s": 0, "t": -0.0}}), None,
-         json!({"k": "line", "h": "end", "a": {"n": "nA", "s": 0, "t": 0}, "d": "dash"})),
-        ("s3", json!([0.3, 0.3, 0.5]), json!({"k": "text", "b": true, "i": false, "g": ["G1"]}), Some("hi"),
-         json!({"k": "text", "b": true, "g": ["G1"]})),
-        ("s4", json!([0.3, 0.3, 0.5, 0.4, 0.4, 0.5, 0.5, 0.3, 0.5]), json!({"k": "ink", "g": ["G1"]}), None,
-         json!({"k": "ink", "g": ["G1"]})),
+        (
+            "s1",
+            bx.clone(),
+            json!({"g": ["G1", "G2"], "d": "dot", "fc": "#AABBCC", "f": true, "n": "nA", "k": "rect"}),
+            None,
+            json!({"k": "rect", "n": "nA", "f": true, "fc": "#aabbcc", "d": "dot", "g": ["G1", "G2"]}),
+        ),
+        (
+            "s2",
+            bx.clone(),
+            json!({"k": "line", "d": "dash", "a": {"n": "nA", "s": 0, "t": -0.0}}),
+            None,
+            json!({"k": "line", "h": "end", "a": {"n": "nA", "s": 0, "t": 0}, "d": "dash"}),
+        ),
+        (
+            "s3",
+            json!([0.3, 0.3, 0.5]),
+            json!({"k": "text", "b": true, "i": false, "g": ["G1"]}),
+            Some("hi"),
+            json!({"k": "text", "b": true, "g": ["G1"]}),
+        ),
+        (
+            "s4",
+            json!([0.3, 0.3, 0.5, 0.4, 0.4, 0.5, 0.5, 0.3, 0.5]),
+            json!({"k": "ink", "g": ["G1"]}),
+            None,
+            json!({"k": "ink", "g": ["G1"]}),
+        ),
     ] {
         let mut m = json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.004, "pts": pts, "sh": sh});
         if let Some(t) = txt {
@@ -1544,16 +1861,56 @@ async fn styles_groups_and_node_names() {
     // dash on text, a bad fill colour, groups that repeat, are empty or nest too deep.
     let deep: Vec<String> = (0..9).map(|i| format!("g{i}")).collect();
     for (id, pts, sh, txt) in [
-        ("y1", json!([0.3, 0.3, 0.5]), json!({"k": "text", "b": true}), None),
-        ("y2", json!([0.3, 0.3, 0.5]), json!({"k": "rect", "n": "q"}), Some("hi")),
+        (
+            "y1",
+            json!([0.3, 0.3, 0.5]),
+            json!({"k": "text", "b": true}),
+            None,
+        ),
+        (
+            "y2",
+            json!([0.3, 0.3, 0.5]),
+            json!({"k": "rect", "n": "q"}),
+            Some("hi"),
+        ),
         ("y3", bx.clone(), json!({"k": "ink"}), None),
-        ("y4", json!([0.3, 0.3, 0.5]), json!({"k": "text", "d": "dash"}), Some("hi")),
-        ("y5", bx.clone(), json!({"k": "rect", "n": "q", "fc": "red"}), None),
-        ("y6", bx.clone(), json!({"k": "rect", "n": "q", "g": ["G", "G"]}), None),
-        ("y7", bx.clone(), json!({"k": "rect", "n": "q", "g": []}), None),
-        ("y8", bx.clone(), json!({"k": "rect", "n": "q", "g": deep}), None),
+        (
+            "y4",
+            json!([0.3, 0.3, 0.5]),
+            json!({"k": "text", "d": "dash"}),
+            Some("hi"),
+        ),
+        (
+            "y5",
+            bx.clone(),
+            json!({"k": "rect", "n": "q", "fc": "red"}),
+            None,
+        ),
+        (
+            "y6",
+            bx.clone(),
+            json!({"k": "rect", "n": "q", "g": ["G", "G"]}),
+            None,
+        ),
+        (
+            "y7",
+            bx.clone(),
+            json!({"k": "rect", "n": "q", "g": []}),
+            None,
+        ),
+        (
+            "y8",
+            bx.clone(),
+            json!({"k": "rect", "n": "q", "g": deep}),
+            None,
+        ),
         ("y9", bx.clone(), json!({"k": "line", "d": "wavy"}), None),
-        ("y10", json!([0.3, 0.3, 0.5]), json!({"k": "text", "b": "yes"}), Some("hi")),
+        (
+            "y10",
+            json!([0.3, 0.3, 0.5]),
+            json!({"k": "text", "b": "yes"}),
+            Some("hi"),
+        ),
     ] {
         let mut m = json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.004, "pts": pts, "sh": sh});
         if let Some(t) = txt {
@@ -1592,9 +1949,7 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
     let (mut b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
     let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
-    let rect = |id: &str, n: &str, x: f64| {
-        json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.004, "pts": [x, 0.1, 0.5, x + 0.1, 0.15, 0.5], "sh": {"k": "rect", "n": n, "f": false}})
-    };
+    let rect = |id: &str, n: &str, x: f64| json!({"t": "s", "id": id, "c": "#0a66d8", "w": 0.004, "pts": [x, 0.1, 0.5, x + 0.1, 0.15, 0.5], "sh": {"k": "rect", "n": n, "f": false}});
     for (id, n, x) in [("r1", "n1", 0.1), ("r2", "n2", 0.3), ("r3", "n3", 0.5)] {
         a.send(rect(id, n, x)).await;
         a.want("ok").await;
@@ -1619,9 +1974,11 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     v.quiet().await;
     // Refused whole: a part that is not `s` or `u`, a resent id (the live one is kept, so it
     // gets no `no`), too many parts, none.
-    a.send(json!({"t": "x", "a": [rect("q1", "n9", 0.7), {"t": "cr"}]})).await;
+    a.send(json!({"t": "x", "a": [rect("q1", "n9", 0.7), {"t": "cr"}]}))
+        .await;
     assert_eq!(a.want("no").await["id"], "q1");
-    a.send(json!({"t": "x", "a": [rect("q2", "n8", 0.7), rect("r2", "n2", 0.7)]})).await;
+    a.send(json!({"t": "x", "a": [rect("q2", "n8", 0.7), rect("r2", "n2", 0.7)]}))
+        .await;
     assert_eq!(a.want("no").await["id"], "q2");
     a.quiet().await;
     a.send(json!({"t": "x", "a": (0..257).map(|i| rect(&format!("m{i}"), &format!("k{i}"), 0.7)).collect::<Vec<_>>()})).await;
@@ -1636,16 +1993,38 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     a.send(json!({"t": "x", "a": [
         {"t": "u", "id": "r1"}, {"t": "u", "id": "r2"}, {"t": "u", "id": "r3"},
         rect("r1b", "n1", 0.12), rect("r2b", "n2", 0.32), rect("r3b", "n3", 0.52)
-    ]})).await;
+    ]}))
+    .await;
     let oks: Vec<String> = [a.want("ok").await, a.want("ok").await, a.want("ok").await]
-        .iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
     assert_eq!(oks, ["r1b", "r2b", "r3b"]);
     for c in [&mut v, &mut b] {
         let x = c.want("x").await;
-        let parts: Vec<(String, String)> = x["a"].as_array().unwrap().iter()
-            .map(|p| (p["t"].as_str().unwrap().to_string(), p["id"].as_str().unwrap().to_string())).collect();
-        assert_eq!(parts, [("u", "r1"), ("u", "r2"), ("u", "r3"), ("e", "r1b"), ("e", "r2b"), ("e", "r3b")]
-            .map(|(t, i)| (t.to_string(), i.to_string())));
+        let parts: Vec<(String, String)> = x["a"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["t"].as_str().unwrap().to_string(),
+                    p["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("u", "r1"),
+                ("u", "r2"),
+                ("u", "r3"),
+                ("e", "r1b"),
+                ("e", "r2b"),
+                ("e", "r3b")
+            ]
+            .map(|(t, i)| (t.to_string(), i.to_string()))
+        );
         c.quiet().await;
     }
 

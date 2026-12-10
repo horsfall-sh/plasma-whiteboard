@@ -22,7 +22,9 @@ pub struct Sheet {
 }
 
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ seed.wrapping_mul(0xC2B2_AE3D);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
     h ^= h >> 12;
@@ -98,7 +100,11 @@ impl Sheet {
         // Each point of the sheet has a place on a lumpy ball. Low-frequency
         // noise keeps neighbours together, so the paper folds, not shatters.
         let f = 2.6;
-        let mut d = [fbm(u * f, v * f, s), fbm(u * f + 31.4, v * f + 4.2, s ^ 0xA5A5), fbm(u * f - 12.9, v * f + 47.3, s ^ 0x3C3C)];
+        let mut d = [
+            fbm(u * f, v * f, s),
+            fbm(u * f + 31.4, v * f + 4.2, s ^ 0xA5A5),
+            fbm(u * f - 12.9, v * f + 47.3, s ^ 0x3C3C),
+        ];
         // Pull the direction outward from the sheet's centre a little, so the
         // wad keeps a trace of the sheet's layout.
         d[0] += (u - 0.5) * 0.9;
@@ -106,7 +112,11 @@ impl Sheet {
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
         let lump = 0.62 + 0.38 * fbm(u * 5.0 + 3.3, v * 5.0 - 8.8, s ^ 0x7777).abs();
         let r = 0.105 * lump;
-        let ball = [centre[0] + d[0] / len * r, centre[1] + d[1] / len * r, d[2] / len * r];
+        let ball = [
+            centre[0] + d[0] / len * r,
+            centre[1] + d[1] / len * r,
+            d[2] / len * r,
+        ];
 
         // Sharp creases that rise early, before the sheet has moved much.
         let crease = (1.0 - fbm(u * 6.0 + 1.7, v * 6.0 * a + 9.1, s ^ 0x1234).abs() * 2.0) * 0.045;
@@ -129,14 +139,19 @@ impl Sheet {
         let (rx, ry) = (dx * cs - dy * sn, dx * sn + dy * cs);
         let (dx, dy) = (dx + (rx - dx) * spin, dy + (ry - dy) * spin);
         p[0] = centre[0] + dx * scale + (self.target.0 - centre[0]) * toss;
-        p[1] = centre[1] + dy * scale + (self.target.1 - centre[1]) * toss - 0.12 * (PI * toss).sin();
+        p[1] =
+            centre[1] + dy * scale + (self.target.1 - centre[1]) * toss - 0.12 * (PI * toss).sin();
         p[2] *= scale;
         p
     }
 
     /// Compute every vertex for progress t.
     pub fn frame(&mut self, t: f32) {
-        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let (c, r) = (self.cols, self.rows);
         for j in 0..=r {
             for i in 0..=c {
@@ -153,9 +168,17 @@ impl Sheet {
                 let (up, dn) = (at(i, j.saturating_sub(1)), at(i, (j + 1).min(r)));
                 let du = [rt[0] - l[0], rt[1] - l[1], rt[2] - l[2]];
                 let dv = [dn[0] - up[0], dn[1] - up[1], dn[2] - up[2]];
-                let n = [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]];
+                let n = [
+                    du[1] * dv[2] - du[2] * dv[1],
+                    du[2] * dv[0] - du[0] * dv[2],
+                    du[0] * dv[1] - du[1] * dv[0],
+                ];
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                let facing = if len > 1e-9 { ((n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / len).abs() } else { 0.79 };
+                let facing = if len > 1e-9 {
+                    ((n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / len).abs()
+                } else {
+                    0.79
+                };
                 let shade = (0.5 + 0.64 * facing).min(1.06);
                 let p = at(i, j);
                 let o = (j * (c + 1) + i) * 4;
@@ -227,7 +250,10 @@ mod tests {
                 assert!((d[o] - i as f32 / 8.0).abs() < 1e-6);
                 assert!((d[o + 1] - j as f32 / 4.0 * A).abs() < 1e-6);
                 assert_eq!(d[o + 2], 0.0);
-                assert!((d[o + 3] - 1.0).abs() < 1e-6, "no shading on the flat sheet");
+                assert!(
+                    (d[o + 3] - 1.0).abs() < 1e-6,
+                    "no shading on the flat sheet"
+                );
             }
         }
     }

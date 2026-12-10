@@ -33,12 +33,20 @@ pub struct Held(Arc<AtomicUsize>);
 impl Held {
     /// Hold `n` more bytes, if the address holds nothing yet or stays within `cap`.
     pub fn take(&self, n: usize, cap: usize) -> bool {
-        self.0.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |h| (h == 0 || h + n <= cap).then_some(h + n)).is_ok()
+        self.0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |h| {
+                (h == 0 || h + n <= cap).then_some(h + n)
+            })
+            .is_ok()
     }
 
     /// Let go of `n` bytes taken with [`Held::take`].
     pub fn give(&self, n: usize) {
-        let _ = self.0.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |h| Some(h.saturating_sub(n)));
+        let _ = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |h| {
+                Some(h.saturating_sub(n))
+            });
     }
 
     pub fn bytes(&self) -> usize {
@@ -95,7 +103,11 @@ pub struct Memory {
 
 impl Memory {
     pub fn new(max_bytes: usize, max_rooms: usize) -> Memory {
-        Memory { used: Mutex::new(Used::default()), max_bytes, max_rooms }
+        Memory {
+            used: Mutex::new(Used::default()),
+            max_bytes,
+            max_rooms,
+        }
     }
 
     /// Take a board of `weight` in, or say no if it does not fit.

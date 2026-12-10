@@ -55,7 +55,11 @@ pub struct Link {
 impl Link {
     /// `on_lost` runs once, on the storage thread, when a write is lost.
     pub fn new(board: i64, on_lost: impl Fn() + Send + Sync + 'static) -> Arc<Link> {
-        Arc::new(Link { board, dead: AtomicBool::new(false), on_lost: Box::new(on_lost) })
+        Arc::new(Link {
+            board,
+            dead: AtomicBool::new(false),
+            on_lost: Box::new(on_lost),
+        })
     }
 
     /// A write of this room's failed: it must not be used any more.
@@ -171,8 +175,15 @@ fn reserve(max_pages: u64) -> u64 {
 /// Whether storage is near its quota. Pages on the free list are reused
 /// before the file grows, so they count as room.
 fn near_quota(conn: &Connection) -> bool {
-    let get = |p: &str| conn.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0)).map(|v| v.max(0) as u64);
-    match (get("max_page_count"), get("page_count"), get("freelist_count")) {
+    let get = |p: &str| {
+        conn.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+    };
+    match (
+        get("max_page_count"),
+        get("page_count"),
+        get("freelist_count"),
+    ) {
         (Ok(max), Ok(pages), Ok(free)) => pages.saturating_sub(free) + reserve(max) >= max,
         // Can't tell: fail closed.
         _ => true,
@@ -252,9 +263,13 @@ impl Db {
         if !has_sh {
             conn.execute_batch("ALTER TABLE strokes ADD COLUMN sh TEXT")?;
         }
-        let page = conn.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))?.max(512) as u64;
+        let page = conn
+            .query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))?
+            .max(512) as u64;
         let max_pages = (max_bytes / page).max(1);
-        let set = conn.query_row(&format!("PRAGMA max_page_count = {max_pages}"), [], |r| r.get::<_, i64>(0))?;
+        let set = conn.query_row(&format!("PRAGMA max_page_count = {max_pages}"), [], |r| {
+            r.get::<_, i64>(0)
+        })?;
         if set as u64 != max_pages {
             // The file is already larger than the quota: SQLite keeps it.
             eprintln!("wb-relay: storage is past its quota already; new strokes will be refused");
@@ -275,11 +290,19 @@ impl Db {
     }
 
     fn send(&self, c: Cmd) {
-        self.job(Job { cmd: c, link: None, ack: None });
+        self.job(Job {
+            cmd: c,
+            link: None,
+            ack: None,
+        });
     }
 
     fn write(&self, link: &Arc<Link>, cmd: Cmd, ack: Option<Ack>) {
-        self.job(Job { cmd, link: Some(link.clone()), ack });
+        self.job(Job {
+            cmd,
+            link: Some(link.clone()),
+            ack,
+        });
     }
 
     fn job(&self, j: Job) {
@@ -328,7 +351,16 @@ impl Db {
     }
 
     pub fn add_layer(&self, link: &Arc<Link>, n: u32, who: [u8; 32], color: String) {
-        self.write(link, Cmd::AddLayer { board: link.board, n, who, color }, None);
+        self.write(
+            link,
+            Cmd::AddLayer {
+                board: link.board,
+                n,
+                who,
+                color,
+            },
+            None,
+        );
     }
 
     /// Store a stroke; `ack` runs once it is committed.
@@ -347,7 +379,21 @@ impl Db {
         ack: Ack,
     ) {
         let board = link.board;
-        self.write(link, Cmd::AddStroke { board, seq, id, layer, color, width, pts, txt, sh }, Some(ack));
+        self.write(
+            link,
+            Cmd::AddStroke {
+                board,
+                seq,
+                id,
+                layer,
+                color,
+                width,
+                pts,
+                txt,
+                sh,
+            },
+            Some(ack),
+        );
     }
 
     /// [`Db::add_stroke`] as a part of [`Db::many`].
@@ -364,41 +410,95 @@ impl Db {
         txt: Option<String>,
         sh: Option<String>,
     ) -> Part {
-        Part(Cmd::AddStroke { board: link.board, seq, id, layer, color, width, pts, txt, sh })
+        Part(Cmd::AddStroke {
+            board: link.board,
+            seq,
+            id,
+            layer,
+            color,
+            width,
+            pts,
+            txt,
+            sh,
+        })
     }
 
     /// [`Db::stroke_state`] as a part of [`Db::many`].
     pub fn stroke_state_cmd(&self, link: &Arc<Link>, id: String, state: u8) -> Part {
-        Part(Cmd::StrokeState { board: link.board, id, state })
+        Part(Cmd::StrokeState {
+            board: link.board,
+            id,
+            state,
+        })
     }
 
     /// Store all of `parts` in one transaction; `ack` runs once it is committed.
     pub fn many(&self, link: &Arc<Link>, parts: Vec<Part>, ack: Ack) {
-        self.write(link, Cmd::Many(parts.into_iter().map(|p| p.0).collect()), Some(ack));
+        self.write(
+            link,
+            Cmd::Many(parts.into_iter().map(|p| p.0).collect()),
+            Some(ack),
+        );
     }
 
     pub fn stroke_state(&self, link: &Arc<Link>, id: String, state: u8) {
-        self.write(link, Cmd::StrokeState { board: link.board, id, state }, None);
+        self.write(
+            link,
+            Cmd::StrokeState {
+                board: link.board,
+                id,
+                state,
+            },
+            None,
+        );
     }
 
     pub fn layer_state(&self, link: &Arc<Link>, layer: u32, from: u8, to: u8) {
-        self.write(link, Cmd::LayerState { board: link.board, layer, from, to }, None);
+        self.write(
+            link,
+            Cmd::LayerState {
+                board: link.board,
+                layer,
+                from,
+                to,
+            },
+            None,
+        );
     }
 
     /// Move every stroke of one sheet to another sheet number (0 is the one in use).
     pub fn sheet_move(&self, link: &Arc<Link>, from: u32, to: u32) {
-        self.write(link, Cmd::SheetMove { board: link.board, from, to }, None);
+        self.write(
+            link,
+            Cmd::SheetMove {
+                board: link.board,
+                from,
+                to,
+            },
+            None,
+        );
     }
 
     /// Throw a crumpled sheet away for good.
     pub fn sheet_drop(&self, link: &Arc<Link>, sheet: u32) {
-        self.write(link, Cmd::SheetDrop { board: link.board, sheet }, None);
+        self.write(
+            link,
+            Cmd::SheetDrop {
+                board: link.board,
+                sheet,
+            },
+            None,
+        );
     }
 
     /// Delete boards not opened since `cutoff`, except those in `skip`.
     pub async fn sweep(&self, cutoff: i64, skip: Vec<i64>) -> usize {
         let (reply, rx) = oneshot::channel();
-        self.send(Cmd::Sweep { cutoff, skip, reply });
+        self.send(Cmd::Sweep {
+            cutoff,
+            skip,
+            reply,
+        });
         rx.await.unwrap_or(0)
     }
 
@@ -492,8 +592,8 @@ fn run(conn: Connection, rx: mpsc::Receiver<Job>, full: Arc<AtomicBool>) {
 
 fn load(conn: &Connection, board: i64) -> rusqlite::Result<Loaded> {
     let mut out = Loaded::default();
-    let mut q = conn
-        .prepare_cached("SELECT n, who_hash, color FROM layers WHERE board = ? ORDER BY n")?;
+    let mut q =
+        conn.prepare_cached("SELECT n, who_hash, color FROM layers WHERE board = ? ORDER BY n")?;
     let rows = q.query_map(params![board], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     for row in rows {
         out.layers.push(row?);
@@ -521,11 +621,7 @@ fn load(conn: &Connection, board: i64) -> rusqlite::Result<Loaded> {
     Ok(out)
 }
 
-fn apply(
-    conn: &Connection,
-    cmd: Cmd,
-    after: &mut Vec<After>,
-) -> rusqlite::Result<()> {
+fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Result<()> {
     match cmd {
         Cmd::Nop => {}
         Cmd::Many(cmds) => {
@@ -593,7 +689,12 @@ fn apply(
                 let _ = reply.send(if ok { out } else { Err(()) });
             }));
         }
-        Cmd::AddLayer { board, n, who, color } => {
+        Cmd::AddLayer {
+            board,
+            n,
+            who,
+            color,
+        } => {
             // A layer number is reused when an empty layer is reclaimed.
             conn.prepare_cached(
                 "INSERT INTO layers(board, n, who_hash, color) VALUES(?,?,?,?) \
@@ -601,7 +702,17 @@ fn apply(
             )?
                 .execute(params![board, n, who, color])?;
         }
-        Cmd::AddStroke { board, seq, id, layer, color, width, pts, txt, sh } => {
+        Cmd::AddStroke {
+            board,
+            seq,
+            id,
+            layer,
+            color,
+            width,
+            pts,
+            txt,
+            sh,
+        } => {
             conn.prepare_cached(
                 "INSERT INTO strokes(board, seq, id, layer, color, width, pts, txt, sh) VALUES(?,?,?,?,?,?,?,?,?)",
             )?
@@ -620,7 +731,12 @@ fn apply(
                     .execute(params![state, board, id])?;
             }
         }
-        Cmd::LayerState { board, layer, from, to } => {
+        Cmd::LayerState {
+            board,
+            layer,
+            from,
+            to,
+        } => {
             conn.prepare_cached(
                 "UPDATE strokes SET state = ? WHERE board = ? AND layer = ? AND state = ? AND sheet = 0",
             )?
@@ -634,7 +750,11 @@ fn apply(
             conn.prepare_cached("DELETE FROM strokes WHERE board = ? AND sheet = ?")?
                 .execute(params![board, sheet])?;
         }
-        Cmd::Sweep { cutoff, skip, reply } => {
+        Cmd::Sweep {
+            cutoff,
+            skip,
+            reply,
+        } => {
             let mut ids: Vec<i64> = Vec::new();
             {
                 let mut q = conn.prepare_cached("SELECT id FROM boards WHERE touched < ?")?;
@@ -647,9 +767,12 @@ fn apply(
                 }
             }
             for id in &ids {
-                conn.prepare_cached("DELETE FROM strokes WHERE board = ?")?.execute(params![id])?;
-                conn.prepare_cached("DELETE FROM layers WHERE board = ?")?.execute(params![id])?;
-                conn.prepare_cached("DELETE FROM boards WHERE id = ?")?.execute(params![id])?;
+                conn.prepare_cached("DELETE FROM strokes WHERE board = ?")?
+                    .execute(params![id])?;
+                conn.prepare_cached("DELETE FROM layers WHERE board = ?")?
+                    .execute(params![id])?;
+                conn.prepare_cached("DELETE FROM boards WHERE id = ?")?
+                    .execute(params![id])?;
             }
             let n = ids.len();
             after.push(Box::new(move |committed| {

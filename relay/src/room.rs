@@ -429,7 +429,9 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
         "line" => {
             let h = match m.get("h") {
                 None => "end",
-                Some(h) => h.as_str().filter(|h| matches!(*h, "none" | "end" | "start" | "both"))?,
+                Some(h) => h
+                    .as_str()
+                    .filter(|h| matches!(*h, "none" | "end" | "start" | "both"))?,
             };
             out += &format!(r#","h":"{h}""#);
             // An end is free (absent: the drawn point in pts) or attached to a node at an
@@ -442,10 +444,16 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                 }
                 let n = e.get("n")?.as_str().filter(|n| valid_id(n))?;
                 let side = e.get("s")?.as_u64().filter(|s| *s <= 3)?;
-                let t = e.get("t")?.as_f64().filter(|t| t.is_finite() && (0.0..=1.0).contains(t))?;
+                let t = e
+                    .get("t")?
+                    .as_f64()
+                    .filter(|t| t.is_finite() && (0.0..=1.0).contains(t))?;
                 // + 0.0 turns -0 into 0, so it is never stored as "-0"
                 let t = (t * 10000.0).round() / 10000.0 + 0.0;
-                Some(Some((n.to_string(), format!(r#"{{"n":"{n}","s":{side},"t":{t}}}"#))))
+                Some(Some((
+                    n.to_string(),
+                    format!(r#"{{"n":"{n}","s":{side},"t":{t}}}"#),
+                )))
             };
             let (a, b) = (end("a")?, end("b")?);
             if let (Some((na, _)), Some((nb, _))) = (&a, &b) {
@@ -474,8 +482,10 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                 }
                 let flat = clean_pts(flat)?;
                 let r = |x: f32| (f64::from(x) * 10000.0).round() / 10000.0 + 0.0;
-                let list: Vec<String> =
-                    flat.chunks(3).map(|c| format!("[{},{}]", r(c[0]), r(c[1]))).collect();
+                let list: Vec<String> = flat
+                    .chunks(3)
+                    .map(|c| format!("[{},{}]", r(c[0]), r(c[1])))
+                    .collect();
                 out += &format!(r#","w":[{}]"#, list.join(","));
             }
         }
@@ -515,7 +525,9 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
 
 /// The node name of a shape, read from its canonical `sh`. None for anything else.
 fn box_node(sh: &str) -> Option<&str> {
-    let rest = ["rect", "ellipse", "tri"].iter().find_map(|k| sh.strip_prefix(&format!(r#"{{"k":"{k}","n":""#)))?;
+    let rest = ["rect", "ellipse", "tri"]
+        .iter()
+        .find_map(|k| sh.strip_prefix(&format!(r#"{{"k":"{k}","n":""#)))?;
     // canonical: the name is a valid id, so it holds no quote
     rest.split('"').next()
 }
@@ -523,7 +535,9 @@ fn box_node(sh: &str) -> Option<&str> {
 /// Whether a live shape on another layer than `layer` holds node name `n` (S1): a peer must
 /// not take over the arrows attached to someone else's shape.
 fn node_taken(st: &State, n: &str, layer: u32) -> bool {
-    st.strokes.iter().any(|s| s.state == LIVE && s.layer != layer && s.node.as_deref() == Some(n))
+    st.strokes
+        .iter()
+        .any(|s| s.state == LIVE && s.layer != layer && s.node.as_deref() == Some(n))
 }
 
 /// A finished item's fields checked, or None to refuse it: a good colour and width, points,
@@ -659,7 +673,11 @@ impl Room {
                     let i = match shelf.iter().position(|s| s.k == r.sheet) {
                         Some(i) => i,
                         None => {
-                            shelf.push(Sheet { k: r.sheet, strokes: Vec::new(), view: None });
+                            shelf.push(Sheet {
+                                k: r.sheet,
+                                strokes: Vec::new(),
+                                view: None,
+                            });
                             shelf.len() - 1
                         }
                     };
@@ -669,7 +687,16 @@ impl Room {
                     seq: r.seq,
                     layer: r.layer,
                     state: r.state,
-                    json: stroke_json(&r.id, r.layer, r.seq, &r.color, &w, &r.pts, r.txt.as_deref(), r.sh.as_deref()),
+                    json: stroke_json(
+                        &r.id,
+                        r.layer,
+                        r.seq,
+                        &r.color,
+                        &w,
+                        &r.pts,
+                        r.txt.as_deref(),
+                        r.sh.as_deref(),
+                    ),
                     id: r.id.clone(),
                     node: r.sh.as_deref().and_then(box_node).map(str::to_string),
                 });
@@ -677,16 +704,32 @@ impl Room {
             ids.insert(r.id);
         }
         shelf.sort_by_key(|s| s.k);
-        let bytes = strokes.iter().chain(shelf.iter().flat_map(|s| s.strokes.iter())).map(|s| s.json.len()).sum();
+        let bytes = strokes
+            .iter()
+            .chain(shelf.iter().flat_map(|s| s.strokes.iter()))
+            .map(|s| s.json.len())
+            .sum();
         let layers = loaded
             .layers
             .into_iter()
-            .map(|(n, who, color)| Layer { n, who, color, name: None, on: 0, pinged: None })
+            .map(|(n, who, color)| Layer {
+                n,
+                who,
+                color,
+                name: None,
+                on: 0,
+                pinged: None,
+            })
             .collect();
         let (tx, _) = broadcast::channel(256);
         let end = tx.clone();
         let link = Link::new(board, move || {
-            let _ = end.send(Out { skip: 0, only: 0, text: Utf8Bytes::from_static(""), end: true });
+            let _ = end.send(Out {
+                skip: 0,
+                only: 0,
+                text: Utf8Bytes::from_static(""),
+                end: true,
+            });
         });
         Room {
             board,
@@ -714,13 +757,28 @@ impl Room {
     }
 
     fn all(&self, text: String) {
-        let _ = self.tx.send(Out { skip: 0, only: 0, text: text.into(), end: false });
+        let _ = self.tx.send(Out {
+            skip: 0,
+            only: 0,
+            text: text.into(),
+            end: false,
+        });
     }
     fn others(&self, conn: u64, text: String) {
-        let _ = self.tx.send(Out { skip: conn, only: 0, text: text.into(), end: false });
+        let _ = self.tx.send(Out {
+            skip: conn,
+            only: 0,
+            text: text.into(),
+            end: false,
+        });
     }
     fn only(&self, conn: u64, text: String) {
-        let _ = self.tx.send(Out { skip: 0, only: conn, text: text.into(), end: false });
+        let _ = self.tx.send(Out {
+            skip: 0,
+            only: conn,
+            text: text.into(),
+            end: false,
+        });
     }
 
     /// A write failed: what this room holds is not what is stored. It takes
@@ -796,15 +854,26 @@ impl Room {
                 let drawn: Vec<&Stroke> = st.strokes.iter().filter(|s| s.state == LIVE).collect();
                 let chunks: Vec<Utf8Bytes> = drawn
                     .chunks(SNAPSHOT_CHUNK)
-                    .map(|c| strokes_msg(r#"{"t":"ss","a":["#, c.iter().map(|s| s.json.as_str())).into())
+                    .map(|c| {
+                        strokes_msg(r#"{"t":"ss","a":["#, c.iter().map(|s| s.json.as_str())).into()
+                    })
                     .collect();
                 let bytes: usize = chunks.iter().map(|c| c.len()).sum();
-                let counted = self.spare.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                let counted = self
+                    .spare
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok();
                 if !counted && !self.mem.grow(bytes) {
                     return Err(NoJoin::Busy);
                 }
                 let extra = if counted { 0 } else { bytes };
-                let s = Arc::new(Snap { chunks, counted, extra, spare: self.spare.clone(), mem: self.mem.clone() });
+                let s = Arc::new(Snap {
+                    chunks,
+                    counted,
+                    extra,
+                    spare: self.spare.clone(),
+                    mem: self.mem.clone(),
+                });
                 st.snap = Some(s.clone());
                 s
             }
@@ -813,7 +882,10 @@ impl Room {
         let mut live = Vec::new();
         for (id, s) in &st.live {
             let w = width_json(s.w);
-            live.push(Utf8Bytes::from(format!(r#"{{"t":"b","id":"{id}","l":{},"c":"{}","w":{w}}}"#, s.layer, s.c)));
+            live.push(Utf8Bytes::from(format!(
+                r#"{{"t":"b","id":"{id}","l":{},"c":"{}","w":{w}}}"#,
+                s.layer, s.c
+            )));
             if !s.pts.is_empty() {
                 live.push(format!(r#"{{"t":"p","id":"{id}","pts":{}}}"#, pts_json(&s.pts)).into());
             }
@@ -831,7 +903,11 @@ impl Room {
             }
             return Err(NoJoin::Busy);
         }
-        let charge = Charge { bytes, mem: self.mem.clone(), addr };
+        let charge = Charge {
+            bytes,
+            mem: self.mem.clone(),
+            addr,
+        };
         // Only now, with the copies charged, may a new contributor spend a layer token (P3-B2).
         if matches!(seat, Seat::New | Seat::Reclaim(_)) && !may_add() {
             seat = Seat::Full;
@@ -852,7 +928,14 @@ impl Room {
                 let color = layer_color(layer);
                 db.add_layer(&self.link, layer, who, color.clone());
                 self.all(format!(r#"{{"t":"l","l":{layer},"c":"{color}"}}"#));
-                st.layers.push(Layer { n: layer, who, color, name: None, on: 1, pinged: None });
+                st.layers.push(Layer {
+                    n: layer,
+                    who,
+                    color,
+                    name: None,
+                    on: 1,
+                    pinged: None,
+                });
             }
             Seat::Reclaim(i) => {
                 // An empty layer no one is on: hand it to the newcomer, with
@@ -860,8 +943,17 @@ impl Room {
                 layer = st.layers[i].n;
                 let color = layer_color(layer);
                 db.add_layer(&self.link, layer, who, color.clone());
-                self.all(format!(r#"{{"t":"nm","l":{layer},"n":null,"c":"{color}"}}"#));
-                st.layers[i] = Layer { n: layer, who, color, name: None, on: 1, pinged: None };
+                self.all(format!(
+                    r#"{{"t":"nm","l":{layer},"n":null,"c":"{color}"}}"#
+                ));
+                st.layers[i] = Layer {
+                    n: layer,
+                    who,
+                    color,
+                    name: None,
+                    on: 1,
+                    pinged: None,
+                };
             }
             Seat::Full => role = Role::View,
         }
@@ -876,7 +968,11 @@ impl Room {
 
         let mut snapshot = Vec::new();
         let mut hello = String::from(r#"{"t":"hello","role":"#);
-        hello.push_str(if role == Role::Edit { r#""edit","me":"# } else { r#""view","me":"# });
+        hello.push_str(if role == Role::Edit {
+            r#""edit","me":"#
+        } else {
+            r#""view","me":"#
+        });
         match role {
             Role::Edit => hello.push_str(&layer.to_string()),
             Role::View => hello.push_str("null"),
@@ -902,7 +998,13 @@ impl Room {
         snapshot.extend(snap.chunks.iter().cloned());
         snapshot.extend(live);
         snapshot.push(Utf8Bytes::from_static(r#"{"t":"ready"}"#));
-        Ok(Joined { peer: Peer { conn, role, layer }, rx, snapshot, hold: Some(snap), live: Some(charge) })
+        Ok(Joined {
+            peer: Peer { conn, role, layer },
+            rx,
+            snapshot,
+            hold: Some(snap),
+            live: Some(charge),
+        })
     }
 
     /// Remove a connection and abandon the strokes it left unfinished.
@@ -918,8 +1020,12 @@ impl Room {
                 l.on = l.on.saturating_sub(1);
             }
         }
-        let gone: Vec<String> =
-            st.live.iter().filter(|(_, s)| s.conn == conn).map(|(id, _)| id.clone()).collect();
+        let gone: Vec<String> = st
+            .live
+            .iter()
+            .filter(|(_, s)| s.conn == conn)
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in gone {
             st.live.remove(&id);
             self.others(conn, format!(r#"{{"t":"u","id":"{id}"}}"#));
@@ -956,7 +1062,10 @@ impl Room {
                 l.name = Some(name.clone());
                 l.color = color.clone();
                 let name = serde_json::to_string(&name).unwrap_or_else(|_| "null".into());
-                self.all(format!(r#"{{"t":"nm","l":{},"n":{name},"c":"{color}"}}"#, peer.layer));
+                self.all(format!(
+                    r#"{{"t":"nm","l":{},"n":{name},"c":"{color}"}}"#,
+                    peer.layer
+                ));
             }
             In::Ping { pts } => {
                 if pts.len() > MAX_PING_POINTS * 3 {
@@ -978,7 +1087,11 @@ impl Room {
                 l.pinged = Some(now);
                 let k = (b'A' + st.next_ping) as char;
                 st.next_ping = (st.next_ping + 1) % 26;
-                self.all(format!(r#"{{"t":"pg","l":{},"k":"{k}","pts":{}}}"#, peer.layer, pts_json(&pts)));
+                self.all(format!(
+                    r#"{{"t":"pg","l":{},"k":"{k}","pts":{}}}"#,
+                    peer.layer,
+                    pts_json(&pts)
+                ));
             }
             In::Begin { id, c, w } => {
                 if !valid_id(&id) || !valid_color(&c) || !valid_width(w) {
@@ -995,12 +1108,26 @@ impl Room {
                 let wj = width_json(w);
                 self.others(
                     conn,
-                    format!(r#"{{"t":"b","id":"{id}","l":{},"c":"{c}","w":{wj}}}"#, peer.layer),
+                    format!(
+                        r#"{{"t":"b","id":"{id}","l":{},"c":"{c}","w":{wj}}}"#,
+                        peer.layer
+                    ),
                 );
-                st.live.insert(id, Live { conn, layer: peer.layer, c, w, pts: Vec::new() });
+                st.live.insert(
+                    id,
+                    Live {
+                        conn,
+                        layer: peer.layer,
+                        c,
+                        w,
+                        pts: Vec::new(),
+                    },
+                );
             }
             In::Points { id, pts } => {
-                let Some(s) = st.live.get_mut(&id) else { return };
+                let Some(s) = st.live.get_mut(&id) else {
+                    return;
+                };
                 if s.conn != conn {
                     return;
                 }
@@ -1008,7 +1135,10 @@ impl Room {
                 if s.pts.len() + pts.len() > MAX_POINTS * 3 {
                     return;
                 }
-                self.others(conn, format!(r#"{{"t":"p","id":"{id}","pts":{}}}"#, pts_json(&pts)));
+                self.others(
+                    conn,
+                    format!(r#"{{"t":"p","id":"{id}","pts":{}}}"#, pts_json(&pts)),
+                );
                 s.pts.extend_from_slice(&pts);
             }
             In::End { id, c, w, pts } => {
@@ -1035,9 +1165,28 @@ impl Room {
                         }
                     },
                 };
-                self.commit(&mut st, peer, id, c, w, pts, None, None, was_live, db, &budget.store);
+                self.commit(
+                    &mut st,
+                    peer,
+                    id,
+                    c,
+                    w,
+                    pts,
+                    None,
+                    None,
+                    was_live,
+                    db,
+                    &budget.store,
+                );
             }
-            In::Stroke { id, c, w, pts, txt, sh } => {
+            In::Stroke {
+                id,
+                c,
+                w,
+                pts,
+                txt,
+                sh,
+            } => {
                 if !valid_id(&id) {
                     return;
                 }
@@ -1051,7 +1200,19 @@ impl Room {
                 };
                 match clean_item(c, w, pts, txt, sh) {
                     Some((c, w, pts, txt, sh)) => {
-                        self.commit(&mut st, peer, id, c, w, pts, txt, sh, was_live, db, &budget.store);
+                        self.commit(
+                            &mut st,
+                            peer,
+                            id,
+                            c,
+                            w,
+                            pts,
+                            txt,
+                            sh,
+                            was_live,
+                            db,
+                            &budget.store,
+                        );
                     }
                     None => {
                         if was_live {
@@ -1087,7 +1248,11 @@ impl Room {
             }
             In::LayerDelete { l } => {
                 let mut any = false;
-                for s in st.strokes.iter_mut().filter(|s| s.layer == l && s.state == LIVE) {
+                for s in st
+                    .strokes
+                    .iter_mut()
+                    .filter(|s| s.layer == l && s.state == LIVE)
+                {
                     s.state = DELETED;
                     any = true;
                 }
@@ -1106,7 +1271,11 @@ impl Room {
                 st.next_sheet += 1;
                 let sheet = std::mem::take(&mut st.strokes);
                 db.sheet_move(&self.link, 0, k);
-                st.shelf.push(Sheet { k, strokes: sheet, view: None });
+                st.shelf.push(Sheet {
+                    k,
+                    strokes: sheet,
+                    view: None,
+                });
                 let mut dropped = String::from("null");
                 if st.shelf.len() > MAX_SHELF {
                     let old = st.shelf.remove(0);
@@ -1125,7 +1294,9 @@ impl Room {
                 ));
             }
             In::Uncrumple { k } => {
-                let Some(i) = st.shelf.iter().position(|s| s.k == k) else { return };
+                let Some(i) = st.shelf.iter().position(|s| s.k == k) else {
+                    return;
+                };
                 let size = sheet_size(st.shelf[i].strokes.iter().filter(|s| s.state == LIVE));
                 if !heavy.take() || !may_broadcast(&mut st.sheets, budget, size) {
                     return;
@@ -1141,7 +1312,11 @@ impl Room {
                     db.sheet_drop(&self.link, 0);
                 } else {
                     db.sheet_move(&self.link, 0, nk);
-                    st.shelf.push(Sheet { k: nk, strokes: cur, view: None });
+                    st.shelf.push(Sheet {
+                        k: nk,
+                        strokes: cur,
+                        view: None,
+                    });
                 }
                 db.sheet_move(&self.link, k, 0);
                 let head = format!(
@@ -1150,28 +1325,47 @@ impl Room {
                     shelf_json(&st),
                     layers_json(&st)
                 );
-                let drawn = st.strokes.iter().filter(|s| s.state == LIVE).map(|s| s.json.as_str());
+                let drawn = st
+                    .strokes
+                    .iter()
+                    .filter(|s| s.state == LIVE)
+                    .map(|s| s.json.as_str());
                 self.all(strokes_msg(&head, drawn));
             }
             In::SheetView { k } => {
-                let Some(sheet) = st.shelf.iter_mut().find(|s| s.k == k) else { return };
+                let Some(sheet) = st.shelf.iter_mut().find(|s| s.k == k) else {
+                    return;
+                };
                 // A cached preview costs as much to send as a new one.
                 if !heavy.take() {
                     return;
                 }
                 if sheet.view.is_none() {
                     let head = format!(r#"{{"t":"sv","k":{k},"a":["#);
-                    let drawn = sheet.strokes.iter().filter(|s| s.state == LIVE).map(|s| s.json.as_str());
+                    let drawn = sheet
+                        .strokes
+                        .iter()
+                        .filter(|s| s.state == LIVE)
+                        .map(|s| s.json.as_str());
                     sheet.view = Some(strokes_msg(&head, drawn).into());
                 }
                 let text = sheet.view.clone().expect("just built");
                 if !budget.send(text.len()) {
                     return;
                 }
-                let _ = self.tx.send(Out { skip: 0, only: conn, text, end: false });
+                let _ = self.tx.send(Out {
+                    skip: 0,
+                    only: conn,
+                    text,
+                    end: false,
+                });
             }
             In::LayerRestore { l } => {
-                if !st.strokes.iter().any(|s| s.layer == l && s.state == DELETED) {
+                if !st
+                    .strokes
+                    .iter()
+                    .any(|s| s.layer == l && s.state == DELETED)
+                {
                     return;
                 }
                 // W3: bringing a layer back must not take over a node name another layer
@@ -1184,13 +1378,21 @@ impl Room {
                 if taken {
                     return;
                 }
-                let size = sheet_size(st.strokes.iter().filter(|s| s.layer == l && s.state == DELETED));
+                let size = sheet_size(
+                    st.strokes
+                        .iter()
+                        .filter(|s| s.layer == l && s.state == DELETED),
+                );
                 if !heavy.take() || !may_broadcast(&mut st.sheets, budget, size) {
                     return;
                 }
                 st.snap = None;
                 let mut back: Vec<&str> = Vec::new();
-                for s in st.strokes.iter_mut().filter(|s| s.layer == l && s.state == DELETED) {
+                for s in st
+                    .strokes
+                    .iter_mut()
+                    .filter(|s| s.layer == l && s.state == DELETED)
+                {
                     s.state = LIVE;
                     back.push(&s.json);
                 }
@@ -1210,7 +1412,12 @@ impl Room {
         let tx = self.tx.clone();
         let text = format!(r#"{{"t":"ok","id":"{id}","q":{seq}}}"#);
         Box::new(move || {
-            let _ = tx.send(Out { skip: 0, only: conn, text: text.into(), end: false });
+            let _ = tx.send(Out {
+                skip: 0,
+                only: conn,
+                text: text.into(),
+                end: false,
+            });
         })
     }
 
@@ -1218,10 +1425,24 @@ impl Room {
     /// if any is refused, none is applied. The sender then gets `no` for each new item and its
     /// own copies of the items it meant to take away, so its board matches the relay's again.
     /// Applied, the parts go to the others as one `x` and to storage in one transaction.
-    fn batch(&self, st: &mut State, peer: Peer, a: Vec<serde_json::Value>, db: &Db, store: &Mutex<Bucket>) {
+    fn batch(
+        &self,
+        st: &mut State,
+        peer: Peer,
+        a: Vec<serde_json::Value>,
+        db: &Db,
+        store: &Mutex<Bucket>,
+    ) {
         let conn = peer.conn;
         let mut gone: Vec<String> = Vec::new();
-        let mut new: Vec<(String, String, f32, Vec<f32>, Option<String>, Option<String>)> = Vec::new();
+        let mut new: Vec<(
+            String,
+            String,
+            f32,
+            Vec<f32>,
+            Option<String>,
+            Option<String>,
+        )> = Vec::new();
         let mut why = None;
         let mut new_ids = HashSet::new();
         if a.is_empty() || a.len() > MAX_BATCH {
@@ -1230,14 +1451,27 @@ impl Room {
         for v in a.into_iter().take(MAX_BATCH) {
             match serde_json::from_value::<In>(v) {
                 Ok(In::Undo { id }) if valid_id(&id) && !gone.contains(&id) => {
-                    let mine = st.strokes.iter().any(|s| s.id == id && s.layer == peer.layer && s.state == LIVE);
+                    let mine = st
+                        .strokes
+                        .iter()
+                        .any(|s| s.id == id && s.layer == peer.layer && s.state == LIVE);
                     if !mine {
                         why = why.or(Some("part of the change was gone"));
                     }
                     gone.push(id);
                 }
-                Ok(In::Stroke { id, c, w, pts, txt, sh }) if valid_id(&id) => {
-                    if st.ids.contains(&id) || st.live.contains_key(&id) || !new_ids.insert(id.clone()) {
+                Ok(In::Stroke {
+                    id,
+                    c,
+                    w,
+                    pts,
+                    txt,
+                    sh,
+                }) if valid_id(&id) => {
+                    if st.ids.contains(&id)
+                        || st.live.contains_key(&id)
+                        || !new_ids.insert(id.clone())
+                    {
                         why = why.or(Some("the change was not valid"));
                         continue;
                     }
@@ -1252,19 +1486,34 @@ impl Room {
                 _ => why = why.or(Some("the change was not valid")),
             }
         }
-        if new.iter().any(|n| n.5.as_deref().and_then(box_node).is_some_and(|n| node_taken(st, n, peer.layer))) {
+        if new.iter().any(|n| {
+            n.5.as_deref()
+                .and_then(box_node)
+                .is_some_and(|n| node_taken(st, n, peer.layer))
+        }) {
             why = why.or(Some("another contributor's shape already has that name"));
         }
-        let sizes: Vec<(String, String)> = new.iter().map(|n| (width_json(n.2), pts_json(&n.3))).collect();
+        let sizes: Vec<(String, String)> = new
+            .iter()
+            .map(|n| (width_json(n.2), pts_json(&n.3)))
+            .collect();
         let size: usize = new
             .iter()
             .zip(&sizes)
-            .map(|(n, (_, pj))| pj.len() + n.4.as_ref().map_or(0, |t| t.len() * 2) + n.5.as_ref().map_or(0, String::len) + 96)
+            .map(|(n, (_, pj))| {
+                pj.len()
+                    + n.4.as_ref().map_or(0, |t| t.len() * 2)
+                    + n.5.as_ref().map_or(0, String::len)
+                    + 96
+            })
             .sum();
         if why.is_none() {
             if db.is_full() {
                 why = Some("storage is full; try again later");
-            } else if st.strokes.len() + st.shelf.iter().map(|s| s.strokes.len()).sum::<usize>() + new.len() > MAX_STROKES
+            } else if st.strokes.len()
+                + st.shelf.iter().map(|s| s.strokes.len()).sum::<usize>()
+                + new.len()
+                > MAX_STROKES
                 || st.bytes + size > MAX_BOARD_BYTES
                 || st.ids.len() + new.len() > MAX_IDS
             {
@@ -1274,16 +1523,33 @@ impl Room {
             }
         }
         // Memory: what the board holds once the parts are applied.
-        let freed: usize = st.strokes.iter().filter(|s| gone.contains(&s.id) && s.layer == peer.layer && s.state == LIVE).map(|s| s.json.len()).sum();
+        let freed: usize = st
+            .strokes
+            .iter()
+            .filter(|s| gone.contains(&s.id) && s.layer == peer.layer && s.state == LIVE)
+            .map(|s| s.json.len())
+            .sum();
         let seq0 = st.next_seq;
         let jsons: Vec<String> = new
             .iter()
             .zip(&sizes)
             .enumerate()
-            .map(|(i, (n, (wj, pj)))| stroke_json(&n.0, peer.layer, seq0 + i as u64, &n.1, wj, pj, n.4.as_deref(), n.5.as_deref()))
+            .map(|(i, (n, (wj, pj)))| {
+                stroke_json(
+                    &n.0,
+                    peer.layer,
+                    seq0 + i as u64,
+                    &n.1,
+                    wj,
+                    pj,
+                    n.4.as_deref(),
+                    n.5.as_deref(),
+                )
+            })
             .collect();
         if why.is_none() {
-            let more = (st.bytes + jsons.iter().map(String::len).sum::<usize>()).saturating_sub(freed);
+            let more =
+                (st.bytes + jsons.iter().map(String::len).sum::<usize>()).saturating_sub(freed);
             if !self.resize(st, more) {
                 store.lock().unwrap().give(size as f64);
                 why = Some("the server is out of memory for strokes; try again later");
@@ -1294,7 +1560,11 @@ impl Room {
                 self.only(conn, refusal(&n.0, why));
             }
             for id in &gone {
-                if let Some(s) = st.strokes.iter().find(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE) {
+                if let Some(s) = st
+                    .strokes
+                    .iter()
+                    .find(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE)
+                {
                     self.only(conn, format!(r#"{{"t":"e",{}"#, &s.json[1..]));
                 }
             }
@@ -1304,7 +1574,11 @@ impl Room {
         let mut out: Vec<String> = Vec::new();
         let mut cmds = Vec::new();
         for id in &gone {
-            if let Some(i) = st.strokes.iter().rposition(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE) {
+            if let Some(i) = st
+                .strokes
+                .iter()
+                .rposition(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE)
+            {
                 st.strokes.remove(i);
             }
             cmds.push(db.stroke_state_cmd(&self.link, id.clone(), UNDONE));
@@ -1317,14 +1591,35 @@ impl Room {
             let (id, c, w, _, txt, sh) = n;
             out.push(format!(r#"{{"t":"e",{}"#, &json[1..]));
             oks.push(self.ok_once_stored(conn, &id, seq));
-            cmds.push(db.add_stroke_cmd(&self.link, seq, id.clone(), peer.layer, c, f64::from(w), pj, txt, sh.clone()));
+            cmds.push(db.add_stroke_cmd(
+                &self.link,
+                seq,
+                id.clone(),
+                peer.layer,
+                c,
+                f64::from(w),
+                pj,
+                txt,
+                sh.clone(),
+            ));
             st.ids.insert(id.clone());
             let node = sh.as_deref().and_then(box_node).map(str::to_string);
-            st.strokes.push(Stroke { seq, layer: peer.layer, state: LIVE, id, json, node });
+            st.strokes.push(Stroke {
+                seq,
+                layer: peer.layer,
+                state: LIVE,
+                id,
+                json,
+                node,
+            });
         }
         st.snap = None;
         self.others(conn, format!(r#"{{"t":"x","a":[{}]}}"#, out.join(",")));
-        db.many(&self.link, cmds, Box::new(move || oks.into_iter().for_each(|ok| ok())));
+        db.many(
+            &self.link,
+            cmds,
+            Box::new(move || oks.into_iter().for_each(|ok| ok())),
+        );
     }
 
     /// Store a finished stroke and tell everyone.
@@ -1369,9 +1664,16 @@ impl Room {
             }
             return;
         }
-        if sh.as_deref().and_then(box_node).is_some_and(|n| node_taken(st, n, peer.layer)) {
+        if sh
+            .as_deref()
+            .and_then(box_node)
+            .is_some_and(|n| node_taken(st, n, peer.layer))
+        {
             drop_live(self);
-            self.only(conn, refusal(&id, "another contributor's shape already has that name"));
+            self.only(
+                conn,
+                refusal(&id, "another contributor's shape already has that name"),
+            );
             return;
         }
         if db.is_full() {
@@ -1381,7 +1683,10 @@ impl Room {
             return;
         }
         let (wj, pj) = (width_json(w), pts_json(&pts));
-        let size = pj.len() + txt.as_ref().map_or(0, |t| t.len() * 2) + sh.as_ref().map_or(0, String::len) + 96;
+        let size = pj.len()
+            + txt.as_ref().map_or(0, |t| t.len() * 2)
+            + sh.as_ref().map_or(0, String::len)
+            + 96;
         if st.strokes.len() + st.shelf.iter().map(|s| s.strokes.len()).sum::<usize>() >= MAX_STROKES
             || st.bytes + size > MAX_BOARD_BYTES
             || st.ids.len() >= MAX_IDS
@@ -1393,26 +1698,65 @@ impl Room {
         // The address's share of storage (H5), taken before anything is kept or sent on.
         if !store.lock().unwrap().take_n(size as f64) {
             drop_live(self);
-            self.only(conn, refusal(&id, "too much has been stored from your network lately; try again later"));
+            self.only(
+                conn,
+                refusal(
+                    &id,
+                    "too much has been stored from your network lately; try again later",
+                ),
+            );
             return;
         }
         let seq = st.next_seq;
         st.next_seq += 1;
-        let json = stroke_json(&id, peer.layer, seq, &c, &wj, &pj, txt.as_deref(), sh.as_deref());
+        let json = stroke_json(
+            &id,
+            peer.layer,
+            seq,
+            &c,
+            &wj,
+            &pj,
+            txt.as_deref(),
+            sh.as_deref(),
+        );
         let more = st.bytes + json.len();
         if !self.resize(st, more) {
             store.lock().unwrap().give(size as f64);
             drop_live(self);
-            self.only(conn, refusal(&id, "the server is out of memory for strokes; try again later"));
+            self.only(
+                conn,
+                refusal(
+                    &id,
+                    "the server is out of memory for strokes; try again later",
+                ),
+            );
             return;
         }
         self.others(conn, format!(r#"{{"t":"e",{}"#, &json[1..]));
         let ok = self.ok_once_stored(conn, &id, seq);
         let node = sh.as_deref().and_then(box_node).map(str::to_string);
-        db.add_stroke(&self.link, seq, id.clone(), peer.layer, c, f64::from(w), pj, txt, sh, ok);
+        db.add_stroke(
+            &self.link,
+            seq,
+            id.clone(),
+            peer.layer,
+            c,
+            f64::from(w),
+            pj,
+            txt,
+            sh,
+            ok,
+        );
         st.ids.insert(id.clone());
         st.snap = None;
-        st.strokes.push(Stroke { seq, layer: peer.layer, state: LIVE, id, json, node });
+        st.strokes.push(Stroke {
+            seq,
+            layer: peer.layer,
+            state: LIVE,
+            id,
+            json,
+            node,
+        });
     }
 }
 
@@ -1430,11 +1774,18 @@ fn reclaimable(st: &State) -> Option<usize> {
         .map(|s| s.layer)
         .chain(st.live.values().map(|s| s.layer))
         .collect();
-    st.layers.iter().position(|l| l.on == 0 && !used.contains(&l.n))
+    st.layers
+        .iter()
+        .position(|l| l.on == 0 && !used.contains(&l.n))
 }
 
 fn count_msg(st: &State) -> String {
-    let on: Vec<String> = st.layers.iter().filter(|l| l.on > 0).map(|l| l.n.to_string()).collect();
+    let on: Vec<String> = st
+        .layers
+        .iter()
+        .filter(|l| l.on > 0)
+        .map(|l| l.n.to_string())
+        .collect();
     format!(r#"{{"t":"n","n":{},"on":[{}]}}"#, st.conns, on.join(","))
 }
 
@@ -1453,12 +1804,22 @@ fn clean_name(n: &str) -> Option<String> {
 fn layers_json(st: &State) -> String {
     let mut out = String::new();
     for (i, l) in st.layers.iter().enumerate() {
-        let del = st.strokes.iter().any(|s| s.layer == l.n && s.state == DELETED);
+        let del = st
+            .strokes
+            .iter()
+            .any(|s| s.layer == l.n && s.state == DELETED);
         if i > 0 {
             out.push(',');
         }
-        let name = l.name.as_ref().and_then(|n| serde_json::to_string(n).ok()).unwrap_or_else(|| "null".into());
-        out.push_str(&format!(r#"{{"l":{},"c":"{}","del":{del},"n":{name}}}"#, l.n, l.color));
+        let name = l
+            .name
+            .as_ref()
+            .and_then(|n| serde_json::to_string(n).ok())
+            .unwrap_or_else(|| "null".into());
+        out.push_str(&format!(
+            r#"{{"l":{},"c":"{}","del":{del},"n":{name}}}"#,
+            l.n, l.color
+        ));
     }
     out
 }
@@ -1521,15 +1882,24 @@ mod tests {
     fn numbers_round_to_five_places() {
         let j = pts_json(&[0.0, 0.5625, 1.0, 0.123456, 0.1, 0.000004]);
         assert_eq!(j, "[0,0.5625,1,0.12346,0.1,0]");
-        assert_eq!(pts_json(&[-1.0, -0.5625, 0.5, -0.000004, -0.25, 1.0]), "[-1,-0.5625,0.5,0,-0.25,1]");
+        assert_eq!(
+            pts_json(&[-1.0, -0.5625, 0.5, -0.000004, -0.25, 1.0]),
+            "[-1,-0.5625,0.5,0,-0.25,1]"
+        );
         assert_eq!(width_json(0.004), "0.004");
         assert_eq!(width_json(0.0000001), "0.00001");
     }
 
     #[test]
     fn points_are_clamped_and_checked() {
-        assert_eq!(clean_pts(vec![-1.5, 2.0, 5.0]).unwrap(), vec![-1.0, 2.0 * ASPECT, 1.0]);
-        assert_eq!(clean_pts(vec![2.5, -3.0, -1.0]).unwrap(), vec![2.0, -ASPECT, 0.0]);
+        assert_eq!(
+            clean_pts(vec![-1.5, 2.0, 5.0]).unwrap(),
+            vec![-1.0, 2.0 * ASPECT, 1.0]
+        );
+        assert_eq!(
+            clean_pts(vec![2.5, -3.0, -1.0]).unwrap(),
+            vec![2.0, -ASPECT, 0.0]
+        );
         assert!(clean_pts(vec![0.1, 0.1]).is_none());
         assert!(clean_pts(vec![0.1, f32::NAN, 0.5]).is_none());
         assert!(clean_pts(vec![0.1, f32::INFINITY, 0.5]).is_none());
@@ -1547,7 +1917,9 @@ mod tests {
         // clamped, rounded to 4 places, written after the ends and before the dash
         assert_eq!(
             line("[[0.123456,0.2],[5,-9],[1,1.0]]").unwrap(),
-            format!(r#"{{"k":"line","h":"end","w":[[0.1235,0.2],[2,-{ASPECT}],[1,1]],"d":"dash"}}"#)
+            format!(
+                r#"{{"k":"line","h":"end","w":[[0.1235,0.2],[2,-{ASPECT}],[1,1]],"d":"dash"}}"#
+            )
         );
         assert!(line("[[0.5,0.5]]").is_some());
         let n = |c: usize| format!("[{}]", vec!["[0.5,0.5]"; c].join(","));
@@ -1561,10 +1933,14 @@ mod tests {
         assert!(line("[[null,0.5]]").is_none());
         assert!(line("[[[0.5],0.5]]").is_none());
         assert!(line(r#""x""#).is_none());
-        assert!(line("[[1e300,0.5]]").is_none(), "too big for f32: refused, no panic");
+        assert!(
+            line("[[1e300,0.5]]").is_none(),
+            "too big for f32: refused, no panic"
+        );
         assert!(line("[[3,0.5]]").is_some(), "an integer is a number");
         // "w" is still an unknown key on every other kind
-        let r: serde_json::Value = serde_json::from_str(r#"{"k":"rect","n":"a","f":false,"w":[[0.5,0.5]]}"#).unwrap();
+        let r: serde_json::Value =
+            serde_json::from_str(r#"{"k":"rect","n":"a","f":false,"w":[[0.5,0.5]]}"#).unwrap();
         assert!(clean_shape(&r, &[0.1, 0.1, 0.5, 0.9, 0.5, 0.5], false).is_none());
     }
 
@@ -1577,22 +1953,50 @@ mod tests {
         assert!(clean_text(&"x\n".repeat(MAX_TEXT_LINES + 1)).is_none());
         assert!(clean_text("naïve “quotes” \\ \" 日本語").is_some());
         // Bidi controls and invisible characters go; joiners stay.
-        assert_eq!(clean_text("abc\u{202E}fed\u{2066}x\u{2069}\u{200B}\u{FEFF}").unwrap(), "abcfedx");
-        assert!(clean_text("\u{200B}\u{202E}").is_none(), "nothing visible is left");
-        assert_eq!(clean_text("👩\u{200D}🏫 می\u{200C}خواهم").unwrap(), "👩\u{200D}🏫 می\u{200C}خواهم");
+        assert_eq!(
+            clean_text("abc\u{202E}fed\u{2066}x\u{2069}\u{200B}\u{FEFF}").unwrap(),
+            "abcfedx"
+        );
+        assert!(
+            clean_text("\u{200B}\u{202E}").is_none(),
+            "nothing visible is left"
+        );
+        assert_eq!(
+            clean_text("👩\u{200D}🏫 می\u{200C}خواهم").unwrap(),
+            "👩\u{200D}🏫 می\u{200C}خواهم"
+        );
     }
 
     #[test]
     fn names_are_checked() {
         assert_eq!(clean_name("  Amber   Otter ").unwrap(), "Amber Otter");
-        assert_eq!(clean_name("Tea\u{202E}rehc").unwrap(), "Tearehc", "an override cannot make it read as Teacher");
+        assert_eq!(
+            clean_name("Tea\u{202E}rehc").unwrap(),
+            "Tearehc",
+            "an override cannot make it read as Teacher"
+        );
         assert_eq!(clean_name("Ann\u{2067}\u{200F}e").unwrap(), "Anne");
         assert!(clean_name("\u{200B}\u{2060}").is_none());
         assert!(clean_name("tab\u{7}").is_none());
         assert!(clean_name(&"x".repeat(25)).is_none());
-        assert!(clean_name(&format!("{}\u{200B}", "x".repeat(24))).is_some(), "invisibles do not count");
-        assert_eq!(clean_name("👨\u{200D}👩\u{200D}👧").unwrap(), "👨\u{200D}👩\u{200D}👧");
-        let j = stroke_json("a", 1, 2, "#111111", "0.02", "[0.1,0.2,0.5]", Some("say \"hi\"\n</script>"), None);
+        assert!(
+            clean_name(&format!("{}\u{200B}", "x".repeat(24))).is_some(),
+            "invisibles do not count"
+        );
+        assert_eq!(
+            clean_name("👨\u{200D}👩\u{200D}👧").unwrap(),
+            "👨\u{200D}👩\u{200D}👧"
+        );
+        let j = stroke_json(
+            "a",
+            1,
+            2,
+            "#111111",
+            "0.02",
+            "[0.1,0.2,0.5]",
+            Some("say \"hi\"\n</script>"),
+            None,
+        );
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["txt"], "say \"hi\"\n</script>");
     }

@@ -83,15 +83,51 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 6] = [
-        ("/", "index.html", "text/html; charset=utf-8", include_bytes!("../../web/index.html")),
-        ("/boot.js", "boot.js", "text/javascript; charset=utf-8", include_bytes!("../../web/boot.js")),
-        ("/page.js", "page.js", "text/javascript; charset=utf-8", include_bytes!("../../web/page.js")),
-        ("/page_bg.wasm", "page_bg.wasm", "application/wasm", include_bytes!("../../web/page_bg.wasm")),
-        ("/app.css", "app.css", "text/css; charset=utf-8", include_bytes!("../../web/app.css")),
-        ("/favicon.svg", "favicon.svg", "image/svg+xml", include_bytes!("../../web/favicon.svg")),
+        (
+            "/",
+            "index.html",
+            "text/html; charset=utf-8",
+            include_bytes!("../../web/index.html"),
+        ),
+        (
+            "/boot.js",
+            "boot.js",
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../web/boot.js"),
+        ),
+        (
+            "/page.js",
+            "page.js",
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../web/page.js"),
+        ),
+        (
+            "/page_bg.wasm",
+            "page_bg.wasm",
+            "application/wasm",
+            include_bytes!("../../web/page_bg.wasm"),
+        ),
+        (
+            "/app.css",
+            "app.css",
+            "text/css; charset=utf-8",
+            include_bytes!("../../web/app.css"),
+        ),
+        (
+            "/favicon.svg",
+            "favicon.svg",
+            "image/svg+xml",
+            include_bytes!("../../web/favicon.svg"),
+        ),
     ];
     raw.into_iter()
-        .map(|(route, file, mime, body)| Asset { route, file, mime, body, etag: etag(body) })
+        .map(|(route, file, mime, body)| Asset {
+            route,
+            file,
+            mime,
+            body,
+            etag: etag(body),
+        })
         .collect()
 }
 
@@ -103,9 +139,18 @@ fn etag(body: &[u8]) -> String {
 
 fn secure(mut res: Response) -> Response {
     let h = res.headers_mut();
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         header::HeaderName::from_static("x-robots-tag"),
@@ -115,7 +160,14 @@ fn secure(mut res: Response) -> Response {
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {
-    secure((status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
+    secure(
+        (
+            status,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            text,
+        )
+            .into_response(),
+    )
 }
 
 async fn serve_asset(app: &App, route: &str, headers: &HeaderMap) -> Response {
@@ -138,7 +190,11 @@ async fn serve_asset(app: &App, route: &str, headers: &HeaderMap) -> Response {
         res.headers_mut().insert(header::ETAG, tag_value);
         return secure(res);
     }
-    let body = if app.cfg.web_dir.is_some() { Body::from(body) } else { Body::from(a.body) };
+    let body = if app.cfg.web_dir.is_some() {
+        Body::from(body)
+    } else {
+        Body::from(a.body)
+    };
     let mut res = Response::new(body);
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.mime));
@@ -154,7 +210,10 @@ fn foreign_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let origin_host = origin.split_once("://").map_or(origin, |(_, h)| h);
     !origin_host.eq_ignore_ascii_case(host)
 }
@@ -241,19 +300,33 @@ async fn create_board(
     }
     let ip = client_ip(&app, &headers, addr);
     if !app.ips.may_create(ip) {
-        return plain(StatusCode::TOO_MANY_REQUESTS, "too many new boards; wait a moment");
+        return plain(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many new boards; wait a moment",
+        );
     }
     if app.db.is_full() {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "storage is full; try again later");
+        return plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage is full; try again later",
+        );
     }
     for _ in 0..3 {
         let edit = keys::random_key();
         let view = keys::view_key(&edit);
-        if app.db.create_board(keys::hash(&edit), keys::hash(&view)).await.is_some() {
+        if app
+            .db
+            .create_board(keys::hash(&edit), keys::hash(&view))
+            .await
+            .is_some()
+        {
             let body = format!(r#"{{"edit":"{edit}","view":"{view}"}}"#);
             let mut res = (StatusCode::CREATED, body).into_response();
             let h = res.headers_mut();
-            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
             h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return secure(res);
         }
@@ -349,7 +422,9 @@ async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
     };
     let who_hash = match (role, who.as_deref()) {
         (Role::Edit, Some(w)) if keys::valid_who(w) => Some(keys::hash(w)),
-        (Role::Edit, _) => return bye(sock, "bad", "an edit link needs a contributor secret").await,
+        (Role::Edit, _) => {
+            return bye(sock, "bad", "an edit link needs a contributor secret").await
+        }
         (Role::View, _) => None,
     };
     let view = (role == Role::Edit).then(|| keys::view_key(&key));
@@ -358,15 +433,34 @@ async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
     let held = guard.held();
     let joined = app
         .rooms
-        .join(&app.db, board, |r| r.join_from(conn, role, who_hash, view.as_deref(), &app.db, Some(&held), || guard.may_add_layer()))
+        .join(&app.db, board, |r| {
+            r.join_from(
+                conn,
+                role,
+                who_hash,
+                view.as_deref(),
+                &app.db,
+                Some(&held),
+                || guard.may_add_layer(),
+            )
+        })
         .await;
     let (room, mut joined) = match joined {
         Ok(j) => j,
         Err(Refused::Unreadable) => {
-            return bye(sock, "busy", "this board can't be opened right now; try again later").await
+            return bye(
+                sock,
+                "busy",
+                "this board can't be opened right now; try again later",
+            )
+            .await
         }
-        Err(Refused::Full) => return bye(sock, "busy", "this board has too many connections").await,
-        Err(Refused::Busy) => return bye(sock, "busy", "the server is at capacity; try again later").await,
+        Err(Refused::Full) => {
+            return bye(sock, "busy", "this board has too many connections").await
+        }
+        Err(Refused::Busy) => {
+            return bye(sock, "busy", "the server is at capacity; try again later").await
+        }
     };
 
     let reason = relay(&app, &room, &mut sock, &mut joined, guard.budget()).await;
@@ -380,7 +474,10 @@ async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
 }
 
 const LOST: (&str, &str) = ("busy", "this board had a storage error; reconnecting");
-const SLOW: (&str, &str) = ("slow", "this connection cannot keep up with this board; reconnecting");
+const SLOW: (&str, &str) = (
+    "slow",
+    "this connection cannot keep up with this board; reconnecting",
+);
 
 /// What a connection may queue of the board's broadcasts while its snapshot
 /// is still being sent. The frames are shared with every other receiver, so
@@ -396,7 +493,8 @@ pub const CATCH_UP_RATE: u64 = 256 * 1024;
 
 /// How long a join may take to send `bytes` of snapshot.
 fn catch_up_time(cfg: &Config, bytes: usize) -> Duration {
-    cfg.catch_up_min + Duration::from_millis((bytes as u64).saturating_mul(1000) / cfg.catch_up_rate.max(1))
+    cfg.catch_up_min
+        + Duration::from_millis((bytes as u64).saturating_mul(1000) / cfg.catch_up_rate.max(1))
 }
 
 /// Whether a broadcast is for this peer.
@@ -555,7 +653,10 @@ async fn janitor(app: Arc<App>) {
             let cutoff = db::now() - i64::from(app.cfg.ttl_days) * 86_400;
             let gone = app.db.sweep(cutoff, skip).await;
             if gone > 0 {
-                eprintln!("wb-relay: deleted {gone} boards not opened for {} days", app.cfg.ttl_days);
+                eprintln!(
+                    "wb-relay: deleted {gone} boards not opened for {} days",
+                    app.cfg.ttl_days
+                );
             }
         }
         n = n.wrapping_add(1);
@@ -608,7 +709,10 @@ pub async fn serve(
         .route("/page_bg.wasm", get(file))
         .route("/app.css", get(file))
         .route("/favicon.svg", get(file))
-        .route("/favicon.ico", get(|| async { plain(StatusCode::NO_CONTENT, "") }))
+        .route(
+            "/favicon.ico",
+            get(|| async { plain(StatusCode::NO_CONTENT, "") }),
+        )
         .route("/api/boards", post(create_board))
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { plain(StatusCode::OK, "ok") }))
@@ -623,4 +727,3 @@ pub async fn serve(
     db.flush().await;
     res
 }
-

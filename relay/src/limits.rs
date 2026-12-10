@@ -60,12 +60,18 @@ pub struct Bucket {
 
 impl Bucket {
     pub fn new(cap: f64, per_sec: f64) -> Bucket {
-        Bucket { tokens: cap, cap, per_sec, at: Instant::now() }
+        Bucket {
+            tokens: cap,
+            cap,
+            per_sec,
+            at: Instant::now(),
+        }
     }
 
     fn refill(&mut self) {
         let now = Instant::now();
-        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() * self.per_sec).min(self.cap);
+        self.tokens =
+            (self.tokens + now.duration_since(self.at).as_secs_f64() * self.per_sec).min(self.cap);
         self.at = now;
     }
 
@@ -192,7 +198,11 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(out: Arc<Mutex<Bucket>>, store: Arc<Mutex<Bucket>>) -> Budget {
-        Budget { heavy: Bucket::new(12.0, 0.5), out, store }
+        Budget {
+            heavy: Bucket::new(12.0, 0.5),
+            out,
+            store,
+        }
     }
 
     /// Take `n` bytes from the reply budget.
@@ -220,7 +230,10 @@ impl IpLimits {
     pub fn new(max_db: u64, ttl_days: u32) -> IpLimits {
         let cap = (max_db / STORE_SHARE) as f64;
         let days = if ttl_days == 0 { 90 } else { ttl_days };
-        IpLimits { inner: Arc::default(), store: (cap, cap / (f64::from(days) * 86_400.0)) }
+        IpLimits {
+            inner: Arc::default(),
+            store: (cap, cap / (f64::from(days) * 86_400.0)),
+        }
     }
 
     pub fn may_create(&self, ip: IpAddr) -> bool {
@@ -241,11 +254,25 @@ impl IpLimits {
             return Err("connecting too often; wait a moment");
         }
         *g.conns.entry(k).or_insert(0) += 1;
-        let out = g.outs.entry(k).or_insert_with(|| Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC)))).clone();
+        let out = g
+            .outs
+            .entry(k)
+            .or_insert_with(|| Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC))))
+            .clone();
         let (cap, per_sec) = self.store;
-        let store = g.stores.entry(k).or_insert_with(|| Arc::new(Mutex::new(Bucket::new(cap, per_sec)))).clone();
+        let store = g
+            .stores
+            .entry(k)
+            .or_insert_with(|| Arc::new(Mutex::new(Bucket::new(cap, per_sec))))
+            .clone();
         let held = g.helds.entry(k).or_default().clone();
-        Ok(IpGuard { inner: self.inner.clone(), key: k, out, store, held })
+        Ok(IpGuard {
+            inner: self.inner.clone(),
+            key: k,
+            out,
+            store,
+            held,
+        })
     }
 
     /// Forget addresses whose bucket has refilled.
@@ -254,7 +281,13 @@ impl IpLimits {
         g.creates.retain(|_, b| !b.full());
         g.joins.retain(|_, b| !b.full());
         g.layers.retain(|_, b| !b.full());
-        let Inner { conns, outs, stores, helds, .. } = &mut *g;
+        let Inner {
+            conns,
+            outs,
+            stores,
+            helds,
+            ..
+        } = &mut *g;
         helds.retain(|k, h| conns.contains_key(k) || h.bytes() > 0);
         outs.retain(|k, b| conns.contains_key(k) || !b.lock().unwrap().full());
         stores.retain(|k, b| conns.contains_key(k) || !b.lock().unwrap().full());
@@ -295,11 +328,32 @@ mod tests {
         let b: IpAddr = "2001:db8:2::1".parse().unwrap();
         let (g1, g2) = (l.connect(a).unwrap(), l.connect(a2).unwrap());
         assert!(g1.budget().store.lock().unwrap().take_n(600.0));
-        assert!(!g2.budget().store.lock().unwrap().take_n(600.0), "shared by the address's connections");
+        assert!(
+            !g2.budget().store.lock().unwrap().take_n(600.0),
+            "shared by the address's connections"
+        );
         drop((g1, g2));
         l.prune();
-        assert!(!l.connect(a).unwrap().budget().store.lock().unwrap().take_n(600.0), "not refilled by reconnecting");
-        assert!(l.connect(b).unwrap().budget().store.lock().unwrap().take_n(1000.0), "another address has its own");
+        assert!(
+            !l.connect(a)
+                .unwrap()
+                .budget()
+                .store
+                .lock()
+                .unwrap()
+                .take_n(600.0),
+            "not refilled by reconnecting"
+        );
+        assert!(
+            l.connect(b)
+                .unwrap()
+                .budget()
+                .store
+                .lock()
+                .unwrap()
+                .take_n(1000.0),
+            "another address has its own"
+        );
     }
 
     #[test]
@@ -333,7 +387,9 @@ mod tests {
     fn connection_slots_are_returned() {
         let l = IpLimits::default();
         let ip: IpAddr = "198.51.100.1".parse().unwrap();
-        let guards: Vec<_> = (0..MAX_CONNS_PER_IP).map(|_| l.connect(ip).unwrap()).collect();
+        let guards: Vec<_> = (0..MAX_CONNS_PER_IP)
+            .map(|_| l.connect(ip).unwrap())
+            .collect();
         assert!(l.connect(ip).is_err());
         drop(guards);
         assert!(l.connect(ip).is_ok());
@@ -346,7 +402,10 @@ mod tests {
         for _ in 0..JOIN_BURST as usize {
             drop(l.connect(ip).unwrap());
         }
-        assert_eq!(l.connect(ip).err(), Some("connecting too often; wait a moment"));
+        assert_eq!(
+            l.connect(ip).err(),
+            Some("connecting too often; wait a moment")
+        );
         assert!(l.connect(IpAddr::from([198, 51, 100, 5])).is_ok());
     }
 
@@ -358,11 +417,17 @@ mod tests {
         let (mut a, mut b) = (g1.budget(), g2.budget());
         let half = (OUT_BURST / 2.0) as usize;
         assert!(a.send(half) && b.send(half));
-        assert!(!a.send(64 * 1024) && !b.send(64 * 1024), "both connections drew on one budget");
+        assert!(
+            !a.send(64 * 1024) && !b.send(64 * 1024),
+            "both connections drew on one budget"
+        );
         drop((a, b, g1, g2));
         l.prune();
         let mut c = l.connect(ip).unwrap().budget();
-        assert!(!c.send(64 * 1024), "a new connection does not get a fresh budget");
+        assert!(
+            !c.send(64 * 1024),
+            "a new connection does not get a fresh budget"
+        );
         let other = IpAddr::from([198, 51, 100, 3]);
         assert!(l.connect(other).unwrap().budget().send(half));
     }
