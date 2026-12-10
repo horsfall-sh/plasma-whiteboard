@@ -1599,7 +1599,7 @@ impl Input {
             if let Some(seg) = h.scene().resolve_with(&it, Some((n, &nd))) {
                 ghosts.push((
                     it.c.clone(),
-                    shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw),
+                    shape::bent_ops(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw),
                 ));
             }
         }
@@ -1877,6 +1877,24 @@ fn shifted(pts: &[f64], dx: f64, dy: f64) -> Vec<f64> {
         .collect()
 }
 
+/// `it` moved by `(dx, dy)`: its points, and a line's bend nodes with them.
+fn shifted_item(it: &Item, dx: f64, dy: f64) -> Item {
+    let sh = match &it.sh {
+        Some(Shape::Line { h, a, b, bends }) if !bends.is_empty() => Some(Shape::Line {
+            h: *h,
+            a: a.clone(),
+            b: b.clone(),
+            bends: bends.iter().map(|&(x, y)| (r5(x + dx), r5(y + dy))).collect(),
+        }),
+        other => other.clone(),
+    };
+    Item {
+        pts: shifted(&it.pts, dx, dy),
+        sh,
+        ..it.clone()
+    }
+}
+
 /// A-247: the group id that binds a box's text to the box. It is the innermost group of both
 /// items, named after the box's node name, so it needs nothing new on the wire: an older page
 /// sees an ordinary group, and a board saved before this loads unchanged.
@@ -1918,8 +1936,13 @@ impl Input {
             }
             let hit = match &s.sh {
                 Some(Shape::Line { .. }) => {
-                    let p = h.scene().seg(&s.id).map(|sg| sg.p);
-                    p.is_some_and(|p| seg_dist(x, y, (p[0], p[1]), (p[2], p[3])) <= m + s.w / 2.0)
+                    let tol = m + s.w / 2.0;
+                    h.scene().seg(&s.id).is_some_and(|sg| {
+                        let mut v = vec![(sg.p[0], sg.p[1])];
+                        v.extend(sg.bends.iter().copied());
+                        v.push((sg.p[2], sg.p[3]));
+                        v.windows(2).any(|w| seg_dist(x, y, w[0], w[1]) <= tol)
+                    })
                 }
                 Some(Shape::Box { .. }) => {
                     let b = h.bbox(&s);
@@ -2642,17 +2665,14 @@ impl Input {
                 continue;
             }
             let it = if self.sel.contains(&it.id) {
-                Item {
-                    pts: shifted(&it.pts, dx, dy),
-                    ..it
-                }
+                shifted_item(&it, dx, dy)
             } else {
                 it
             };
             if let Some(seg) = h.scene().resolve_in(&it, |n| moved.get(n).copied()) {
                 ghosts.push((
                     it.c.clone(),
-                    shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw),
+                    shape::bent_ops(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw),
                 ));
             }
         }
@@ -2758,8 +2778,7 @@ impl Input {
                     .map(|s| Item {
                         id: h.new_id(),
                         q: None,
-                        pts: shifted(&s.pts, dx, dy),
-                        ..s.clone()
+                        ..shifted_item(s, dx, dy)
                     })
                     .collect();
                 self.replace_sel(h, old, new);
@@ -2864,7 +2883,7 @@ impl Input {
                         h: *heads,
                         a: map(a),
                         b: map(b),
-                        bends: bends.clone(),
+                        bends: bends.iter().map(|&(x, y)| (r5(x + d), r5(y + d))).collect(),
                     }
                 }
             });

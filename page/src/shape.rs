@@ -686,12 +686,11 @@ impl Scene {
         let s = self.seg(id)?;
         let m = (head_len(s.w, bw).max(hop_r(s.w, bw)) + line_w(s.w, bw, 0.5)) / bw;
         let [ax, ay, bx, by] = s.p;
-        Some([
-            ax.min(bx) - m,
-            ay.min(by) - m,
-            ax.max(bx) + m,
-            ay.max(by) + m,
-        ])
+        let (mut x0, mut y0, mut x1, mut y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+        for &(x, y) in &s.bends {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        Some([x0 - m, y0 - m, x1 + m, y1 + m])
     }
 }
 
@@ -846,6 +845,21 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
     let (x, y) = at(s1);
     o.push(Op::LineTo(x, y));
     dashed(&mut o, d, lw, bw);
+    heads(&mut o, h, hl, (ax, ay), (dx, dy), (bx, by), (dx, dy));
+    o
+}
+
+/// The arrow heads: the end head points along `(edx, edy)` into `end`, the start head back
+/// along `(sdx, sdy)` out of `start` (both unit directions of the line's own run there).
+fn heads(
+    o: &mut Vec<Op>,
+    h: Heads,
+    hl: f64,
+    start: (f64, f64),
+    sd: (f64, f64),
+    end: (f64, f64),
+    ed: (f64, f64),
+) {
     let head = |o: &mut Vec<Op>, tx: f64, ty: f64, ux: f64, uy: f64| {
         let (bx, by) = (tx - ux * hl, ty - uy * hl);
         let hw = hl * 0.45;
@@ -859,11 +873,69 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
         ]);
     };
     if h.at_end() {
-        head(&mut o, bx, by, dx, dy);
+        head(o, end.0, end.1, ed.0, ed.1);
     }
     if h.at_start() {
-        head(&mut o, ax, ay, -dx, -dy);
+        head(o, start.0, start.1, -sd.0, -sd.1);
     }
+}
+
+/// How round a bend's corner is, in line widths' worth of board px: the corner is cut back by
+/// this far along each side (less on a short side).
+fn corner_r(w: f64, bw: f64) -> f64 {
+    line_w(w, bw, 0.5) * 4.0 + bw * 0.006
+}
+
+/// A bent line (A-251): the ends `p` with the bend nodes `bends` between them (board units),
+/// drawn as one stroke whose corners are rounded, then its heads. No ripples: a bent line
+/// does not hop. With no bends this is [`line_ops`] without hops.
+pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, bw: f64) -> Vec<Op> {
+    if bends.is_empty() {
+        return line_ops(p, w, h, &[], d, bw);
+    }
+    let lw = line_w(w, bw, 0.5);
+    // the polyline, with a node that sits on the one before it dropped
+    let mut v: Vec<(f64, f64)> = vec![(p[0] * bw, p[1] * bw)];
+    for q in bends
+        .iter()
+        .copied()
+        .chain(std::iter::once((p[2], p[3])))
+        .map(|(x, y)| (x * bw, y * bw))
+    {
+        let l = v[v.len() - 1];
+        if (q.0 - l.0).hypot(q.1 - l.1) > 1e-6 {
+            v.push(q);
+        }
+    }
+    let mut o = vec![Op::LineWidth(lw), Op::Begin];
+    if v.len() < 2 {
+        return vec![Op::LineWidth(lw), Op::Begin, Op::Disc(v[0].0, v[0].1, lw / 2.0)];
+    }
+    let unit = |a: (f64, f64), b: (f64, f64)| {
+        let l = (b.0 - a.0).hypot(b.1 - a.1);
+        ((b.0 - a.0) / l, (b.1 - a.1) / l, l)
+    };
+    let hl = head_len(w, bw);
+    let n = v.len();
+    let (d0x, d0y, l0) = unit(v[0], v[1]);
+    let (d1x, d1y, l1) = unit(v[n - 2], v[n - 1]);
+    // the stroke stops inside a head, as on a straight line
+    let cut0 = if h.at_start() { (hl * 0.8).min(l0) } else { 0.0 };
+    let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
+    o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
+    let rad = corner_r(w, bw);
+    for i in 1..n - 1 {
+        let (ix, iy, il) = unit(v[i - 1], v[i]);
+        let (ox, oy, ol) = unit(v[i], v[i + 1]);
+        // at most half of each side, so neighbouring corners never overlap
+        let r = rad.min(il / 2.0).min(ol / 2.0);
+        o.push(Op::LineTo(v[i].0 - ix * r, v[i].1 - iy * r));
+        let (ex, ey) = (v[i].0 + ox * r, v[i].1 + oy * r);
+        o.push(Op::Bezier(v[i].0, v[i].1, v[i].0, v[i].1, ex, ey));
+    }
+    o.push(Op::LineTo(v[n - 1].0 - d1x * cut1, v[n - 1].1 - d1y * cut1));
+    dashed(&mut o, d, lw, bw);
+    heads(&mut o, h, hl, v[0], (d0x, d0y), v[n - 1], (d1x, d1y));
     o
 }
 
@@ -890,10 +962,12 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
             } else {
                 vec![]
             };
-            Some((
-                line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw),
-                scene.bbox(&it.id, bw),
-            ))
+            let ops = if s.bends.is_empty() {
+                line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw)
+            } else {
+                bent_ops(&s.p, &s.bends, s.w, s.h, it.st.d, bw)
+            };
+            Some((ops, scene.bbox(&it.id, bw)))
         }
     }
 }
