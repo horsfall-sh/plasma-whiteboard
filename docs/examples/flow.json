@@ -1,0 +1,19 @@
+{
+  "format": "wb-diagram",
+  "version": 1,
+  "shapes": [
+    {"id": "client", "kind": "rect", "x": 40, "y": 60, "w": 160, "h": 80, "text": "Client"},
+    {"id": "gateway", "kind": "rect", "x": 280, "y": 60, "w": 160, "h": 80, "text": "Gateway"},
+    {"id": "auth", "kind": "ellipse", "x": 520, "y": 20, "w": 160, "h": 80, "text": "Auth"},
+    {"id": "svc", "kind": "rect", "x": 520, "y": 150, "w": 160, "h": 80, "text": "Service"},
+    {"id": "db", "kind": "cylinder", "x": 760, "y": 150, "w": 160, "h": 100, "text": "Database"},
+    {"id": "cache", "kind": "cylinder", "x": 520, "y": 300, "w": 160, "h": 100, "text": "Cache"}
+  ],
+  "connectors": [
+    {"from": "client", "to": "gateway", "head": "end"},
+    {"from": "gateway", "to": "auth", "head": "end", "bend": true},
+    {"from": "gateway", "to": "svc", "head": "end", "bend": true},
+    {"from": "svc", "to": "db", "head": "end"},
+    {"from": "svc", "to": "cache", "head": "both", "dash": "dashed"}
+  ]
+}
