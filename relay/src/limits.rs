@@ -506,4 +506,20 @@ mod tests {
         let other = IpAddr::from([198, 51, 100, 3]);
         assert!(l.connect(other).unwrap().budget().send(half));
     }
+
+    /// The same through `connect`: an address holding connections keeps its held share
+    /// across a flood of other addresses that fills the maps.
+    #[test]
+    fn a_flood_cannot_reset_the_share_of_an_address_with_open_connections() {
+        let l = IpLimits::default();
+        let me = IpAddr::from([192, 168, 1, 1]);
+        let g = l.connect(me).unwrap();
+        assert!(g.held.take(1000, usize::MAX));
+        for n in 0..(MAX_TRACKED as u32 + 500) {
+            let ip = IpAddr::from([10, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
+            let _ = l.connect(ip);
+        }
+        let again = l.connect(me).unwrap();
+        assert_eq!(again.held.bytes(), 1000, "the open connection's share survived");
+    }
 }
