@@ -154,14 +154,20 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
         bar.find(" id=\"selectBtn\"").unwrap(),
         bar.find(" id=\"eraser\"").unwrap(),
     );
+    // A-249: a divider sits above Fill (between Select and Fill), and one closes the run
     assert_eq!(
         bar[from..to].matches("class=\"sep").count(),
-        1,
-        "one separator before the eraser"
+        2,
+        "a divider above Fill and one before the eraser"
+    );
+    let fill = bar.find(" id=\"bucketBtn\"").unwrap();
+    assert!(
+        bar[from..fill].contains("class=\"sep"),
+        "the first is above Fill"
     );
     assert!(
         bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"),
-        "and it is after Delete"
+        "and the last is after Delete"
     );
 }
 
