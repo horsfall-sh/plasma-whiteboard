@@ -9,10 +9,10 @@
 //! the canvases, the text box element) is behind [`Host`], called in the order app.js did, so
 //! each handler's branching is tested with a recording host and no browser.
 
-use crate::geom::{self, r5, ERASER_COLOR, ERASER_INK, ERASER_SCALE, EPS, LINE_HEIGHT, TEXT_SCALE};
-use crate::model::Board;
 use crate::geom::Op;
+use crate::geom::{self, r5, EPS, ERASER_COLOR, ERASER_INK, ERASER_SCALE, LINE_HEIGHT, TEXT_SCALE};
 use crate::guides::{self, Guide};
+use crate::model::Board;
 use crate::proto::{Item, Layer, Out};
 use crate::shape::{self, Anchor, BoxKind, Heads, Hover, Node, Scene, Shape, Style};
 use crate::view::{clamp, js_round, View, MAX_ZOOM, WH, WY};
@@ -69,7 +69,10 @@ pub struct Ptr {
 /// touches, because a finger has no hover. The Pencil's eraser end counts as the eraser.
 pub fn eraser_ring(pen: &Pen, v: &View, e: &Ptr) -> Option<f64> {
     let eraser_end = e.kind == Kind::Pen && (e.button == 5 || e.buttons & 32 != 0);
-    if !pen.edit || !(pen.tool == Tool::Erase || eraser_end) || pen.tool == Tool::Ping && !eraser_end {
+    if !pen.edit
+        || !(pen.tool == Tool::Erase || eraser_end)
+        || pen.tool == Tool::Ping && !eraser_end
+    {
         return None;
     }
     if e.kind == Kind::Touch && e.buttons & 1 == 0 {
@@ -236,23 +239,71 @@ impl Shown {
 /// A shape gesture in progress (board units).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gest {
-    NewBox { pointer: i32, kind: BoxKind, x0: f64, y0: f64, x1: f64, y1: f64 },
-    MoveBox { pointer: i32, old: Item, sx: f64, sy: f64, dx: f64, dy: f64 },
-    Line { pointer: i32, a: End, b: End, shown: Shown },
+    NewBox {
+        pointer: i32,
+        kind: BoxKind,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    MoveBox {
+        pointer: i32,
+        old: Item,
+        sx: f64,
+        sy: f64,
+        dx: f64,
+        dy: f64,
+    },
+    Line {
+        pointer: i32,
+        a: End,
+        b: End,
+        shown: Shown,
+    },
     /// A marquee from empty board; `base` is what was selected before (kept with Shift).
-    Marquee { pointer: i32, base: Vec<String>, x0: f64, y0: f64, x1: f64, y1: f64 },
+    Marquee {
+        pointer: i32,
+        base: Vec<String>,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
     /// The selection being dragged. `corner` is the top-left of its shapes, lines and text,
     /// which is what lands on the grid when snap is on. A selection of handwriting alone has
     /// none, and moves freely. `slop` is how far the pointer must travel before the drag begins
     /// (board units; `TAP_SLOP_PX` for a pen or a finger, nothing for a mouse); it is zero once
     /// the drag has begun.
-    MoveSel { pointer: i32, sx: f64, sy: f64, dx: f64, dy: f64, corner: Option<(f64, f64)>, slop: f64 },
+    MoveSel {
+        pointer: i32,
+        sx: f64,
+        sy: f64,
+        dx: f64,
+        dy: f64,
+        corner: Option<(f64, f64)>,
+        slop: f64,
+    },
     /// A-247: a selected box being resized by a corner. `(fx, fy)` is the opposite corner, which
     /// stays; `bb` is the box as it now stands; `text` is the text bound to the box, if any.
-    ResizeBox { pointer: i32, old: Item, text: Option<Item>, fx: f64, fy: f64, bb: [f64; 4] },
+    ResizeBox {
+        pointer: i32,
+        old: Item,
+        text: Option<Item>,
+        fx: f64,
+        fy: f64,
+        bb: [f64; 4],
+    },
     /// A-247: one end of a selected line being dragged, to a free point or to an anchor.
     /// `fixed` is the other end; `mov` is the end under the pointer; `to_b` says it is end b.
-    LineEnd { pointer: i32, old: Item, to_b: bool, fixed: End, mov: End, dots: Vec<(f64, f64, bool)> },
+    LineEnd {
+        pointer: i32,
+        old: Item,
+        to_b: bool,
+        fixed: End,
+        mov: End,
+        dots: Vec<(f64, f64, bool)>,
+    },
 }
 
 impl Gest {
@@ -401,8 +452,15 @@ fn online_ready(h: &impl Host) -> bool {
 /// The two fingers of a pinch: their midpoint (board-relative px) and their distance.
 fn two(touches: &IndexMap<i32, (f64, f64)>, rect: (f64, f64)) -> (f64, f64, f64) {
     let mut it = touches.values();
-    let (a, b) = (it.next().copied().unwrap_or_default(), it.next().copied().unwrap_or_default());
-    ((a.0 + b.0) / 2.0 - rect.0, (a.1 + b.1) / 2.0 - rect.1, geom::hypot(a.0 - b.0, a.1 - b.1))
+    let (a, b) = (
+        it.next().copied().unwrap_or_default(),
+        it.next().copied().unwrap_or_default(),
+    );
+    (
+        (a.0 + b.0) / 2.0 - rect.0,
+        (a.1 + b.1) / 2.0 - rect.1,
+        geom::hypot(a.0 - b.0, a.1 - b.1),
+    )
 }
 
 impl Input {
@@ -412,12 +470,18 @@ impl Input {
         let v = h.view();
         let (bx, by) = v.board_point(e.x - rect.0, e.y - rect.1);
         let zoom = v.zoom;
-        let Some(s) = h.board().live.get_mut(&cur.id) else { return };
+        let Some(s) = h.board().live.get_mut(&cur.id) else {
+            return;
+        };
         if e.kind == Kind::Touch {
             cur.touch = true;
         }
         let (x, y) = (r5(bx), r5(by));
-        let p = if e.kind == Kind::Pen && e.pressure > 0.0 { js_round(e.pressure * 1000.0) / 1000.0 } else { 0.5 };
+        let p = if e.kind == Kind::Pen && e.pressure > 0.0 {
+            js_round(e.pressure * 1000.0) / 1000.0
+        } else {
+            0.5
+        };
         let n = s.pts.len();
         if n > 0 && (s.pts[n - 3] - x).abs() + (s.pts[n - 2] - y).abs() < 0.0003 / zoom.max(1.0) {
             return; // jitter
@@ -449,7 +513,10 @@ impl Input {
             h.draw_new(&cur.id);
         }
         if cur.sent && !cur.out.is_empty() {
-            h.send(Out::Points { id: cur.id.clone(), pts: std::mem::take(&mut cur.out) });
+            h.send(Out::Points {
+                id: cur.id.clone(),
+                pts: std::mem::take(&mut cur.out),
+            });
         }
     }
 
@@ -475,7 +542,12 @@ impl Input {
         let (mx, my, d) = two(&self.touches, h.rect());
         let v = h.view();
         let k = v.bw * v.zoom;
-        self.pinch = Some(Pinch { d0: if d == 0.0 { 1.0 } else { d }, z0: v.zoom, bx: v.pan_x + mx / k, by: v.pan_y + my / k });
+        self.pinch = Some(Pinch {
+            d0: if d == 0.0 { 1.0 } else { d },
+            z0: v.zoom,
+            bx: v.pan_x + mx / k,
+            by: v.pan_y + my / k,
+        });
     }
 
     /// `pointerdown`. Returns whether to `preventDefault`.
@@ -523,13 +595,19 @@ impl Input {
             || (primary && (viewer || pen.tool == Tool::Move))
         {
             h.capture(e.id);
-            self.drag = Some(Drag { pointer: e.id, x: e.x, y: e.y });
+            self.drag = Some(Drag {
+                pointer: e.id,
+                x: e.x,
+                y: e.y,
+            });
             return true;
         }
         if t == Kind::Mouse && e.button != 0 {
             return true;
         }
-        let Some(color) = pen.color.clone() else { return true };
+        let Some(color) = pen.color.clone() else {
+            return true;
+        };
         if viewer || self.cur.is_some() {
             return true;
         }
@@ -563,7 +641,12 @@ impl Input {
         } else if erase {
             // Which eraser this is rides in its colour: handwriting only, unless the viewer has
             // asked it to reach into shapes as well.
-            if pen.erase_all { ERASER_COLOR } else { ERASER_INK }.to_string()
+            if pen.erase_all {
+                ERASER_COLOR
+            } else {
+                ERASER_INK
+            }
+            .to_string()
         } else {
             color
         };
@@ -578,7 +661,15 @@ impl Input {
         let n = h.net();
         // A ping is drawn here only; it goes out as one message when it ends.
         let sent = !ping && n.online && n.ready;
-        self.cur = Some(Cur { id: id.clone(), pointer: e.id, out: vec![], sent, pen: t == Kind::Pen, ping, touch: false });
+        self.cur = Some(Cur {
+            id: id.clone(),
+            pointer: e.id,
+            out: vec![],
+            sent,
+            pen: t == Kind::Pen,
+            ping,
+            touch: false,
+        });
         h.set_drawing(true);
         if sent {
             h.send(Out::Begin { id, c, w });
@@ -621,7 +712,13 @@ impl Input {
             }
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. }) {
+            if matches!(
+                g,
+                Gest::Marquee { .. }
+                    | Gest::MoveSel { .. }
+                    | Gest::ResizeBox { .. }
+                    | Gest::LineEnd { .. }
+            ) {
                 self.select_move(h, e);
             } else {
                 self.shape_move(h, e);
@@ -651,13 +748,29 @@ impl Input {
         if self.cur.as_ref().is_none_or(|c| c.pointer != pointer) {
             return;
         }
-        let Some(Cur { id, sent, out, touch, ping, .. }) = self.cur.take() else { return };
+        let Some(Cur {
+            id,
+            sent,
+            out,
+            touch,
+            ping,
+            ..
+        }) = self.cur.take()
+        else {
+            return;
+        };
         let v = h.view();
         let (bw, zoom) = (v.bw, v.zoom);
         // Tolerance: a third of a pixel at 100%, never looser when zoomed out.
-        let eps = if touch { 0.3 / (bw * zoom) } else { EPS / zoom.max(1.0) };
+        let eps = if touch {
+            0.3 / (bw * zoom)
+        } else {
+            EPS / zoom.max(1.0)
+        };
         h.set_drawing(false);
-        let Some(s) = h.board().live.get(&id).cloned() else { return };
+        let Some(s) = h.board().live.get(&id).cloned() else {
+            return;
+        };
         if ping {
             h.board().end_live(&id);
             h.redraw_live();
@@ -666,7 +779,10 @@ impl Input {
             return;
         }
         if sent && !out.is_empty() {
-            h.send(Out::Points { id: id.clone(), pts: out });
+            h.send(Out::Points {
+                id: id.clone(),
+                pts: out,
+            });
         }
         h.board().end_live(&id);
         if s.pts.is_empty() {
@@ -677,8 +793,25 @@ impl Input {
             return;
         }
         // Zoomed in, detail is finer: tighten the tolerance to match.
-        let pts = geom::simplify(&if touch { geom::steady(&s.pts, bw * zoom) } else { s.pts }, eps);
-        let f = Item { id: id.clone(), l: h.pen().me, q: None, c: s.c, w: s.w, pts, txt: None, sh: None, st: Default::default() };
+        let pts = geom::simplify(
+            &if touch {
+                geom::steady(&s.pts, bw * zoom)
+            } else {
+                s.pts
+            },
+            eps,
+        );
+        let f = Item {
+            id: id.clone(),
+            l: h.pen().me,
+            q: None,
+            c: s.c,
+            w: s.w,
+            pts,
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        };
         h.insert_stroke(f.clone());
         h.redraw_live();
         h.board().pending.insert(id.clone(), f.clone());
@@ -686,9 +819,22 @@ impl Input {
         // Confirmed by `ok`. If the socket is down or still loading the snapshot, the stroke
         // goes out as `s` when `ready` arrives.
         if sent {
-            h.send(Out::End { id, c: f.c, w: f.w, pts: f.pts });
+            h.send(Out::End {
+                id,
+                c: f.c,
+                w: f.w,
+                pts: f.pts,
+            });
         } else if online_ready(h) {
-            h.send(Out::Stroke { id, c: f.c, w: f.w, pts: f.pts, txt: None, sh: None, st: Default::default() });
+            h.send(Out::Stroke {
+                id,
+                c: f.c,
+                w: f.w,
+                pts: f.pts,
+                txt: None,
+                sh: None,
+                st: Default::default(),
+            });
         }
     }
 
@@ -697,7 +843,10 @@ impl Input {
         if e.kind == Kind::Pen {
             self.pen_at = h.now();
         }
-        if self.touches.shift_remove(&e.id).is_some() && self.pinch.is_some() && self.touches.len() < 2 {
+        if self.touches.shift_remove(&e.id).is_some()
+            && self.pinch.is_some()
+            && self.touches.len() < 2
+        {
             self.pinch = None;
             h.settle_view();
         }
@@ -714,7 +863,13 @@ impl Input {
             return;
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(g, Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. }) {
+            if matches!(
+                g,
+                Gest::Marquee { .. }
+                    | Gest::MoveSel { .. }
+                    | Gest::ResizeBox { .. }
+                    | Gest::LineEnd { .. }
+            ) {
                 self.select_end(h, up);
             } else {
                 self.shape_end(h, up);
@@ -740,7 +895,14 @@ impl Input {
 
     /// `wheel`, not over a panel (the caller checks that and `preventDefault`s).
     pub fn wheel(&self, h: &mut impl Host, w: &Wheel) {
-        let Wheel { dx, dy, line, zoom_key, cx, cy } = *w;
+        let Wheel {
+            dx,
+            dy,
+            line,
+            zoom_key,
+            cx,
+            cy,
+        } = *w;
         let rect = h.rect();
         let k = if line { 16.0 } else { 1.0 };
         if zoom_key {
@@ -786,7 +948,9 @@ impl Input {
         let ed = Editor {
             x,
             y,
-            c: old.as_ref().map_or_else(|| pen.color.clone().unwrap_or_default(), |o| o.c.clone()),
+            c: old
+                .as_ref()
+                .map_or_else(|| pen.color.clone().unwrap_or_default(), |o| o.c.clone()),
             w: old.as_ref().map_or(pen.width * TEXT_SCALE, |o| o.w),
             b: old.as_ref().map_or(pen.style.b, |o| o.st.b),
             i: old.as_ref().map_or(pen.style.i, |o| o.st.i),
@@ -795,7 +959,11 @@ impl Input {
         if let Some(o) = &ed.old {
             h.remove_stroke(&o.id); // shown in the box while it is edited
         }
-        let text = ed.old.as_ref().and_then(|o| o.txt.clone()).unwrap_or_default();
+        let text = ed
+            .old
+            .as_ref()
+            .and_then(|o| o.txt.clone())
+            .unwrap_or_default();
         h.editor_show(&ed, &text);
         self.editor = Some(ed);
     }
@@ -807,7 +975,11 @@ impl Input {
         let txt = clean_text(&h.editor_text());
         h.editor_hide();
         if let Some(old) = &ed.old {
-            if !save || (old.txt.as_deref() == Some(txt.as_str()) && old.st.b == ed.b && old.st.i == ed.i) {
+            if !save
+                || (old.txt.as_deref() == Some(txt.as_str())
+                    && old.st.b == ed.b
+                    && old.st.i == ed.i)
+            {
                 h.insert_stroke(old.clone()); // unchanged: put it back
                 return;
             }
@@ -832,14 +1004,28 @@ impl Input {
         // A-247: a new text from a box's own text box is bound to that box (unless it is
         // as deep in groups as the relay allows, when it stays an ordinary text)
         let mut rebound = None;
-        if let (true, Some(bx)) = (g.is_empty(), bind.and_then(|b| h.board().strokes.iter().find(|s| s.id == b.id).cloned())) {
+        if let (true, Some(bx)) = (
+            g.is_empty(),
+            bind.and_then(|b| h.board().strokes.iter().find(|s| s.id == b.id).cloned()),
+        ) {
             if let Some(Shape::Box { n, .. }) = &bx.sh {
                 let bid = bind_id(n);
                 let mut bg = bx.st.g.clone();
                 if bg.last() != Some(&bid) {
                     if bg.len() < shape::MAX_GROUP_DEPTH {
                         bg.push(bid.clone());
-                        rebound = Some((bx.clone(), Item { id: h.new_id(), q: None, st: Style { g: bg.clone(), ..bx.st.clone() }, ..bx.clone() }));
+                        rebound = Some((
+                            bx.clone(),
+                            Item {
+                                id: h.new_id(),
+                                q: None,
+                                st: Style {
+                                    g: bg.clone(),
+                                    ..bx.st.clone()
+                                },
+                                ..bx.clone()
+                            },
+                        ));
                     } else {
                         bg.clear();
                     }
@@ -847,9 +1033,28 @@ impl Input {
                 g = bg;
             }
         }
-        let st = Style { b: ed.b, i: ed.i, g, ..Style::default() };
-        let mut f = Item { id: id.clone(), l: me, q: None, c: ed.c, w: r5(ed.w), pts: vec![r5(ed.x), r5(ed.y), 0.5], txt: Some(txt), sh: None, st };
-        if let Some(bx) = rebound.clone().map(|r| r.1).or_else(|| Self::bound_box(h, &f)) {
+        let st = Style {
+            b: ed.b,
+            i: ed.i,
+            g,
+            ..Style::default()
+        };
+        let mut f = Item {
+            id: id.clone(),
+            l: me,
+            q: None,
+            c: ed.c,
+            w: r5(ed.w),
+            pts: vec![r5(ed.x), r5(ed.y), 0.5],
+            txt: Some(txt),
+            sh: None,
+            st,
+        };
+        if let Some(bx) = rebound
+            .clone()
+            .map(|r| r.1)
+            .or_else(|| Self::bound_box(h, &f))
+        {
             Self::centre_in(h, &mut f, &bx);
         }
         if let Some((was, nb)) = rebound {
@@ -860,7 +1065,15 @@ impl Input {
         h.board().pending.insert(id.clone(), f.clone());
         h.mine().push(id.clone());
         if online_ready(h) {
-            h.send(Out::Stroke { id, c: f.c, w: f.w, pts: f.pts, txt: f.txt, sh: None, st: f.st });
+            h.send(Out::Stroke {
+                id,
+                c: f.c,
+                w: f.w,
+                pts: f.pts,
+                txt: f.txt,
+                sh: None,
+                st: f.st,
+            });
         }
     }
 
@@ -953,7 +1166,11 @@ impl Input {
             return;
         }
         let me = h.pen().me;
-        let texts: Vec<Item> = self.sel_items(h).into_iter().filter(|s| s.txt.is_some() && s.l == me).collect();
+        let texts: Vec<Item> = self
+            .sel_items(h)
+            .into_iter()
+            .filter(|s| s.txt.is_some() && s.l == me)
+            .collect();
         if !texts.is_empty() && self.gest.is_none() {
             let get = |s: &Item| if bold { s.st.b } else { s.st.i };
             let on = !texts.iter().all(get);
@@ -962,8 +1179,17 @@ impl Input {
                 .filter(|s| get(s) != on)
                 .map(|s| {
                     let mut st = s.st.clone();
-                    if bold { st.b = on } else { st.i = on }
-                    Item { id: h.new_id(), q: None, st, ..s.clone() }
+                    if bold {
+                        st.b = on
+                    } else {
+                        st.i = on
+                    }
+                    Item {
+                        id: h.new_id(),
+                        q: None,
+                        st,
+                        ..s.clone()
+                    }
                 })
                 .collect();
             let old: Vec<Item> = texts.into_iter().filter(|s| get(s) != on).collect();
@@ -1002,9 +1228,19 @@ impl Input {
 
     /// A line end at `(x, y)`: on the anchor it snaps to, if any (never on `except`, the
     /// node the other end is on), with the dots of the shape it is near.
-    fn end_at(&mut self, h: &mut impl Host, x: f64, y: f64, except: Option<&str>) -> (End, Vec<(f64, f64, bool)>) {
+    fn end_at(
+        &mut self,
+        h: &mut impl Host,
+        x: f64,
+        y: f64,
+        except: Option<&str>,
+    ) -> (End, Vec<(f64, f64, bool)>) {
         let (px, now) = (Self::per_px(h), h.now());
-        let Some((n, nd)) = h.scene().top_node(x, y, shape::NEAR_PX * px, except).map(|(n, nd)| (n.to_string(), *nd)) else {
+        let Some((n, nd)) = h
+            .scene()
+            .top_node(x, y, shape::NEAR_PX * px, except)
+            .map(|(n, nd)| (n.to_string(), *nd))
+        else {
             self.hover.step(None, None, now);
             return (End { x, y, at: None }, vec![]);
         };
@@ -1013,11 +1249,22 @@ impl Input {
         self.hover.step(Some(&n), resting, now);
         let exp = self.hover.side_of(&n);
         let on = shape::snap(&nd, exp, x, y, sp, ssp, true);
-        let dots = shape::anchors(&nd, exp).into_iter().map(|(s, t, (ax, ay))| (ax, ay, on == Some((s, t)))).collect();
+        let dots = shape::anchors(&nd, exp)
+            .into_iter()
+            .map(|(s, t, (ax, ay))| (ax, ay, on == Some((s, t))))
+            .collect();
         let end = match on {
             Some((s, t)) => {
                 let (ax, ay) = shape::anchor_point(nd.kind, &nd.bb, s, t);
-                End { x: ax, y: ay, at: Some(Anchor { n, s, t: shape::round_t(t) }) }
+                End {
+                    x: ax,
+                    y: ay,
+                    at: Some(Anchor {
+                        n,
+                        s,
+                        t: shape::round_t(t),
+                    }),
+                }
             }
             None => End { x, y, at: None },
         };
@@ -1037,19 +1284,40 @@ impl Input {
     fn bucket(&mut self, h: &mut impl Host, e: &Ptr, color: &str) {
         let (x, y) = Self::board_at(h, e);
         let me = h.pen().me;
-        let hit = h.board().strokes.iter().rev().find(|s| {
-            s.l == me
-                && matches!(s.sh, Some(Shape::Box { .. }))
-                && shape::norm_box(&s.pts).is_some_and(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
-        }).cloned();
-        let Some(old) = hit.filter(|s| !h.hidden(s.l)) else { return };
+        let hit = h
+            .board()
+            .strokes
+            .iter()
+            .rev()
+            .find(|s| {
+                s.l == me
+                    && matches!(s.sh, Some(Shape::Box { .. }))
+                    && shape::norm_box(&s.pts)
+                        .is_some_and(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
+            })
+            .cloned();
+        let Some(old) = hit.filter(|s| !h.hidden(s.l)) else {
+            return;
+        };
         let c = color.to_ascii_lowercase();
-        let fc = if old.st.fc.as_deref() == Some(c.as_str()) { None } else { shape::rgb(&c).map(|_| c) };
+        let fc = if old.st.fc.as_deref() == Some(c.as_str()) {
+            None
+        } else {
+            shape::rgb(&c).map(|_| c)
+        };
         if fc == old.st.fc {
             return;
         }
         let id = h.new_id();
-        let new = Item { id, q: None, st: Style { fc, ..old.st.clone() }, ..old.clone() };
+        let new = Item {
+            id,
+            q: None,
+            st: Style {
+                fc,
+                ..old.st.clone()
+            },
+            ..old.clone()
+        };
         self.edit(h, vec![old], vec![new]);
     }
 
@@ -1086,7 +1354,14 @@ impl Input {
         }
         let (x, y) = Self::board_at(h, e);
         let (_, dots) = self.end_at(h, x, y, None);
-        self.show(h, (!dots.is_empty()).then(|| Overlay { ghosts: vec![], dots, ..Overlay::default() }));
+        self.show(
+            h,
+            (!dots.is_empty()).then(|| Overlay {
+                ghosts: vec![],
+                dots,
+                ..Overlay::default()
+            }),
+        );
     }
 
     fn shape_down(&mut self, h: &mut impl Host, e: &Ptr, pen: &Pen) {
@@ -1096,9 +1371,25 @@ impl Input {
             Tool::Line => {
                 let (a, dots) = self.end_at(h, x, y, None);
                 let a = Self::snap_end(h, a);
-                let shown = Shown { at: (a.x, a.y), glide: None, dots: dots.clone() };
-                self.gest = Some(Gest::Line { pointer, a: a.clone(), b: a, shown });
-                self.show(h, Some(Overlay { ghosts: vec![], dots, ..Overlay::default() }));
+                let shown = Shown {
+                    at: (a.x, a.y),
+                    glide: None,
+                    dots: dots.clone(),
+                };
+                self.gest = Some(Gest::Line {
+                    pointer,
+                    a: a.clone(),
+                    b: a,
+                    shown,
+                });
+                self.show(
+                    h,
+                    Some(Overlay {
+                        ghosts: vec![],
+                        dots,
+                        ..Overlay::default()
+                    }),
+                );
             }
             Tool::Shape(kind) => {
                 let m = 4.0 * Self::per_px(h);
@@ -1116,10 +1407,24 @@ impl Input {
                     }
                 }
                 self.gest = Some(match hit.filter(|s| !h.hidden(s.l)) {
-                    Some(old) => Gest::MoveBox { pointer, old, sx: x, sy: y, dx: 0.0, dy: 0.0 },
+                    Some(old) => Gest::MoveBox {
+                        pointer,
+                        old,
+                        sx: x,
+                        sy: y,
+                        dx: 0.0,
+                        dy: 0.0,
+                    },
                     None => {
                         let (x, y) = Self::snap(h, x, y);
-                        Gest::NewBox { pointer, kind, x0: x, y0: y, x1: x, y1: y }
+                        Gest::NewBox {
+                            pointer,
+                            kind,
+                            x0: x,
+                            y0: y,
+                            x1: x,
+                            y1: y,
+                        }
                     }
                 });
             }
@@ -1138,50 +1443,100 @@ impl Input {
             self.queue_flush(h);
         }
         let ops = shape::line_ops(&[a.x, a.y, x, y], w, pen.heads, &[], pen.style.d, bw);
-        Overlay { ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)], dots: shown.dots.clone(), ..Overlay::default() }
+        Overlay {
+            ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)],
+            dots: shown.dots.clone(),
+            ..Overlay::default()
+        }
     }
 
     /// An animation frame while a line is being drawn (A-185): its far end is drawn further
     /// along the glide. A pointer move draws it too, so this is what moves it while the
     /// pointer is still.
     fn glide_frame(&mut self, h: &mut impl Host) {
-        let Some(Gest::Line { b, shown, .. }) = &self.gest else { return };
+        let Some(Gest::Line { b, shown, .. }) = &self.gest else {
+            return;
+        };
         if shown.glide.is_none() || shown.at == (b.x, b.y) {
             return;
         }
-        let Some(Gest::Line { pointer, a, b, mut shown }) = self.gest.take() else { return };
+        let Some(Gest::Line {
+            pointer,
+            a,
+            b,
+            mut shown,
+        }) = self.gest.take()
+        else {
+            return;
+        };
         let o = self.line_ghost(h, &a, &b, &mut shown);
-        self.gest = Some(Gest::Line { pointer, a, b, shown });
+        self.gest = Some(Gest::Line {
+            pointer,
+            a,
+            b,
+            shown,
+        });
         self.show(h, Some(o));
     }
 
     fn shape_move(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
-        let Some(mut g) = self.gest.take() else { return };
+        let Some(mut g) = self.gest.take() else {
+            return;
+        };
         let pen = h.pen();
         let bw = h.view().bw;
         let w = h.view().pen_w(pen.width);
         let c = pen.color.clone().unwrap_or_default();
         let o = match &mut g {
-            Gest::NewBox { kind, x0, y0, x1, y1, .. } => {
+            Gest::NewBox {
+                kind,
+                x0,
+                y0,
+                x1,
+                y1,
+                ..
+            } => {
                 (*x1, *y1) = Self::snap(h, x, y);
                 let others = Self::other_boxes(h, &[]);
-                let (q, guides) = guides::snap_corner((*x0, *y0), (*x1, *y1), &others, Self::guide_tol(h));
+                let (q, guides) =
+                    guides::snap_corner((*x0, *y0), (*x1, *y1), &others, Self::guide_tol(h));
                 (*x1, *y1) = q;
                 let bb = [x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)];
-                Overlay { ghosts: vec![(c, shape::box_ops(*kind, &bb, pen.fill, None, pen.style.d, w, bw))], guides, ..Overlay::default() }
+                Overlay {
+                    ghosts: vec![(
+                        c,
+                        shape::box_ops(*kind, &bb, pen.fill, None, pen.style.d, w, bw),
+                    )],
+                    guides,
+                    ..Overlay::default()
+                }
             }
-            Gest::MoveBox { old, sx, sy, dx, dy, .. } => {
+            Gest::MoveBox {
+                old,
+                sx,
+                sy,
+                dx,
+                dy,
+                ..
+            } => {
                 (*dx, *dy) = (x - *sx, y - *sy);
                 let mut gs = vec![];
                 if let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) {
                     (*dx, *dy) = Self::snap_by(h, x0, y0, *dx, *dy);
                     let others = Self::other_boxes(h, &[old.id.clone()]);
-                    let (gx, gy, g) = guides::snap_move([x0 + *dx, y0 + *dy, x1 + *dx, y1 + *dy], &others, Self::guide_tol(h));
+                    let (gx, gy, g) = guides::snap_move(
+                        [x0 + *dx, y0 + *dy, x1 + *dx, y1 + *dy],
+                        &others,
+                        Self::guide_tol(h),
+                    );
                     (*dx, *dy) = (*dx + gx, *dy + gy);
                     gs = g;
                 }
-                Overlay { guides: gs, ..self.move_ghost(h, old, *dx, *dy) }
+                Overlay {
+                    guides: gs,
+                    ..self.move_ghost(h, old, *dx, *dy)
+                }
             }
             Gest::Line { a, b, shown, .. } => {
                 let except = a.at.as_ref().map(|e| e.n.clone());
@@ -1192,7 +1547,10 @@ impl Input {
                 shown.dots = dots;
                 self.line_ghost(h, a, b, shown)
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. } => Overlay::default(),
+            Gest::Marquee { .. }
+            | Gest::MoveSel { .. }
+            | Gest::ResizeBox { .. }
+            | Gest::LineEnd { .. } => Overlay::default(),
         };
         self.gest = Some(g);
         self.show(h, Some(o));
@@ -1201,10 +1559,28 @@ impl Input {
     /// The moved box and every line on it, where they would be.
     fn move_ghost(&self, h: &mut impl Host, old: &Item, dx: f64, dy: f64) -> Overlay {
         let bw = h.view().bw;
-        let Some(Shape::Box { kind, fill, n }) = &old.sh else { return Overlay::default() };
-        let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) else { return Overlay::default() };
-        let nd = Node { kind: *kind, bb: [x0 + dx, y0 + dy, x1 + dx, y1 + dy] };
-        let mut ghosts = vec![(old.c.clone(), shape::box_ops(*kind, &nd.bb, *fill, old.st.fc.as_deref(), old.st.d, old.w, bw))];
+        let Some(Shape::Box { kind, fill, n }) = &old.sh else {
+            return Overlay::default();
+        };
+        let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) else {
+            return Overlay::default();
+        };
+        let nd = Node {
+            kind: *kind,
+            bb: [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
+        };
+        let mut ghosts = vec![(
+            old.c.clone(),
+            shape::box_ops(
+                *kind,
+                &nd.bb,
+                *fill,
+                old.st.fc.as_deref(),
+                old.st.d,
+                old.w,
+                bw,
+            ),
+        )];
         let lines: Vec<Item> = h
             .board()
             .strokes
@@ -1217,10 +1593,16 @@ impl Input {
                 continue;
             }
             if let Some(seg) = h.scene().resolve_with(&it, Some((n, &nd))) {
-                ghosts.push((it.c.clone(), shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw)));
+                ghosts.push((
+                    it.c.clone(),
+                    shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw),
+                ));
             }
         }
-        Overlay { ghosts, ..Overlay::default() }
+        Overlay {
+            ghosts,
+            ..Overlay::default()
+        }
     }
 
     fn shape_end(&mut self, h: &mut impl Host, up: bool) {
@@ -1234,22 +1616,48 @@ impl Input {
         let c = pen.color.clone().unwrap_or_default();
         let pt = |x: f64, y: f64| [r5(x), r5(y), 0.5];
         match g {
-            Gest::NewBox { kind, x0, y0, x1, y1, .. } => {
+            Gest::NewBox {
+                kind,
+                x0,
+                y0,
+                x1,
+                y1,
+                ..
+            } => {
                 if (x1 - x0).abs().max((y1 - y0).abs()) < 4.0 * px {
                     return; // a click, not a drag
                 }
                 let n = h.new_id();
                 let pts = [pt(x0, y0), pt(x1, y1)].concat();
-                let id = self.commit(h, c, w, pts, Shape::Box { kind, fill: pen.fill, n });
+                let id = self.commit(
+                    h,
+                    c,
+                    w,
+                    pts,
+                    Shape::Box {
+                        kind,
+                        fill: pen.fill,
+                        n,
+                    },
+                );
                 self.pick_drawn(h, id);
             }
             Gest::MoveBox { old, dx, dy, .. } => {
                 if dx.abs().max(dy.abs()) < 2.0 * px || old.pts.len() < 6 {
                     return;
                 }
-                let pts = [pt(old.pts[0] + dx, old.pts[1] + dy), pt(old.pts[3] + dx, old.pts[4] + dy)].concat();
+                let pts = [
+                    pt(old.pts[0] + dx, old.pts[1] + dy),
+                    pt(old.pts[3] + dx, old.pts[4] + dy),
+                ]
+                .concat();
                 let id = h.new_id();
-                let moved = Item { id, q: None, pts, ..old.clone() };
+                let moved = Item {
+                    id,
+                    q: None,
+                    pts,
+                    ..old.clone()
+                };
                 self.edit(h, vec![old], vec![moved]);
             }
             Gest::Line { a, b, .. } => {
@@ -1258,21 +1666,52 @@ impl Input {
                 }
                 let pts = [pt(a.x, a.y), pt(b.x, b.y)].concat();
                 // the relay refuses a line with both ends on one shape (end_at never makes one)
-                let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
-                let id = self.commit(h, c, w, pts, Shape::Line { h: pen.heads, a: a.at, b: bt });
+                let bt =
+                    b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
+                let id = self.commit(
+                    h,
+                    c,
+                    w,
+                    pts,
+                    Shape::Line {
+                        h: pen.heads,
+                        a: a.at,
+                        b: bt,
+                    },
+                );
                 self.pick_drawn(h, id);
             }
-            Gest::Marquee { .. } | Gest::MoveSel { .. } | Gest::ResizeBox { .. } | Gest::LineEnd { .. } => {}
+            Gest::Marquee { .. }
+            | Gest::MoveSel { .. }
+            | Gest::ResizeBox { .. }
+            | Gest::LineEnd { .. } => {}
         }
     }
 
     /// A finished shape or line on my layer, sent as one `s`.
-    fn commit(&mut self, h: &mut impl Host, c: String, w: f64, pts: Vec<f64>, sh: Shape) -> Option<String> {
+    fn commit(
+        &mut self,
+        h: &mut impl Host,
+        c: String,
+        w: f64,
+        pts: Vec<f64>,
+        sh: Shape,
+    ) -> Option<String> {
         let me = h.pen().me;
         me?;
         let st = h.pen().style.clone();
         let id = h.new_id();
-        let f = Item { id: id.clone(), l: me, q: None, c, w, pts, txt: None, sh: Some(sh), st };
+        let f = Item {
+            id: id.clone(),
+            l: me,
+            q: None,
+            c,
+            w,
+            pts,
+            txt: None,
+            sh: Some(sh),
+            st,
+        };
         self.change(h, &[], vec![f]);
         h.mine().push(id.clone());
         Some(id)
@@ -1299,10 +1738,19 @@ impl Input {
         let ids: Vec<String> = new.iter().map(|n| n.id.clone()).collect();
         self.change(h, &gone, new);
         // the step goes under its last new id, or a fresh key when it only removes
-        let key = ids.last().cloned().unwrap_or_else(|| format!("~{}", h.new_id()));
+        let key = ids
+            .last()
+            .cloned()
+            .unwrap_or_else(|| format!("~{}", h.new_id()));
         // `mine` keeps the old ids below the step: undo renames them when it puts them back,
         // and they stand for themselves again if the relay refuses the change
-        self.steps.insert(key.clone(), Step { gone: old, new: ids });
+        self.steps.insert(
+            key.clone(),
+            Step {
+                gone: old,
+                new: ids,
+            },
+        );
         h.mine().push(key);
     }
 
@@ -1336,9 +1784,15 @@ impl Input {
     /// Undo one step: its new items go and its old ones come back, as one change. `false`
     /// when there is nothing left of it to undo (its items were refused or deleted).
     fn undo_step(&mut self, h: &mut impl Host, step: Step) -> bool {
-        let live: Vec<String> = step.new.iter().filter(|id| h.board().has(id)).cloned().collect();
+        let live: Vec<String> = step
+            .new
+            .iter()
+            .filter(|id| h.board().has(id))
+            .cloned()
+            .collect();
         // refused: the relay gave the old items back already
-        let refused = (!step.new.is_empty() && live.is_empty()) || step.gone.iter().any(|g| h.board().has(&g.id));
+        let refused = (!step.new.is_empty() && live.is_empty())
+            || step.gone.iter().any(|g| h.board().has(&g.id));
         if refused {
             return false;
         }
@@ -1397,13 +1851,25 @@ const DOUBLE_MS: f64 = 400.0;
 fn seg_dist(x: f64, y: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l = dx * dx + dy * dy;
-    let t = if l == 0.0 { 0.0 } else { (((x - a.0) * dx + (y - a.1) * dy) / l).clamp(0.0, 1.0) };
+    let t = if l == 0.0 {
+        0.0
+    } else {
+        (((x - a.0) * dx + (y - a.1) * dy) / l).clamp(0.0, 1.0)
+    };
     (x - a.0 - t * dx).hypot(y - a.1 - t * dy)
 }
 
 /// `pts` (x, y, p triples) moved by `(dx, dy)`.
 fn shifted(pts: &[f64], dx: f64, dy: f64) -> Vec<f64> {
-    pts.chunks(3).flat_map(|c| [r5(c[0] + dx), r5(c.get(1).copied().unwrap_or(0.0) + dy), c.get(2).copied().unwrap_or(0.5)]).collect()
+    pts.chunks(3)
+        .flat_map(|c| {
+            [
+                r5(c[0] + dx),
+                r5(c.get(1).copied().unwrap_or(0.0) + dy),
+                c.get(2).copied().unwrap_or(0.5),
+            ]
+        })
+        .collect()
 }
 
 /// A-247: the group id that binds a box's text to the box. It is the innermost group of both
@@ -1459,7 +1925,12 @@ impl Input {
                     x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]
                 }
                 None => {
-                    let xy: Vec<(f64, f64)> = s.pts.chunks(3).filter(|c| c.len() >= 2).map(|c| (c[0], c[1])).collect();
+                    let xy: Vec<(f64, f64)> = s
+                        .pts
+                        .chunks(3)
+                        .filter(|c| c.len() >= 2)
+                        .map(|c| (c[0], c[1]))
+                        .collect();
                     let tol = m + s.w / 2.0;
                     match xy.len() {
                         0 => false,
@@ -1478,8 +1949,18 @@ impl Input {
     /// Every one of my items in the unit `u` (a group id or an item id).
     fn members(h: &mut impl Host, u: &str) -> Vec<String> {
         let me = h.pen().me;
-        let all: Vec<Item> = h.board().strokes.iter().filter(|s| s.l == me).cloned().collect();
-        let mut ids: Vec<String> = all.iter().filter(|s| s.st.g.iter().any(|g| g == u)).map(|s| s.id.clone()).collect();
+        let all: Vec<Item> = h
+            .board()
+            .strokes
+            .iter()
+            .filter(|s| s.l == me)
+            .cloned()
+            .collect();
+        let mut ids: Vec<String> = all
+            .iter()
+            .filter(|s| s.st.g.iter().any(|g| g == u))
+            .map(|s| s.id.clone())
+            .collect();
         if ids.is_empty() && all.iter().any(|s| s.id == u) {
             ids.push(u.to_string());
         }
@@ -1488,7 +1969,12 @@ impl Input {
 
     /// The selected items still on the board, in board order.
     fn sel_items(&self, h: &mut impl Host) -> Vec<Item> {
-        h.board().strokes.iter().filter(|s| self.sel.contains(&s.id)).cloned().collect()
+        h.board()
+            .strokes
+            .iter()
+            .filter(|s| self.sel.contains(&s.id))
+            .cloned()
+            .collect()
     }
 
     /// The top-left of the selection's shapes, lines and text: box corners, line ends and the
@@ -1526,7 +2012,13 @@ impl Input {
     /// A-247: the rectangles of every box on the board except those in `skip`: what guides
     /// line up against.
     fn other_boxes(h: &mut impl Host, skip: &[String]) -> Vec<[f64; 4]> {
-        h.board().strokes.iter().filter(|s| !skip.contains(&s.id)).filter(|s| matches!(s.sh, Some(Shape::Box { .. }))).filter_map(|s| shape::norm_box(&s.pts)).collect()
+        h.board()
+            .strokes
+            .iter()
+            .filter(|s| !skip.contains(&s.id))
+            .filter(|s| matches!(s.sh, Some(Shape::Box { .. })))
+            .filter_map(|s| shape::norm_box(&s.pts))
+            .collect()
     }
 
     /// The rectangle round the selection (line ends, boxes, text, ink), board units.
@@ -1535,7 +2027,12 @@ impl Input {
         for s in self.sel_items(h) {
             let b = match &s.sh {
                 Some(Shape::Line { .. }) => match h.scene().seg(&s.id).map(|sg| sg.p) {
-                    Some(p) => [p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3])],
+                    Some(p) => [
+                        p[0].min(p[2]),
+                        p[1].min(p[3]),
+                        p[0].max(p[2]),
+                        p[1].max(p[3]),
+                    ],
                     None => h.bbox(&s),
                 },
                 // a box is its drawn rectangle, not its padded bounds: the guides compare edges
@@ -1544,7 +2041,12 @@ impl Input {
             };
             bb = Some(match bb {
                 None => b,
-                Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+                Some(a) => [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ],
             });
         }
         bb
@@ -1557,22 +2059,39 @@ impl Input {
         for s in &items {
             let b = match &s.sh {
                 Some(Shape::Line { .. }) => match h.scene().seg(&s.id).map(|sg| sg.p) {
-                    Some(p) => [p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3])],
+                    Some(p) => [
+                        p[0].min(p[2]),
+                        p[1].min(p[3]),
+                        p[0].max(p[2]),
+                        p[1].max(p[3]),
+                    ],
                     None => h.bbox(s),
                 },
                 _ => h.bbox(s),
             };
             bb = Some(match bb {
                 None => b,
-                Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+                Some(a) => [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ],
             });
         }
         let units = self.units(&items);
         let can_group = units.len() >= 2;
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
         h.sel_changed(can_group, can_ungroup, !items.is_empty());
-        let o = Overlay { sel: if extra.ghosts.is_empty() { bb } else { None }, ..extra };
-        let empty = o.ghosts.is_empty() && o.dots.is_empty() && o.sel.is_none() && o.marquee.is_none() && o.guides.is_empty();
+        let o = Overlay {
+            sel: if extra.ghosts.is_empty() { bb } else { None },
+            ..extra
+        };
+        let empty = o.ghosts.is_empty()
+            && o.dots.is_empty()
+            && o.sel.is_none()
+            && o.marquee.is_none()
+            && o.guides.is_empty();
         self.show(h, (!empty).then_some(o));
     }
 
@@ -1602,10 +2121,18 @@ impl Input {
     /// A-247: open the text box of box `bx`. The text bound to the box is edited; else a new
     /// text starts centred in it, and is bound to the box when it is saved.
     fn box_text(&mut self, h: &mut impl Host, bx: &Item) {
-        let (Some(bb), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else { return };
+        let (Some(bb), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else {
+            return;
+        };
         let me = h.pen().me;
         let bid = bind_id(n);
-        let bound = h.board().strokes.iter().rev().find(|s| s.txt.is_some() && s.l == me && s.st.g.last() == Some(&bid)).cloned();
+        let bound = h
+            .board()
+            .strokes
+            .iter()
+            .rev()
+            .find(|s| s.txt.is_some() && s.l == me && s.st.g.last() == Some(&bid))
+            .cloned();
         if let Some(t) = bound.filter(|t| !h.hidden(t.l)) {
             let [ax, ay] = [t.pts.first(), t.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
             self.open_editor(h, ax, ay, Some(t));
@@ -1622,27 +2149,46 @@ impl Input {
     fn bound_box(h: &mut impl Host, t: &Item) -> Option<Item> {
         let node = t.st.g.last()?.strip_prefix(BIND_PREFIX)?.to_string();
         let me = h.pen().me;
-        h.board().strokes.iter().rev().find(|s| s.l == me && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str())).cloned()
+        h.board()
+            .strokes
+            .iter()
+            .rev()
+            .find(|s| s.l == me && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str()))
+            .cloned()
     }
 
     /// Move text `t` so that its centre is the centre of box `bx`.
     fn centre_in(h: &mut impl Host, t: &mut Item, bx: &Item) {
-        let Some(bb) = shape::norm_box(&bx.pts) else { return };
+        let Some(bb) = shape::norm_box(&bx.pts) else {
+            return;
+        };
         let b = h.bbox(t);
-        let (dx, dy) = ((bb[0] + bb[2]) / 2.0 - (b[0] + b[2]) / 2.0, (bb[1] + bb[3]) / 2.0 - (b[1] + b[3]) / 2.0);
+        let (dx, dy) = (
+            (bb[0] + bb[2]) / 2.0 - (b[0] + b[2]) / 2.0,
+            (bb[1] + bb[3]) / 2.0 - (b[1] + b[3]) / 2.0,
+        );
         t.pts = shifted(&t.pts, dx, dy);
     }
 
     /// A-247: the single selected box (and its bound text, if that is selected too) when
     /// `(x, y)` is on one of the box's corners: the box, its text, and the opposite corner.
-    fn resize_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, Option<Item>, f64, f64)> {
+    fn resize_hit(
+        &self,
+        h: &mut impl Host,
+        x: f64,
+        y: f64,
+    ) -> Option<(Item, Option<Item>, f64, f64)> {
         let items = self.sel_items(h);
-        let mut boxes = items.iter().filter(|s| matches!(s.sh, Some(Shape::Box { .. })));
+        let mut boxes = items
+            .iter()
+            .filter(|s| matches!(s.sh, Some(Shape::Box { .. })));
         let bx = boxes.next()?.clone();
         if boxes.next().is_some() {
             return None;
         }
-        let Some(Shape::Box { n, .. }) = &bx.sh else { return None };
+        let Some(Shape::Box { n, .. }) = &bx.sh else {
+            return None;
+        };
         let bid = bind_id(n);
         let mut text = None;
         for s in items.iter().filter(|s| s.id != bx.id) {
@@ -1658,10 +2204,15 @@ impl Input {
         }
         let [x0, y0, x1, y1] = shape::norm_box(&bx.pts)?;
         let r = 10.0 * Self::per_px(h);
-        [(x0, y0, x1, y1), (x1, y0, x0, y1), (x0, y1, x1, y0), (x1, y1, x0, y0)]
-            .into_iter()
-            .find(|(cx, cy, ..)| (x - cx).hypot(y - cy) <= r)
-            .map(|(_, _, fx, fy)| (bx, text, fx, fy))
+        [
+            (x0, y0, x1, y1),
+            (x1, y0, x0, y1),
+            (x0, y1, x1, y0),
+            (x1, y1, x0, y0),
+        ]
+        .into_iter()
+        .find(|(cx, cy, ..)| (x - cx).hypot(y - cy) <= r)
+        .map(|(_, _, fx, fy)| (bx, text, fx, fy))
     }
 
     /// A-247: the one selected line when `(x, y)` is on one of its ends: the line, whether it is
@@ -1669,14 +2220,24 @@ impl Input {
     fn line_end_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, bool, End, End)> {
         let items = self.sel_items(h);
         let [ln] = items.as_slice() else { return None };
-        let Some(Shape::Line { a, b, .. }) = &ln.sh else { return None };
+        let Some(Shape::Line { a, b, .. }) = &ln.sh else {
+            return None;
+        };
         if ln.l != h.pen().me || h.hidden(ln.l) {
             return None;
         }
         let p = h.scene().seg(&ln.id)?.p;
         let r = 10.0 * Self::per_px(h);
-        let ea = End { x: p[0], y: p[1], at: a.clone() };
-        let eb = End { x: p[2], y: p[3], at: b.clone() };
+        let ea = End {
+            x: p[0],
+            y: p[1],
+            at: a.clone(),
+        };
+        let eb = End {
+            x: p[2],
+            y: p[3],
+            at: b.clone(),
+        };
         if (x - eb.x).hypot(y - eb.y) <= r {
             Some((ln.clone(), true, ea, eb))
         } else if (x - ea.x).hypot(y - ea.y) <= r {
@@ -1693,12 +2254,26 @@ impl Input {
         if let Some((old, text, fx, fy)) = self.resize_hit(h, x, y) {
             let bb = shape::norm_box(&old.pts).unwrap_or_default();
             self.last_click = None;
-            self.gest = Some(Gest::ResizeBox { pointer, old, text, fx, fy, bb });
+            self.gest = Some(Gest::ResizeBox {
+                pointer,
+                old,
+                text,
+                fx,
+                fy,
+                bb,
+            });
             return;
         }
         if let Some((old, to_b, fixed, mov)) = self.line_end_hit(h, x, y) {
             self.last_click = None;
-            self.gest = Some(Gest::LineEnd { pointer, old, to_b, fixed, mov, dots: vec![] });
+            self.gest = Some(Gest::LineEnd {
+                pointer,
+                old,
+                to_b,
+                fixed,
+                mov,
+                dots: vec![],
+            });
             return;
         }
         let Some(hit) = Self::pick(h, x, y) else {
@@ -1708,23 +2283,40 @@ impl Input {
                 self.group_path.clear();
             }
             self.last_click = None;
-            self.gest = Some(Gest::Marquee { pointer, base, x0: x, y0: y, x1: x, y1: y });
+            self.gest = Some(Gest::Marquee {
+                pointer,
+                base,
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+            });
             return self.show_sel(h, Overlay::default());
         };
         // a click outside the entered group leaves it
         if unit_of(&hit, &self.group_path).is_none() {
             self.group_path.clear();
         }
-        let double = self.last_click.as_ref().is_some_and(|(t, id)| now - t < DOUBLE_MS && *id == hit.id);
+        let double = self
+            .last_click
+            .as_ref()
+            .is_some_and(|(t, id)| now - t < DOUBLE_MS && *id == hit.id);
         self.last_click = Some((now, hit.id.clone()));
         let mut unit = unit_of(&hit, &self.group_path).unwrap_or_else(|| hit.id.clone());
         let is_box = matches!(hit.sh, Some(Shape::Box { .. }));
-        if double && (unit == hit.id || is_bind(&unit)) && (is_box || (hit.txt.is_some() && is_bind(&unit))) {
+        if double
+            && (unit == hit.id || is_bind(&unit))
+            && (is_box || (hit.txt.is_some() && is_bind(&unit)))
+        {
             // A-247: a double-click on a box (or on its text) opens that box's own text box
             self.last_click = None;
             self.sel = Self::members(h, &unit);
             self.show_sel(h, Overlay::default());
-            let bx = if is_box { Some(hit.clone()) } else { Self::bound_box(h, &hit) };
+            let bx = if is_box {
+                Some(hit.clone())
+            } else {
+                Self::bound_box(h, &hit)
+            };
             if let Some(bx) = bx {
                 self.box_text(h, &bx);
             }
@@ -1741,7 +2333,11 @@ impl Input {
             if ids.iter().all(|i| self.sel.contains(i)) {
                 self.sel.retain(|i| !ids.contains(i));
             } else {
-                self.sel.extend(ids.into_iter().filter(|i| !self.sel.contains(i)).collect::<Vec<_>>());
+                self.sel.extend(
+                    ids.into_iter()
+                        .filter(|i| !self.sel.contains(i))
+                        .collect::<Vec<_>>(),
+                );
             }
             return self.show_sel(h, Overlay::default());
         } else if !self.sel.contains(&hit.id) {
@@ -1749,16 +2345,37 @@ impl Input {
         }
         let corner = self.sel_corner(h);
         // a mouse click keeps still; a pen or a finger rolls as it taps (A-185)
-        let slop = if e.kind == Kind::Mouse { 0.0 } else { TAP_SLOP_PX * Self::per_px(h) };
-        self.gest = Some(Gest::MoveSel { pointer, sx: x, sy: y, dx: 0.0, dy: 0.0, corner, slop });
+        let slop = if e.kind == Kind::Mouse {
+            0.0
+        } else {
+            TAP_SLOP_PX * Self::per_px(h)
+        };
+        self.gest = Some(Gest::MoveSel {
+            pointer,
+            sx: x,
+            sy: y,
+            dx: 0.0,
+            dy: 0.0,
+            corner,
+            slop,
+        });
         self.show_sel(h, Overlay::default());
     }
 
     fn select_move(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
-        let Some(mut g) = self.gest.take() else { return };
+        let Some(mut g) = self.gest.take() else {
+            return;
+        };
         let extra = match &mut g {
-            Gest::Marquee { base, x0, y0, x1, y1, .. } => {
+            Gest::Marquee {
+                base,
+                x0,
+                y0,
+                x1,
+                y1,
+                ..
+            } => {
                 (*x1, *y1) = (x, y);
                 let r = [x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)];
                 self.sel = base.clone();
@@ -1767,9 +2384,20 @@ impl Input {
                         self.sel.push(id);
                     }
                 }
-                Overlay { marquee: Some(r), ..Overlay::default() }
+                Overlay {
+                    marquee: Some(r),
+                    ..Overlay::default()
+                }
             }
-            Gest::MoveSel { sx, sy, dx, dy, corner, slop, .. } => {
+            Gest::MoveSel {
+                sx,
+                sy,
+                dx,
+                dy,
+                corner,
+                slop,
+                ..
+            } => {
                 let (mx, my) = (x - *sx, y - *sy);
                 if mx.hypot(my) < *slop {
                     // still a tap: nothing moves, and no ghost is drawn
@@ -1784,14 +2412,28 @@ impl Input {
                     let mut gs = vec![];
                     if let Some([a, b, c, d]) = self.sel_rect(h) {
                         let others = Self::other_boxes(h, &self.sel);
-                        let (gx, gy, g) = guides::snap_move([a + *dx, b + *dy, c + *dx, d + *dy], &others, Self::guide_tol(h));
+                        let (gx, gy, g) = guides::snap_move(
+                            [a + *dx, b + *dy, c + *dx, d + *dy],
+                            &others,
+                            Self::guide_tol(h),
+                        );
                         (*dx, *dy) = (*dx + gx, *dy + gy);
                         gs = g;
                     }
-                    Overlay { guides: gs, ..self.sel_ghost(h, *dx, *dy) }
+                    Overlay {
+                        guides: gs,
+                        ..self.sel_ghost(h, *dx, *dy)
+                    }
                 }
             }
-            Gest::LineEnd { old, to_b, fixed, mov, dots, .. } => {
+            Gest::LineEnd {
+                old,
+                to_b,
+                fixed,
+                mov,
+                dots,
+                ..
+            } => {
                 let except = fixed.at.as_ref().map(|a| a.n.clone());
                 let (end, d) = self.end_at(h, x, y, except.as_deref());
                 *mov = Self::snap_end(h, end);
@@ -1801,17 +2443,46 @@ impl Input {
                     Some(Shape::Line { h, .. }) => *h,
                     _ => Heads::End,
                 };
-                let p = if *to_b { [fixed.x, fixed.y, mov.x, mov.y] } else { [mov.x, mov.y, fixed.x, fixed.y] };
-                Overlay { ghosts: vec![(old.c.clone(), shape::line_ops(&p, w, heads, &[], old.st.d, bwid))], dots: dots.clone(), ..Overlay::default() }
+                let p = if *to_b {
+                    [fixed.x, fixed.y, mov.x, mov.y]
+                } else {
+                    [mov.x, mov.y, fixed.x, fixed.y]
+                };
+                Overlay {
+                    ghosts: vec![(
+                        old.c.clone(),
+                        shape::line_ops(&p, w, heads, &[], old.st.d, bwid),
+                    )],
+                    dots: dots.clone(),
+                    ..Overlay::default()
+                }
             }
-            Gest::ResizeBox { old, fx, fy, bb, .. } => {
+            Gest::ResizeBox {
+                old, fx, fy, bb, ..
+            } => {
                 let (px, py) = Self::snap(h, x, y);
                 let others = Self::other_boxes(h, &[old.id.clone()]);
-                let ((px, py), guides) = guides::snap_corner((*fx, *fy), (px, py), &others, Self::guide_tol(h));
+                let ((px, py), guides) =
+                    guides::snap_corner((*fx, *fy), (px, py), &others, Self::guide_tol(h));
                 *bb = [fx.min(px), fy.min(py), fx.max(px), fy.max(py)];
                 let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
                 match &old.sh {
-                    Some(Shape::Box { kind, fill, .. }) => Overlay { ghosts: vec![(old.c.clone(), shape::box_ops(*kind, bb, *fill, old.st.fc.as_deref(), old.st.d, w, bwid))], guides, ..Overlay::default() },
+                    Some(Shape::Box { kind, fill, .. }) => Overlay {
+                        ghosts: vec![(
+                            old.c.clone(),
+                            shape::box_ops(
+                                *kind,
+                                bb,
+                                *fill,
+                                old.st.fc.as_deref(),
+                                old.st.d,
+                                w,
+                                bwid,
+                            ),
+                        )],
+                        guides,
+                        ..Overlay::default()
+                    },
                     _ => Overlay::default(),
                 }
             }
@@ -1831,10 +2502,17 @@ impl Input {
             if !Self::pickable(h, s, me) {
                 continue;
             }
-            let Some(u) = unit_of(s, &self.group_path) else { continue };
+            let Some(u) = unit_of(s, &self.group_path) else {
+                continue;
+            };
             let b = match &s.sh {
                 Some(Shape::Line { .. }) => match h.scene().seg(&s.id).map(|sg| sg.p) {
-                    Some(p) => [p[0].min(p[2]), p[1].min(p[3]), p[0].max(p[2]), p[1].max(p[3])],
+                    Some(p) => [
+                        p[0].min(p[2]),
+                        p[1].min(p[3]),
+                        p[0].max(p[2]),
+                        p[1].max(p[3]),
+                    ],
                     None => continue,
                 },
                 _ => h.bbox(s),
@@ -1864,15 +2542,34 @@ impl Input {
         for s in &items {
             match &s.sh {
                 Some(Shape::Box { kind, fill, n }) => {
-                    let Some([x0, y0, x1, y1]) = shape::norm_box(&s.pts) else { continue };
-                    let nd = Node { kind: *kind, bb: [x0 + dx, y0 + dy, x1 + dx, y1 + dy] };
-                    ghosts.push((s.c.clone(), shape::box_ops(*kind, &nd.bb, *fill, s.st.fc.as_deref(), s.st.d, s.w, bw)));
+                    let Some([x0, y0, x1, y1]) = shape::norm_box(&s.pts) else {
+                        continue;
+                    };
+                    let nd = Node {
+                        kind: *kind,
+                        bb: [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
+                    };
+                    ghosts.push((
+                        s.c.clone(),
+                        shape::box_ops(*kind, &nd.bb, *fill, s.st.fc.as_deref(), s.st.d, s.w, bw),
+                    ));
                     moved.insert(n.clone(), nd);
                 }
                 Some(Shape::Line { .. }) => {}
                 None if s.txt.is_some() => {
                     let b = h.bbox(s);
-                    ghosts.push((s.c.clone(), shape::box_ops(BoxKind::Rect, &[b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy], false, None, shape::Dash::Solid, 0.001, bw)));
+                    ghosts.push((
+                        s.c.clone(),
+                        shape::box_ops(
+                            BoxKind::Rect,
+                            &[b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy],
+                            false,
+                            None,
+                            shape::Dash::Solid,
+                            0.001,
+                            bw,
+                        ),
+                    ));
                 }
                 None => ghosts.push((s.c.clone(), geom::full(&shifted(&s.pts, dx, dy), s.w, bw))),
             }
@@ -1881,19 +2578,37 @@ impl Input {
             .board()
             .strokes
             .iter()
-            .filter(|s| s.sh.as_ref().is_some_and(|sh| sh.is_line() && (self.sel.contains(&s.id) || moved.keys().any(|n| sh.touches(n)))))
+            .filter(|s| {
+                s.sh.as_ref().is_some_and(|sh| {
+                    sh.is_line()
+                        && (self.sel.contains(&s.id) || moved.keys().any(|n| sh.touches(n)))
+                })
+            })
             .cloned()
             .collect();
         for it in lines {
             if h.hidden(it.l) {
                 continue;
             }
-            let it = if self.sel.contains(&it.id) { Item { pts: shifted(&it.pts, dx, dy), ..it } } else { it };
+            let it = if self.sel.contains(&it.id) {
+                Item {
+                    pts: shifted(&it.pts, dx, dy),
+                    ..it
+                }
+            } else {
+                it
+            };
             if let Some(seg) = h.scene().resolve_in(&it, |n| moved.get(n).copied()) {
-                ghosts.push((it.c.clone(), shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw)));
+                ghosts.push((
+                    it.c.clone(),
+                    shape::line_ops(&seg.p, seg.w, seg.h, &[], it.st.d, bw),
+                ));
             }
         }
-        Overlay { ghosts, ..Overlay::default() }
+        Overlay {
+            ghosts,
+            ..Overlay::default()
+        }
     }
 
     fn select_end(&mut self, h: &mut impl Host, up: bool) {
@@ -1901,14 +2616,26 @@ impl Input {
         if let (Some(Gest::ResizeBox { old, text, bb, .. }), true) = (g.clone(), up) {
             let px = Self::per_px(h);
             let was = shape::norm_box(&old.pts).unwrap_or(bb);
-            let moved = bb.iter().zip(was.iter()).any(|(a, b)| (a - b).abs() >= 2.0 * px);
+            let moved = bb
+                .iter()
+                .zip(was.iter())
+                .any(|(a, b)| (a - b).abs() >= 2.0 * px);
             if moved && bb[2] - bb[0] >= 4.0 * px && bb[3] - bb[1] >= 4.0 * px {
                 let pts = vec![r5(bb[0]), r5(bb[1]), 0.5, r5(bb[2]), r5(bb[3]), 0.5];
-                let nb = Item { id: h.new_id(), q: None, pts, ..old.clone() };
+                let nb = Item {
+                    id: h.new_id(),
+                    q: None,
+                    pts,
+                    ..old.clone()
+                };
                 let mut olds = vec![old];
                 let mut news = vec![nb.clone()];
                 if let Some(t) = text {
-                    let mut nt = Item { id: h.new_id(), q: None, ..t.clone() };
+                    let mut nt = Item {
+                        id: h.new_id(),
+                        q: None,
+                        ..t.clone()
+                    };
                     Self::centre_in(h, &mut nt, &nb);
                     olds.push(t);
                     news.push(nt);
@@ -1917,23 +2644,55 @@ impl Input {
             }
             return self.show_sel(h, Overlay::default());
         }
-        if let (Some(Gest::LineEnd { old, to_b, fixed, mov, .. }), true) = (g.clone(), up) {
+        if let (
+            Some(Gest::LineEnd {
+                old,
+                to_b,
+                fixed,
+                mov,
+                ..
+            }),
+            true,
+        ) = (g.clone(), up)
+        {
             let px = Self::per_px(h);
             let (a, b) = if to_b { (fixed, mov) } else { (mov, fixed) };
-            let was: Vec<f64> = [0, 1, 3, 4].iter().map(|i| old.pts.get(*i).copied().unwrap_or(0.0)).collect();
-            let moved = (if to_b { (was[2] - b.x).hypot(was[3] - b.y) } else { (was[0] - a.x).hypot(was[1] - a.y) }) >= 2.0 * px;
+            let was: Vec<f64> = [0, 1, 3, 4]
+                .iter()
+                .map(|i| old.pts.get(*i).copied().unwrap_or(0.0))
+                .collect();
+            let moved = (if to_b {
+                (was[2] - b.x).hypot(was[3] - b.y)
+            } else {
+                (was[0] - a.x).hypot(was[1] - a.y)
+            }) >= 2.0 * px;
             let same_anchor = |o: &Option<Anchor>, n: &Option<Anchor>| o == n;
             let (oa, ob) = match &old.sh {
                 Some(Shape::Line { a, b, .. }) => (a.clone(), b.clone()),
                 _ => (None, None),
             };
-            let repointed = if to_b { !same_anchor(&ob, &b.at) } else { !same_anchor(&oa, &a.at) };
+            let repointed = if to_b {
+                !same_anchor(&ob, &b.at)
+            } else {
+                !same_anchor(&oa, &a.at)
+            };
             if (moved || repointed) && (b.x - a.x).hypot(b.y - a.y) >= 4.0 * px {
                 // the relay refuses a line with both ends on one shape
-                let bt = b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
+                let bt =
+                    b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
                 if let Some(Shape::Line { h: heads, .. }) = old.sh.clone() {
                     let pts = vec![r5(a.x), r5(a.y), 0.5, r5(b.x), r5(b.y), 0.5];
-                    let nl = Item { id: h.new_id(), q: None, pts, sh: Some(Shape::Line { h: heads, a: a.at, b: bt }), ..old.clone() };
+                    let nl = Item {
+                        id: h.new_id(),
+                        q: None,
+                        pts,
+                        sh: Some(Shape::Line {
+                            h: heads,
+                            a: a.at,
+                            b: bt,
+                        }),
+                        ..old.clone()
+                    };
                     self.replace_sel(h, vec![old], vec![nl]);
                 }
             }
@@ -1942,7 +2701,15 @@ impl Input {
         if let (Some(Gest::MoveSel { dx, dy, .. }), true) = (g, up) {
             if dx.abs().max(dy.abs()) >= 2.0 * Self::per_px(h) {
                 let old = self.sel_items(h);
-                let new: Vec<Item> = old.iter().map(|s| Item { id: h.new_id(), q: None, pts: shifted(&s.pts, dx, dy), ..s.clone() }).collect();
+                let new: Vec<Item> = old
+                    .iter()
+                    .map(|s| Item {
+                        id: h.new_id(),
+                        q: None,
+                        pts: shifted(&s.pts, dx, dy),
+                        ..s.clone()
+                    })
+                    .collect();
                 self.replace_sel(h, old, new);
             }
         }
@@ -1951,7 +2718,12 @@ impl Input {
 
     /// One edit from `old` to `new`; the selection becomes `new`.
     fn replace_sel(&mut self, h: &mut impl Host, old: Vec<Item>, new: Vec<Item>) {
-        let keep: Vec<String> = self.sel.iter().filter(|id| !old.iter().any(|o| &o.id == *id)).cloned().collect();
+        let keep: Vec<String> = self
+            .sel
+            .iter()
+            .filter(|id| !old.iter().any(|o| &o.id == *id))
+            .cloned()
+            .collect();
         let ids: Vec<String> = new.iter().map(|n| n.id.clone()).collect();
         self.edit(h, old, new);
         self.sel = keep.into_iter().chain(ids).collect();
@@ -2015,15 +2787,43 @@ impl Input {
         let mut new = Vec::with_capacity(clip.len());
         for it in clip {
             let mut st = it.st.clone();
-            st.g = it.st.g.iter().filter_map(|g| groups.get(g).cloned()).collect();
+            st.g = it
+                .st
+                .g
+                .iter()
+                .filter_map(|g| groups.get(g).cloned())
+                .collect();
             let sh = it.sh.as_ref().map(|sh| match sh {
-                Shape::Box { kind, fill, n } => Shape::Box { kind: *kind, fill: *fill, n: nodes.get(n).cloned().unwrap_or_else(|| n.clone()) },
+                Shape::Box { kind, fill, n } => Shape::Box {
+                    kind: *kind,
+                    fill: *fill,
+                    n: nodes.get(n).cloned().unwrap_or_else(|| n.clone()),
+                },
                 Shape::Line { h: heads, a, b } => {
-                    let map = |e: &Option<Anchor>| e.as_ref().and_then(|e| nodes.get(&e.n).map(|n| Anchor { n: n.clone(), ..e.clone() }));
-                    Shape::Line { h: *heads, a: map(a), b: map(b) }
+                    let map = |e: &Option<Anchor>| {
+                        e.as_ref().and_then(|e| {
+                            nodes.get(&e.n).map(|n| Anchor {
+                                n: n.clone(),
+                                ..e.clone()
+                            })
+                        })
+                    };
+                    Shape::Line {
+                        h: *heads,
+                        a: map(a),
+                        b: map(b),
+                    }
                 }
             });
-            new.push(Item { id: h.new_id(), l: me, q: None, pts: shifted(&it.pts, d, d), sh, st, ..it });
+            new.push(Item {
+                id: h.new_id(),
+                l: me,
+                q: None,
+                pts: shifted(&it.pts, d, d),
+                sh,
+                st,
+                ..it
+            });
         }
         let ids: Vec<String> = new.iter().map(|n| n.id.clone()).collect();
         self.edit(h, vec![], new);
@@ -2038,7 +2838,9 @@ impl Input {
             return;
         }
         let at = self.group_path.len();
-        if old.iter().any(|s| s.st.g.len() >= shape::MAX_GROUP_DEPTH || !s.st.g.starts_with(&self.group_path)) {
+        if old.iter().any(|s| {
+            s.st.g.len() >= shape::MAX_GROUP_DEPTH || !s.st.g.starts_with(&self.group_path)
+        }) {
             return;
         }
         let gid = h.new_id();
@@ -2047,7 +2849,12 @@ impl Input {
             .map(|s| {
                 let mut st = s.st.clone();
                 st.g.insert(at, gid.clone());
-                Item { id: h.new_id(), q: None, st, ..s.clone() }
+                Item {
+                    id: h.new_id(),
+                    q: None,
+                    st,
+                    ..s.clone()
+                }
             })
             .collect();
         self.replace_sel(h, old, new);
@@ -2057,7 +2864,11 @@ impl Input {
     /// Shift+Ctrl/Cmd+G: the selected groups below the entered one come apart one level.
     pub fn ungroup_sel(&mut self, h: &mut impl Host) {
         let at = self.group_path.len();
-        let old: Vec<Item> = self.sel_items(h).into_iter().filter(|s| s.st.g.get(at).is_some_and(|g| !is_bind(g))).collect();
+        let old: Vec<Item> = self
+            .sel_items(h)
+            .into_iter()
+            .filter(|s| s.st.g.get(at).is_some_and(|g| !is_bind(g)))
+            .collect();
         if old.is_empty() || self.gest.is_some() {
             return;
         }
@@ -2066,7 +2877,12 @@ impl Input {
             .map(|s| {
                 let mut st = s.st.clone();
                 st.g.remove(at);
-                Item { id: h.new_id(), q: None, st, ..s.clone() }
+                Item {
+                    id: h.new_id(),
+                    q: None,
+                    st,
+                    ..s.clone()
+                }
             })
             .collect();
         self.replace_sel(h, old, new);
@@ -2086,7 +2902,12 @@ impl Input {
             return;
         }
         let n = self.sel.len();
-        let on: Vec<String> = self.sel.iter().filter(|id| h.board().has(id)).cloned().collect();
+        let on: Vec<String> = self
+            .sel
+            .iter()
+            .filter(|id| h.board().has(id))
+            .cloned()
+            .collect();
         if on.len() != n {
             self.sel = on;
             self.show_sel(h, Overlay::default());
@@ -2096,7 +2917,15 @@ impl Input {
 
 /// The `s` frame that sends item `f`.
 pub fn out_of(f: &Item) -> Out {
-    Out::Stroke { id: f.id.clone(), c: f.c.clone(), w: f.w, pts: f.pts.clone(), txt: f.txt.clone(), sh: f.sh.clone(), st: f.st.clone() }
+    Out::Stroke {
+        id: f.id.clone(),
+        c: f.c.clone(),
+        w: f.w,
+        pts: f.pts.clone(),
+        txt: f.txt.clone(),
+        sh: f.sh.clone(),
+        st: f.st.clone(),
+    }
 }
 
 /// A `wheel` event.
@@ -2141,7 +2970,17 @@ pub enum Key {
 impl Key {
     /// Whether the handler calls `preventDefault`.
     pub fn prevents(self) -> bool {
-        matches!(self, Key::Undo | Key::Space | Key::Group | Key::Ungroup | Key::Bold | Key::Italic | Key::Copy | Key::Paste)
+        matches!(
+            self,
+            Key::Undo
+                | Key::Space
+                | Key::Group
+                | Key::Ungroup
+                | Key::Bold
+                | Key::Italic
+                | Key::Copy
+                | Key::Paste
+        )
     }
 }
 
@@ -2210,9 +3049,17 @@ pub fn editor_box(ed: &Editor, v: &View) -> (f64, f64, f64, f64) {
 /// JavaScript's `\s` (WhiteSpace and LineTerminator), which `trim` also strips. Not Rust's
 /// `char::is_whitespace`: that has U+0085 and lacks U+FEFF.
 pub fn js_space(c: char) -> bool {
-    matches!(c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// `String.prototype.trim`.
@@ -2223,8 +3070,11 @@ pub fn js_trim(s: &str) -> &str {
 /// The text box's value as it is stored: tabs become spaces, other control characters but the
 /// newline go, at most 20 lines, no trailing white space.
 pub fn clean_text(raw: &str) -> String {
-    let s: String =
-        raw.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|&c| !(c < ' ' && c != '\n' || c == '\u{7f}')).collect();
+    let s: String = raw
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|&c| !(c < ' ' && c != '\n' || c == '\u{7f}'))
+        .collect();
     let joined = s.split('\n').take(MAX_LINES).collect::<Vec<_>>().join("\n");
     joined.trim_end_matches(js_space).to_string()
 }
@@ -2259,8 +3109,25 @@ mod tests {
                 board: Board::default(),
                 view,
                 mine: vec![],
-                pen: Pen { edit: true, me: Some(1), tool: Tool::Pen, color: Some("#111111".into()), my_color: Some("#abcdef".into()), width: 0.004, fill: false, heads: Heads::End, style: Style::default(), snap: false, erase_all: false, auto_select: false },
-                net: Net { online: true, ready: true, local: false },
+                pen: Pen {
+                    edit: true,
+                    me: Some(1),
+                    tool: Tool::Pen,
+                    color: Some("#111111".into()),
+                    my_color: Some("#abcdef".into()),
+                    width: 0.004,
+                    fill: false,
+                    heads: Heads::End,
+                    style: Style::default(),
+                    snap: false,
+                    erase_all: false,
+                    auto_select: false,
+                },
+                net: Net {
+                    online: true,
+                    ready: true,
+                    local: false,
+                },
                 now: 10_000.0,
                 ids: 0,
                 log: vec![],
@@ -2306,7 +3173,9 @@ mod tests {
             (0.0, 0.0)
         }
         fn bbox(&mut self, s: &Item) -> [f64; 4] {
-            geom::bbox(&s.pts, s.w, s.txt.as_deref(), |l| l.chars().count() as f64 * 50.0) // px at the 100px measure font
+            geom::bbox(&s.pts, s.w, s.txt.as_deref(), |l| {
+                l.chars().count() as f64 * 50.0
+            }) // px at the 100px measure font
         }
         fn send(&mut self, o: Out) {
             self.sent.push(o);
@@ -2357,7 +3226,8 @@ mod tests {
         }
         fn editor_show(&mut self, ed: &Editor, text: &str) {
             self.text = text.into();
-            self.log.push(format!("editor_show {} {}", ed.old.is_some(), text));
+            self.log
+                .push(format!("editor_show {} {}", ed.old.is_some(), text));
         }
         fn editor_text(&self) -> String {
             self.text.clone()
@@ -2375,11 +3245,20 @@ mod tests {
         }
         fn scene(&mut self) -> &Scene {
             let hidden = self.hidden.clone();
-            self.scene = Scene::build(&self.board.strokes, |s| s.l.is_some_and(|l| hidden.contains(&l)));
+            self.scene = Scene::build(&self.board.strokes, |s| {
+                s.l.is_some_and(|l| hidden.contains(&l))
+            });
             &self.scene
         }
         fn overlay(&mut self, o: Option<Overlay>) {
-            self.log.push(format!("overlay {}", o.as_ref().map_or("off".into(), |o| format!("{} ghosts {} dots", o.ghosts.len(), o.dots.len()))));
+            self.log.push(format!(
+                "overlay {}",
+                o.as_ref().map_or("off".into(), |o| format!(
+                    "{} ghosts {} dots",
+                    o.ghosts.len(),
+                    o.dots.len()
+                ))
+            ));
             self.over = o;
         }
         fn sel_changed(&mut self, g: bool, u: bool, any: bool) {
@@ -2390,7 +3269,10 @@ mod tests {
     #[test]
     fn the_eraser_outline_is_the_erasers_size_and_shown_only_while_erasing() {
         let mut h = Rec::new();
-        let at = |kind, buttons| Ptr { buttons, ..ptr(kind, 1, 50.0, 50.0) };
+        let at = |kind, buttons| Ptr {
+            buttons,
+            ..ptr(kind, 1, 50.0, 50.0)
+        };
         // not the eraser: no outline, whatever the pointer
         for k in [Kind::Pen, Kind::Mouse, Kind::Touch] {
             assert_eq!(eraser_ring(&h.pen, &h.view, &at(k, 1)), None);
@@ -2419,7 +3301,11 @@ mod tests {
     #[test]
     fn the_pencils_eraser_end_shows_the_outline_with_any_tool_but_the_ping_does_not() {
         let mut h = Rec::new();
-        let end = Ptr { buttons: 32, button: 5, ..ptr(Kind::Pen, 1, 5.0, 5.0) };
+        let end = Ptr {
+            buttons: 32,
+            button: 5,
+            ..ptr(Kind::Pen, 1, 5.0, 5.0)
+        };
         assert!(eraser_ring(&h.pen, &h.view, &end).is_some());
         h.pen.tool = Tool::Ping;
         let tip = ptr(Kind::Pen, 1, 5.0, 5.0);
@@ -2427,7 +3313,17 @@ mod tests {
     }
 
     fn ptr(kind: Kind, id: i32, x: f64, y: f64) -> Ptr {
-        Ptr { id, kind, button: 0, buttons: 1, pressure: 0.5, x, y, primary: true, shift: false }
+        Ptr {
+            id,
+            kind,
+            button: 0,
+            buttons: 1,
+            pressure: 0.5,
+            x,
+            y,
+            primary: true,
+            shift: false,
+        }
     }
     fn mouse(x: f64, y: f64) -> Ptr {
         ptr(Kind::Mouse, 1, x, y)
@@ -2444,15 +3340,35 @@ mod tests {
         i.moved(&mut h, &mouse(220.0, 130.0), &[]);
         i.end(&mut h, &mouse(220.0, 130.0), true);
         let f = h.frames();
-        assert!(f[0].starts_with(r##"{"t":"b","id":"id1","c":"#111111","w":"##), "{}", f[0]);
+        assert!(
+            f[0].starts_with(r##"{"t":"b","id":"id1","c":"#111111","w":"##),
+            "{}",
+            f[0]
+        );
         // the down point and two moves in the first frame's batch, one move in the next
-        let npts = |o: &Out| if let Out::Points { pts, .. } = o { pts.len() } else { 0 };
+        let npts = |o: &Out| {
+            if let Out::Points { pts, .. } = o {
+                pts.len()
+            } else {
+                0
+            }
+        };
         assert_eq!((npts(&h.sent[1]), npts(&h.sent[2])), (9, 3), "{f:?}");
         let (x, y) = h.view.board_point(100.0, 100.0);
-        assert!(f[1].starts_with(&format!(r#"{{"t":"p","id":"id1","pts":[{},{},0.5,"#, r5(x), r5(y))), "{}", f[1]);
+        assert!(
+            f[1].starts_with(&format!(
+                r#"{{"t":"p","id":"id1","pts":[{},{},0.5,"#,
+                r5(x),
+                r5(y)
+            )),
+            "{}",
+            f[1]
+        );
         assert!(f[3].starts_with(r#"{"t":"e","id":"id1""#), "{}", f[3]);
         assert_eq!(f.len(), 4);
-        assert!(h.board.pending.contains_key("id1") && h.board.has("id1") && h.board.live.is_empty());
+        assert!(
+            h.board.pending.contains_key("id1") && h.board.has("id1") && h.board.live.is_empty()
+        );
         assert_eq!(h.mine, ["id1"]);
         assert!(i.cur.is_none());
     }
@@ -2502,7 +3418,10 @@ mod tests {
         i.down(&mut h, &mouse(100.0, 100.0));
         h.board.live.get_mut("id1").unwrap().pts.clear();
         i.end(&mut h, &mouse(100.0, 100.0), true);
-        assert!(matches!(&h.sent[..], [Out::Begin { .. }, Out::Points { .. }, Out::Undo { .. }]));
+        assert!(matches!(
+            &h.sent[..],
+            [Out::Begin { .. }, Out::Points { .. }, Out::Undo { .. }]
+        ));
         assert!(!h.board.has("id1") && h.mine.is_empty());
     }
 
@@ -2510,7 +3429,10 @@ mod tests {
     fn two_fingers_pan_and_zoom_together_for_this_viewer_only() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let a = ptr(Kind::Touch, 1, 100.0, 100.0);
-        let b = Ptr { primary: false, ..ptr(Kind::Touch, 2, 300.0, 100.0) };
+        let b = Ptr {
+            primary: false,
+            ..ptr(Kind::Touch, 2, 300.0, 100.0)
+        };
         i.down(&mut h, &a);
         i.down(&mut h, &b);
         let v0 = h.view.clone();
@@ -2519,7 +3441,12 @@ mod tests {
         i.moved(&mut h, &Ptr { x: 250.0, ..b }, &[]);
         let k = v0.bw * v0.zoom;
         assert!((h.view.zoom - v0.zoom).abs() < 1e-12);
-        assert!((h.view.pan_x - (v0.pan_x + 50.0 / k)).abs() < 1e-9, "{} {}", h.view.pan_x, v0.pan_x);
+        assert!(
+            (h.view.pan_x - (v0.pan_x + 50.0 / k)).abs() < 1e-9,
+            "{} {}",
+            h.view.pan_x,
+            v0.pan_x
+        );
         // spreading while sliding: the board point under the midpoint stays under it
         let r = h.rect();
         let under = v0.board_point(200.0 - r.0, 100.0 - r.1);
@@ -2527,9 +3454,16 @@ mod tests {
         let (mx, my) = (250.0, 100.0);
         let now = h.view.board_point(mx - r.0, my - r.1);
         assert!((h.view.zoom - 2.0 * v0.zoom).abs() < 1e-9);
-        assert!((now.0 - under.0).abs() < 1e-9 && (now.1 - under.1).abs() < 1e-9, "{now:?} {under:?}");
+        assert!(
+            (now.0 - under.0).abs() < 1e-9 && (now.1 - under.1).abs() < 1e-9,
+            "{now:?} {under:?}"
+        );
         // the view is this viewer's: only the first finger's begun-then-undone stroke went out
-        assert!(matches!(h.sent.as_slice(), [Out::Begin { .. }, Out::Undo { .. }]), "{:?}", h.sent);
+        assert!(
+            matches!(h.sent.as_slice(), [Out::Begin { .. }, Out::Undo { .. }]),
+            "{:?}",
+            h.sent
+        );
     }
 
     #[test]
@@ -2553,8 +3487,20 @@ mod tests {
         // a third finger is ignored
         let (mut h, mut i) = (Rec::new(), Input::default());
         i.down(&mut h, &ptr(Kind::Touch, 1, 0.0, 0.0));
-        i.down(&mut h, &Ptr { primary: false, ..ptr(Kind::Touch, 2, 50.0, 0.0) });
-        assert!(!i.down(&mut h, &Ptr { primary: false, ..ptr(Kind::Touch, 3, 90.0, 0.0) }));
+        i.down(
+            &mut h,
+            &Ptr {
+                primary: false,
+                ..ptr(Kind::Touch, 2, 50.0, 0.0)
+            },
+        );
+        assert!(!i.down(
+            &mut h,
+            &Ptr {
+                primary: false,
+                ..ptr(Kind::Touch, 3, 90.0, 0.0)
+            }
+        ));
     }
 
     #[test]
@@ -2589,12 +3535,24 @@ mod tests {
         for (space, button) in [(true, 0), (false, 1)] {
             let (mut h, mut i) = (Rec::new(), Input::default());
             i.space_down = space;
-            i.down(&mut h, &Ptr { button, ..mouse(10.0, 10.0) });
+            i.down(
+                &mut h,
+                &Ptr {
+                    button,
+                    ..mouse(10.0, 10.0)
+                },
+            );
             assert!(i.drag.is_some() && i.cur.is_none());
         }
         // the right button does nothing
         let (mut h, mut i) = (Rec::new(), Input::default());
-        assert!(i.down(&mut h, &Ptr { button: 2, ..mouse(10.0, 10.0) }));
+        assert!(i.down(
+            &mut h,
+            &Ptr {
+                button: 2,
+                ..mouse(10.0, 10.0)
+            }
+        ));
         assert!(i.drag.is_none() && i.cur.is_none() && h.log.is_empty());
     }
 
@@ -2603,26 +3561,56 @@ mod tests {
     #[test]
     fn the_eraser_erases_handwriting_only_until_the_viewer_lets_it_into_shapes() {
         use crate::geom::Erase;
-        for (all, colour, kind) in [(false, ERASER_INK, Erase::Ink), (true, ERASER_COLOR, Erase::All)] {
+        for (all, colour, kind) in [
+            (false, ERASER_INK, Erase::Ink),
+            (true, ERASER_COLOR, Erase::All),
+        ] {
             // the eraser tool, and the eraser end of a pen while the pen tool is on
             for pen_end in [false, true] {
                 let (mut h, mut i) = (Rec::new(), Input::default());
                 h.pen.erase_all = all;
                 h.pen.tool = if pen_end { Tool::Pen } else { Tool::Erase };
-                let p = |x: f64, y: f64| if pen_end { Ptr { button: 5, buttons: 32, ..ptr(Kind::Pen, 4, x, y) } } else { mouse(x, y) };
+                let p = |x: f64, y: f64| {
+                    if pen_end {
+                        Ptr {
+                            button: 5,
+                            buttons: 32,
+                            ..ptr(Kind::Pen, 4, x, y)
+                        }
+                    } else {
+                        mouse(x, y)
+                    }
+                };
                 i.down(&mut h, &p(100.0, 100.0));
                 let live = &h.board.live["id1"];
-                assert_eq!((live.c.as_str(), live.w), (colour, h.view.pen_w(0.004 * ERASER_SCALE)));
+                assert_eq!(
+                    (live.c.as_str(), live.w),
+                    (colour, h.view.pen_w(0.004 * ERASER_SCALE))
+                );
                 i.moved(&mut h, &p(160.0, 130.0), &[]);
                 i.end(&mut h, &p(160.0, 130.0), true);
                 // which eraser it is goes out in the colour of `b` and `e`, and in nothing else
                 let (f, want) = (h.frames(), format!(r#""c":"{colour}""#));
-                assert!(f[0].starts_with(r#"{"t":"b""#) && f[0].contains(&want), "{f:?}");
+                assert!(
+                    f[0].starts_with(r#"{"t":"b""#) && f[0].contains(&want),
+                    "{f:?}"
+                );
                 let e = f.last().unwrap();
-                assert!(e.starts_with(r#"{"t":"e""#) && e.contains(&want) && !e.contains(r#""sh""#), "{f:?}");
+                assert!(
+                    e.starts_with(r#"{"t":"e""#) && e.contains(&want) && !e.contains(r#""sh""#),
+                    "{f:?}"
+                );
                 let done = h.board.strokes.last().unwrap();
-                assert_eq!((done.eraser(), done.c.as_str()), (Some(kind), colour), "into shapes {all}, pen end {pen_end}");
-                assert_eq!(h.pen.color.as_deref(), Some("#111111"), "the pen keeps its own colour");
+                assert_eq!(
+                    (done.eraser(), done.c.as_str()),
+                    (Some(kind), colour),
+                    "into shapes {all}, pen end {pen_end}"
+                );
+                assert_eq!(
+                    h.pen.color.as_deref(),
+                    Some("#111111"),
+                    "the pen keeps its own colour"
+                );
             }
         }
     }
@@ -2665,20 +3653,46 @@ mod tests {
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 4.0 * s, y + 3.0 * s));
         let b = h.board.strokes.last().unwrap().clone();
-        assert!(on(b.pts[0]) && on(b.pts[1]), "the box is on the grid: {:?}", b.pts);
+        assert!(
+            on(b.pts[0]) && on(b.pts[1]),
+            "the box is on the grid: {:?}",
+            b.pts
+        );
         let sent = h.sent.len();
         // the pen, from a point on the box's left edge to a point outside it, both off the grid
         h.pen.tool = Tool::Pen;
-        let (from, to) = ((b.pts[0], b.pts[1] + 0.37 * s), (b.pts[0] - 2.31 * s, b.pts[1] + 5.43 * s));
+        let (from, to) = (
+            (b.pts[0], b.pts[1] + 0.37 * s),
+            (b.pts[0] - 2.31 * s, b.pts[1] + 5.43 * s),
+        );
         drag(&mut h, &mut i, from, to);
         let w = h.board.strokes.last().unwrap().clone();
         let n = w.pts.len();
-        assert!(near(w.pts[0], from.0) && near(w.pts[1], from.1) && near(w.pts[n - 3], to.0) && near(w.pts[n - 2], to.1), "{:?}", w.pts);
-        assert!(!on(w.pts[1]) && !on(w.pts[n - 3]) && !on(w.pts[n - 2]), "nothing snapped: {:?}", w.pts);
-        assert_eq!((w.sh.clone(), w.st.clone(), w.txt.clone()), (None, Style::default(), None), "no shape, no anchor, no group");
+        assert!(
+            near(w.pts[0], from.0)
+                && near(w.pts[1], from.1)
+                && near(w.pts[n - 3], to.0)
+                && near(w.pts[n - 2], to.1),
+            "{:?}",
+            w.pts
+        );
+        assert!(
+            !on(w.pts[1]) && !on(w.pts[n - 3]) && !on(w.pts[n - 2]),
+            "nothing snapped: {:?}",
+            w.pts
+        );
+        assert_eq!(
+            (w.sh.clone(), w.st.clone(), w.txt.clone()),
+            (None, Style::default(), None),
+            "no shape, no anchor, no group"
+        );
         // on the wire it is a stroke and nothing more
         let f = h.frames()[sent..].to_vec();
-        assert!(f.last().unwrap().starts_with(r#"{"t":"e""#) && f.iter().all(|m| !m.contains(r#""sh""#)), "{f:?}");
+        assert!(
+            f.last().unwrap().starts_with(r#"{"t":"e""#)
+                && f.iter().all(|m| !m.contains(r#""sh""#)),
+            "{f:?}"
+        );
         // and the box is as it was
         assert_eq!(h.board.get(&b.id), Some(&b));
     }
@@ -2701,34 +3715,78 @@ mod tests {
         drag(&mut h, &mut i, (gx, gy), (gx + dx, gy + dy));
         let w2 = h.board.strokes.last().unwrap().clone();
         assert!(w2.id != w.id && w2.is_ink(), "{w2:?}");
-        assert!(near(w2.pts[0] - w.pts[0], dx) && near(w2.pts[1] - w.pts[1], dy), "moved freely: {:?} to {:?}", w.pts, w2.pts);
-        assert!(!on(w2.pts[0]) && !on(w2.pts[1]), "and not onto the grid: {:?}", w2.pts);
+        assert!(
+            near(w2.pts[0] - w.pts[0], dx) && near(w2.pts[1] - w.pts[1], dy),
+            "moved freely: {:?} to {:?}",
+            w.pts,
+            w2.pts
+        );
+        assert!(
+            !on(w2.pts[0]) && !on(w2.pts[1]),
+            "and not onto the grid: {:?}",
+            w2.pts
+        );
         // a box beside it, placed on the grid; one marquee takes both
         h.pen.tool = Tool::Shape(BoxKind::Rect);
-        drag(&mut h, &mut i, (x + 8.0 * s, y), (x + 11.0 * s, y + 2.0 * s));
+        drag(
+            &mut h,
+            &mut i,
+            (x + 8.0 * s, y),
+            (x + 11.0 * s, y + 2.0 * s),
+        );
         let b = h.board.strokes.last().unwrap().clone();
         assert!(on(b.pts[0]) && on(b.pts[1]), "{:?}", b.pts);
         h.pen.tool = Tool::Select;
         h.now += 1000.0;
-        drag(&mut h, &mut i, (x - 2.0 * s, y - 2.0 * s), (x + 13.0 * s, y + 7.0 * s));
-        assert_eq!(i.sel.len(), 2, "the marquee holds the handwriting and the box");
+        drag(
+            &mut h,
+            &mut i,
+            (x - 2.0 * s, y - 2.0 * s),
+            (x + 13.0 * s, y + 7.0 * s),
+        );
+        assert_eq!(
+            i.sel.len(),
+            2,
+            "the marquee holds the handwriting and the box"
+        );
         // dragged by the box, off the grid: the box's corner lands on the grid, where before the
         // corner of the whole selection did, and the handwriting keeps its place beside the box
         h.now += 1000.0;
         let (gx, gy) = (b.pts[0] + 1.5 * s, b.pts[1] + s);
         drag(&mut h, &mut i, (gx, gy), (gx - 2.37 * s, gy + 1.21 * s));
-        let b2 = h.board.strokes.iter().find(|t| t.sh.is_some()).unwrap().clone();
+        let b2 = h
+            .board
+            .strokes
+            .iter()
+            .find(|t| t.sh.is_some())
+            .unwrap()
+            .clone();
         let w3 = h.board.strokes.iter().find(|t| t.is_ink()).unwrap().clone();
         assert!(b2.id != b.id && w3.id != w2.id, "both moved");
-        assert!(on(b2.pts[0]) && on(b2.pts[1]) && (b2.pts[0] - b.pts[0]).abs() > s, "the box moved on the grid: {:?}", b2.pts);
-        assert!(near(w3.pts[0] - b2.pts[0], w2.pts[0] - b.pts[0]) && near(w3.pts[1] - b2.pts[1], w2.pts[1] - b.pts[1]), "side by side as before");
+        assert!(
+            on(b2.pts[0]) && on(b2.pts[1]) && (b2.pts[0] - b.pts[0]).abs() > s,
+            "the box moved on the grid: {:?}",
+            b2.pts
+        );
+        assert!(
+            near(w3.pts[0] - b2.pts[0], w2.pts[0] - b.pts[0])
+                && near(w3.pts[1] - b2.pts[1], w2.pts[1] - b.pts[1]),
+            "side by side as before"
+        );
     }
 
     #[test]
     fn the_select_tool_never_picks_an_eraser_stroke_and_a_white_shape_is_a_shape() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = mid(&h);
-        let rub = |id: &str, c: &str, y: f64| Item { id: id.into(), l: Some(1), c: c.into(), w: 0.024, pts: vec![x, y, 0.5, x + 0.1, y, 0.5], ..Item::default() };
+        let rub = |id: &str, c: &str, y: f64| Item {
+            id: id.into(),
+            l: Some(1),
+            c: c.into(),
+            w: 0.024,
+            pts: vec![x, y, 0.5, x + 0.1, y, 0.5],
+            ..Item::default()
+        };
         h.board.insert(rub("r1", ERASER_INK, y));
         h.board.insert(rub("r2", "#FFFFFF", y + 0.1)); // an old board's eraser, in another client's spelling
         h.pen.tool = Tool::Select;
@@ -2741,7 +3799,19 @@ mod tests {
         i.key(&mut h, Key::Delete);
         assert!(h.sent.is_empty() && h.board.has("r1") && h.board.has("r2"));
         // white is a colour like any other on a shape, so a white box is picked
-        h.board.insert(Item { id: "box".into(), l: Some(1), c: "#ffffff".into(), w: 0.004, pts: vec![x + 0.3, y, 0.5, x + 0.4, y + 0.1, 0.5], sh: Some(Shape::Box { kind: BoxKind::Rect, fill: false, n: "n1".into() }), ..Item::default() });
+        h.board.insert(Item {
+            id: "box".into(),
+            l: Some(1),
+            c: "#ffffff".into(),
+            w: 0.004,
+            pts: vec![x + 0.3, y, 0.5, x + 0.4, y + 0.1, 0.5],
+            sh: Some(Shape::Box {
+                kind: BoxKind::Rect,
+                fill: false,
+                n: "n1".into(),
+            }),
+            ..Item::default()
+        });
         click(&mut h, &mut i, x + 0.35, y + 0.05, false);
         assert_eq!(i.sel, ["box"]);
     }
@@ -2749,7 +3819,13 @@ mod tests {
     #[test]
     fn eraser_and_ping() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        i.down(&mut h, &Ptr { button: 5, ..ptr(Kind::Pen, 4, 10.0, 10.0) });
+        i.down(
+            &mut h,
+            &Ptr {
+                button: 5,
+                ..ptr(Kind::Pen, 4, 10.0, 10.0)
+            },
+        );
         assert_eq!(h.board.live["id1"].c, ERASER_INK);
         assert_eq!(h.board.live["id1"].w, h.view.pen_w(0.004 * ERASER_SCALE));
         // ping: drawn here only, sent whole at the end, then back to the pen
@@ -2760,7 +3836,10 @@ mod tests {
         i.moved(&mut h, &mouse(60.0, 60.0), &[]);
         i.end(&mut h, &mouse(60.0, 60.0), true);
         assert!(h.sent.is_empty());
-        assert_eq!(h.log[h.log.len() - 3..], ["redraw_live", "ping 6 false", "ping_done"]);
+        assert_eq!(
+            h.log[h.log.len() - 3..],
+            ["redraw_live", "ping 6 false", "ping_done"]
+        );
         assert_eq!(h.pen.tool, Tool::Pen);
     }
 
@@ -2789,7 +3868,9 @@ mod tests {
         // a tap elsewhere finishes it
         assert!(i.down(&mut h, &mouse(900.0, 600.0)));
         assert!(i.editor.is_none());
-        let Some(Out::Stroke { id, txt, pts, .. }) = h.sent.last().cloned() else { panic!("{:?}", h.sent) };
+        let Some(Out::Stroke { id, txt, pts, .. }) = h.sent.last().cloned() else {
+            panic!("{:?}", h.sent)
+        };
         assert_eq!(txt.as_deref(), Some("hi there"));
         assert_eq!(pts, [r5(ed.x), r5(ed.y), 0.5]);
         assert_eq!(h.mine, [id.as_str()]);
@@ -2821,7 +3902,11 @@ mod tests {
         h.text = "never".into();
         i.undo(&mut h);
         assert!(i.editor.is_none());
-        assert!(h.board.strokes.iter().all(|s| s.txt.as_deref() != Some("never")));
+        assert!(h
+            .board
+            .strokes
+            .iter()
+            .all(|s| s.txt.as_deref() != Some("never")));
     }
 
     #[test]
@@ -2830,7 +3915,17 @@ mod tests {
         h.pen.tool = Tool::Text;
         let (x, y) = h.view.board_point(200.0, 200.0);
         for (id, l) in [("other", 2), ("mine", 1)] {
-            h.board.insert(Item { id: id.into(), l: Some(l), q: Some(1.0), c: "#111111".into(), w: 0.02, pts: vec![x - 0.001, y - 0.001, 0.5], txt: Some("t".into()), sh: None, st: Default::default() });
+            h.board.insert(Item {
+                id: id.into(),
+                l: Some(l),
+                q: Some(1.0),
+                c: "#111111".into(),
+                w: 0.02,
+                pts: vec![x - 0.001, y - 0.001, 0.5],
+                txt: Some("t".into()),
+                sh: None,
+                st: Default::default(),
+            });
         }
         h.hidden = vec![1];
         i.down(&mut h, &mouse(200.0, 200.0));
@@ -2849,7 +3944,17 @@ mod tests {
         let (mut h, mut i) = (Rec::new(), Input::default());
         h.pen.tool = Tool::Text;
         let (x, _) = h.view.board_point(200.0, 200.0);
-        h.board.insert(Item { id: "short".into(), l: Some(1), q: Some(1.0), c: "#111111".into(), w: 10.0, pts: vec![x - 0.001], txt: Some("t".into()), sh: None, st: Default::default() });
+        h.board.insert(Item {
+            id: "short".into(),
+            l: Some(1),
+            q: Some(1.0),
+            c: "#111111".into(),
+            w: 10.0,
+            pts: vec![x - 0.001],
+            txt: Some("t".into()),
+            sh: None,
+            st: Default::default(),
+        });
         i.down(&mut h, &mouse(200.0, 200.0));
         i.end(&mut h, &mouse(200.0, 200.0), true);
         let ed = i.editor.as_ref().unwrap();
@@ -2873,7 +3978,11 @@ mod tests {
         // offline queues it; a private board does not
         for local in [false, true] {
             let (mut h, mut i) = (Rec::new(), Input::default());
-            h.net = Net { online: false, ready: false, local };
+            h.net = Net {
+                online: false,
+                ready: false,
+                local,
+            };
             i.down(&mut h, &mouse(100.0, 100.0));
             i.moved(&mut h, &mouse(150.0, 120.0), &[]);
             i.end(&mut h, &mouse(150.0, 120.0), true);
@@ -2895,12 +4004,27 @@ mod tests {
         assert_eq!(key("Z", false, true, false, false, false), Key::Undo);
         assert_eq!(key("z", true, false, true, false, false), Key::None);
         assert_eq!(key("z", true, false, false, false, true), Key::None);
-        assert_eq!(key("Escape", false, false, false, false, true), Key::ClosePanel);
-        assert_eq!(key("+", false, false, false, false, false), Key::ZoomStep(1.5));
-        assert_eq!(key("=", false, false, false, false, false), Key::ZoomStep(1.5));
-        assert_eq!(key("-", false, false, false, false, false), Key::ZoomStep(1.0 / 1.5));
+        assert_eq!(
+            key("Escape", false, false, false, false, true),
+            Key::ClosePanel
+        );
+        assert_eq!(
+            key("+", false, false, false, false, false),
+            Key::ZoomStep(1.5)
+        );
+        assert_eq!(
+            key("=", false, false, false, false, false),
+            Key::ZoomStep(1.5)
+        );
+        assert_eq!(
+            key("-", false, false, false, false, false),
+            Key::ZoomStep(1.0 / 1.5)
+        );
         assert_eq!(key("0", false, false, false, false, false), Key::ZoomHome);
-        assert_eq!(key("ArrowUp", false, false, false, false, false), Key::PageStep(0.0, -1.0));
+        assert_eq!(
+            key("ArrowUp", false, false, false, false, false),
+            Key::PageStep(0.0, -1.0)
+        );
         assert_eq!(key("0", true, false, false, false, false), Key::None);
         assert_eq!(key("0", false, false, false, false, true), Key::None);
         assert_eq!(key(" ", false, false, false, false, false), Key::Space);
@@ -2908,9 +4032,18 @@ mod tests {
         assert_eq!(key("g", true, false, false, false, false), Key::Group);
         assert_eq!(key("G", false, true, true, false, false), Key::Ungroup);
         assert_eq!(key("g", true, false, false, false, true), Key::None);
-        assert_eq!(key("Delete", false, false, false, false, false), Key::Delete);
-        assert_eq!(key("Backspace", false, false, false, false, false), Key::Delete);
-        assert_eq!(key("Backspace", false, false, false, false, true), Key::None);
+        assert_eq!(
+            key("Delete", false, false, false, false, false),
+            Key::Delete
+        );
+        assert_eq!(
+            key("Backspace", false, false, false, false, false),
+            Key::Delete
+        );
+        assert_eq!(
+            key("Backspace", false, false, false, false, true),
+            Key::None
+        );
         assert!(Key::Group.prevents() && Key::Ungroup.prevents() && !Key::Delete.prevents());
         assert_eq!(editor_key("Enter", false, false), Some(true));
         assert_eq!(editor_key("Enter", true, false), None);
@@ -2927,13 +4060,33 @@ mod tests {
     #[test]
     fn wheel_and_gesture() {
         let (mut h, i) = (Rec::new(), Input::default());
-        i.wheel(&mut h, &Wheel { dy: 500.0, zoom_key: true, cx: 650.0, cy: 400.0, ..Wheel::default() }); // capped at 30
+        i.wheel(
+            &mut h,
+            &Wheel {
+                dy: 500.0,
+                zoom_key: true,
+                cx: 650.0,
+                cy: 400.0,
+                ..Wheel::default()
+            },
+        ); // capped at 30
         assert_eq!(h.log, [format!("zoom_at {:.4} false", (-0.3f64).exp())]);
         let y0 = h.view.pan_y;
         h.view.set(2.0, h.view.pan_x, h.view.pan_y);
         let y1 = h.view.pan_y;
-        i.wheel(&mut h, &Wheel { dy: 3.0, line: true, ..Wheel::default() }); // 3 lines = 48 px
-        assert!((h.view.pan_y - (y1 + 48.0 / (h.view.bw * 2.0))).abs() < 1e-12, "{y0} {y1} {}", h.view.pan_y);
+        i.wheel(
+            &mut h,
+            &Wheel {
+                dy: 3.0,
+                line: true,
+                ..Wheel::default()
+            },
+        ); // 3 lines = 48 px
+        assert!(
+            (h.view.pan_y - (y1 + 48.0 / (h.view.bw * 2.0))).abs() < 1e-12,
+            "{y0} {y1} {}",
+            h.view.pan_y
+        );
         // gesture: ignored while fingers are down or right after a touch
         let (mut h, mut i) = (Rec::new(), Input::default());
         i.gesture_start(&h);
@@ -2956,7 +4109,10 @@ mod tests {
         // U+0085 is not white space to JavaScript, U+FEFF is
         assert_eq!(clean_text("x\u{85}"), "x\u{85}");
         assert_eq!(clean_text("x \u{3000}\u{feff}\n\n"), "x");
-        let many = (0..30).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        let many = (0..30)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(clean_text(&many).lines().count(), MAX_LINES);
         assert_eq!(js_trim("\u{feff} \u{a0}"), "");
         assert_eq!(js_trim("\u{85}"), "\u{85}");
@@ -2972,17 +4128,31 @@ mod tests {
         i.key(&mut h, key("b", true, false, false, false, false));
         assert!(i.editor.as_ref().unwrap().b && h.log.last().unwrap() == "editor_style true false");
         i.close_editor(&mut h, true);
-        let Some(Out::Stroke { id, st, .. }) = h.sent.last().cloned() else { panic!("{:?}", h.sent) };
+        let Some(Out::Stroke { id, st, .. }) = h.sent.last().cloned() else {
+            panic!("{:?}", h.sent)
+        };
         assert!(st.b && !st.i);
-        assert!(h.sent.last().unwrap().frame().contains(r#""sh":{"k":"text","b":true}"#), "{}", h.sent.last().unwrap().frame());
+        assert!(
+            h.sent
+                .last()
+                .unwrap()
+                .frame()
+                .contains(r#""sh":{"k":"text","b":true}"#),
+            "{}",
+            h.sent.last().unwrap().frame()
+        );
         assert!(!h.pen.style.b, "the box's style is not the next text's");
         // selected: italic goes on as ONE edit (an x), bold kept, one undo step
         i.sel = vec![id.clone()];
         let (n, steps) = (h.sent.len(), i.steps.len());
         i.text_style(&mut h, false);
         assert_eq!(h.sent.len(), n + 1);
-        let Some(Out::Batch(parts)) = h.sent.last().cloned() else { panic!("{:?}", h.sent.last()) };
-        assert!(matches!(&parts[..], [Out::Undo { id: u }, Out::Stroke { st, txt: Some(t), .. }] if *u == id && st.b && st.i && t == "hi"));
+        let Some(Out::Batch(parts)) = h.sent.last().cloned() else {
+            panic!("{:?}", h.sent.last())
+        };
+        assert!(
+            matches!(&parts[..], [Out::Undo { id: u }, Out::Stroke { st, txt: Some(t), .. }] if *u == id && st.b && st.i && t == "hi")
+        );
         assert_eq!(i.steps.len(), steps + 1);
         assert_eq!(i.sel.len(), 1);
         assert_ne!(i.sel[0], id);
@@ -3003,10 +4173,21 @@ mod tests {
     fn editor_box_matches_place_editor() {
         let mut v = View::default();
         v.layout(1300.0, 800.0, 1.0);
-        let ed = Editor { x: 0.5, y: 0.1, c: "#111111".into(), w: 0.02, b: false, i: false, old: None };
+        let ed = Editor {
+            x: 0.5,
+            y: 0.1,
+            c: "#111111".into(),
+            w: 0.02,
+            b: false,
+            i: false,
+            old: None,
+        };
         let (l, t, px, w) = editor_box(&ed, &v);
         let k = v.bw * v.zoom;
-        assert_eq!((l, t, px), ((0.5 - v.pan_x) * k, (0.1 - v.pan_y) * k, 0.02 * k));
+        assert_eq!(
+            (l, t, px),
+            ((0.5 - v.pan_x) * k, (0.1 - v.pan_y) * k, 0.02 * k)
+        );
         assert_eq!(w, 60f64.max((2.0 - v.pan_x) * k - l - 2.0));
     }
 
@@ -3039,7 +4220,10 @@ mod tests {
     /// A board point well inside the visible paper.
     fn mid(h: &Rec) -> (f64, f64) {
         let v = &h.view;
-        (v.pan_x + v.vis_w(v.zoom) / 2.0, v.pan_y + v.vis_h(v.zoom) / 2.0)
+        (
+            v.pan_x + v.vis_w(v.zoom) / 2.0,
+            v.pan_y + v.vis_h(v.zoom) / 2.0,
+        )
     }
 
     /// Three of my rectangles in a row, and a line from the first to the second.
@@ -3060,7 +4244,10 @@ mod tests {
     /// A select-tool click at board point `(x, y)`, later than any earlier one.
     fn click(h: &mut Rec, i: &mut Input, x: f64, y: f64, shift: bool) {
         h.now += 1000.0;
-        let p = Ptr { shift, ..at(h, x, y) };
+        let p = Ptr {
+            shift,
+            ..at(h, x, y)
+        };
         i.down(h, &p);
         i.end(h, &p, true);
     }
@@ -3080,28 +4267,60 @@ mod tests {
         let before: Vec<Item> = h.board.strokes.clone();
         drag(&mut h, &mut i, (x - 0.05, y - 0.05), (x + 0.55, y + 0.2));
         assert_eq!(i.sel.len(), 4, "the marquee holds all four");
-        assert!(h.over.as_ref().is_some_and(|o| o.sel.is_some()), "the selection shows its box");
+        assert!(
+            h.over.as_ref().is_some_and(|o| o.sel.is_some()),
+            "the selection shows its box"
+        );
         let sent = h.sent.len();
         // drag the first box down: everything selected goes with it, in ONE x
         let p = at(&h, x + 0.02, y + 0.02);
         i.down(&mut h, &p);
         let p = at(&h, x + 0.02, y + 0.12);
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(4), "ghosts of three boxes and the line");
+        assert_eq!(
+            h.over.as_ref().map(|o| o.ghosts.len()),
+            Some(4),
+            "ghosts of three boxes and the line"
+        );
         i.end(&mut h, &p, true);
         assert_eq!(h.sent.len(), sent + 1);
         let parts = batch(&h.sent[sent]);
         assert_eq!(parts.len(), 8);
-        assert!(parts[..4].iter().all(|p| matches!(p, Out::Undo { .. })) && parts[4..].iter().all(|p| matches!(p, Out::Stroke { .. })));
+        assert!(
+            parts[..4].iter().all(|p| matches!(p, Out::Undo { .. }))
+                && parts[4..].iter().all(|p| matches!(p, Out::Stroke { .. }))
+        );
         for b in &before {
             assert!(!h.board.has(&b.id));
         }
-        let names: Vec<Option<String>> = h.board.strokes.iter().map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from))).collect();
-        let old_names: Vec<Option<String>> = before.iter().map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from))).collect();
-        assert_eq!(names, old_names, "boxes keep their names, so the connector follows");
-        let moved_line = h.board.strokes.iter().find(|s| s.sh.as_ref().is_some_and(Shape::is_line)).unwrap().id.clone();
+        let names: Vec<Option<String>> = h
+            .board
+            .strokes
+            .iter()
+            .map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from)))
+            .collect();
+        let old_names: Vec<Option<String>> = before
+            .iter()
+            .map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from)))
+            .collect();
+        assert_eq!(
+            names, old_names,
+            "boxes keep their names, so the connector follows"
+        );
+        let moved_line = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.sh.as_ref().is_some_and(Shape::is_line))
+            .unwrap()
+            .id
+            .clone();
         let seg = h.scene().seg(&moved_line).unwrap().clone();
-        assert!((seg.p[1] - (y + 0.15)).abs() < 0.02, "the line moved down with the boxes: {:?}", seg.p);
+        assert!(
+            (seg.p[1] - (y + 0.15)).abs() < 0.02,
+            "the line moved down with the boxes: {:?}",
+            seg.p
+        );
         assert_eq!(i.sel.len(), 4, "the moved items stay selected");
         // ONE undo puts all four back where they were
         i.undo(&mut h);
@@ -3115,7 +4334,11 @@ mod tests {
         assert!(!h.mine.contains(&line));
         i.undo(&mut h);
         assert_eq!(h.board.strokes.len(), 3);
-        assert!(!h.board.strokes.iter().any(|s| s.sh.as_ref().is_some_and(Shape::is_line)));
+        assert!(!h
+            .board
+            .strokes
+            .iter()
+            .any(|s| s.sh.as_ref().is_some_and(Shape::is_line)));
     }
 
     #[test]
@@ -3129,7 +4352,10 @@ mod tests {
         h.now += 100.0;
         i.down(&mut h, &p);
         i.end(&mut h, &p, true);
-        let ed = i.editor.clone().expect("the second click opens the text box");
+        let ed = i
+            .editor
+            .clone()
+            .expect("the second click opens the text box");
         assert!(ed.old.is_none());
         assert_eq!(i.sel.len(), 1, "the box stays selected");
     }
@@ -3158,21 +4384,47 @@ mod tests {
         assert_eq!(i.sel.len(), 2);
         let before = h.board.strokes.len();
         let old_ids = i.sel.clone();
-        let old_box = h.board.strokes.iter().find(|s| old_ids.contains(&s.id) && s.txt.is_none()).expect("box").clone();
-        let old_node = old_box.sh.as_ref().and_then(Shape::node).unwrap().to_string();
+        let old_box = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| old_ids.contains(&s.id) && s.txt.is_none())
+            .expect("box")
+            .clone();
+        let old_node = old_box
+            .sh
+            .as_ref()
+            .and_then(Shape::node)
+            .unwrap()
+            .to_string();
         i.key(&mut h, Key::Copy);
         i.key(&mut h, Key::Paste);
         assert_eq!(h.board.strokes.len(), before + 2);
         assert_eq!(i.sel.len(), 2);
         assert!(i.sel.iter().all(|id| !old_ids.contains(id)));
-        let nb = h.board.strokes.iter().find(|s| i.sel.contains(&s.id) && s.txt.is_none()).expect("new box").clone();
-        let nt = h.board.strokes.iter().find(|s| i.sel.contains(&s.id) && s.txt.is_some()).expect("new text").clone();
+        let nb = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| i.sel.contains(&s.id) && s.txt.is_none())
+            .expect("new box")
+            .clone();
+        let nt = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| i.sel.contains(&s.id) && s.txt.is_some())
+            .expect("new text")
+            .clone();
         assert_eq!(nt.txt.as_deref(), Some("hello"));
         let new_node = nb.sh.as_ref().and_then(Shape::node).unwrap().to_string();
         assert_ne!(new_node, old_node);
         assert_eq!(nt.st.g, vec![bind_id(&new_node)]);
         assert_eq!(nb.st.g, nt.st.g);
-        assert!(nb.pts[0] > old_box.pts[0] && nb.pts[1] > old_box.pts[1], "down and right");
+        assert!(
+            nb.pts[0] > old_box.pts[0] && nb.pts[1] > old_box.pts[1],
+            "down and right"
+        );
         // the original is untouched, and one undo takes the whole paste away
         assert!(h.board.strokes.iter().any(|s| s.id == old_box.id));
         i.key(&mut h, Key::Undo);
@@ -3200,10 +4452,27 @@ mod tests {
         i.down(&mut h, &p);
         let p = at(&h, x + 0.42 - 0.397, y + 0.38);
         i.moved(&mut h, &p, &[]);
-        assert!(h.over.as_ref().is_some_and(|o| !o.guides.is_empty()), "a guide is shown");
+        assert!(
+            h.over.as_ref().is_some_and(|o| !o.guides.is_empty()),
+            "a guide is shown"
+        );
         i.end(&mut h, &p, true);
-        let moved = h.board.strokes.iter().find(|s| s.sh.as_ref().is_some_and(|sh| sh.node().is_some()) && s.id != id && s.pts[1] > y + 0.2).expect("moved box");
-        assert!((moved.pts[0] - x).abs() < 1e-3, "left edges line up: {} vs {}", moved.pts[0], x);
+        let moved = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| {
+                s.sh.as_ref().is_some_and(|sh| sh.node().is_some())
+                    && s.id != id
+                    && s.pts[1] > y + 0.2
+            })
+            .expect("moved box");
+        assert!(
+            (moved.pts[0] - x).abs() < 1e-3,
+            "left edges line up: {} vs {}",
+            moved.pts[0],
+            x
+        );
     }
 
     #[test]
@@ -3217,13 +4486,24 @@ mod tests {
         // on: a box is selected as if clicked, and shows the selected state
         h.pen.auto_select = true;
         drag(&mut h, &mut i, (x + 0.3, y), (x + 0.4, y + 0.1));
-        assert_eq!(i.sel, vec![h.mine.last().unwrap().clone()], "on: the new box is selected");
-        assert!(h.over.as_ref().is_some_and(|o| o.sel.is_some()), "and drawn as selected");
+        assert_eq!(
+            i.sel,
+            vec![h.mine.last().unwrap().clone()],
+            "on: the new box is selected"
+        );
+        assert!(
+            h.over.as_ref().is_some_and(|o| o.sel.is_some()),
+            "and drawn as selected"
+        );
         // and so is a line
         i.deselect(&mut h);
         h.pen.tool = Tool::Line;
         drag(&mut h, &mut i, (x, y + 0.3), (x + 0.2, y + 0.3));
-        assert_eq!(i.sel, vec![h.mine.last().unwrap().clone()], "on: the new line is selected");
+        assert_eq!(
+            i.sel,
+            vec![h.mine.last().unwrap().clone()],
+            "on: the new line is selected"
+        );
         // a click that draws nothing selects nothing new
         i.deselect(&mut h);
         h.pen.tool = Tool::Shape(BoxKind::Rect);
@@ -3246,11 +4526,26 @@ mod tests {
     fn a_boxs_text_is_bound_to_the_box_and_follows_it() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (ax, ay) = bound_pair(&mut h, &mut i);
-        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).expect("text").clone();
+        let t = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.txt.as_deref() == Some("hello"))
+            .expect("text")
+            .clone();
         assert_eq!(t.st.g.len(), 1);
         assert!(is_bind(&t.st.g[0]));
-        let bx = h.board.strokes.iter().find(|s| s.st.g == t.st.g && s.txt.is_none()).expect("bound box").clone();
-        assert_eq!(bind_id(bx.sh.as_ref().and_then(Shape::node).unwrap()), t.st.g[0]);
+        let bx = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.st.g == t.st.g && s.txt.is_none())
+            .expect("bound box")
+            .clone();
+        assert_eq!(
+            bind_id(bx.sh.as_ref().and_then(Shape::node).unwrap()),
+            t.st.g[0]
+        );
         // the text is centred in the box
         let bb = shape::norm_box(&bx.pts).unwrap();
         let tb = h.bbox(&t);
@@ -3264,13 +4559,23 @@ mod tests {
         h.now += 100.0;
         i.down(&mut h, &p);
         i.end(&mut h, &p, true);
-        assert_eq!(i.editor.as_ref().and_then(|e| e.old.as_ref()).map(|o| o.id.clone()), Some(t.id.clone()));
+        assert_eq!(
+            i.editor
+                .as_ref()
+                .and_then(|e| e.old.as_ref())
+                .map(|o| o.id.clone()),
+            Some(t.id.clone())
+        );
         i.close_editor(&mut h, false);
         // delete takes both
         i.deselect(&mut h);
         click(&mut h, &mut i, ax, ay, false);
         i.key(&mut h, Key::Delete);
-        assert!(h.board.strokes.iter().all(|s| s.txt.as_deref() != Some("hello") && s.id != bx.id));
+        assert!(h
+            .board
+            .strokes
+            .iter()
+            .all(|s| s.txt.as_deref() != Some("hello") && s.id != bx.id));
     }
 
     #[test]
@@ -3281,24 +4586,51 @@ mod tests {
         i.deselect(&mut h);
         click(&mut h, &mut i, ax, ay, false);
         assert_eq!(i.sel.len(), 2);
-        let node_box = |h: &Rec| h.board.strokes.iter().find(|s| s.txt.is_none() && s.st.g.len() == 1).unwrap().clone();
+        let node_box = |h: &Rec| {
+            h.board
+                .strokes
+                .iter()
+                .find(|s| s.txt.is_none() && s.st.g.len() == 1)
+                .unwrap()
+                .clone()
+        };
         let before = shape::norm_box(&node_box(&h).pts).unwrap();
         drag(&mut h, &mut i, (x + 0.1, y + 0.1), (x + 0.3, y + 0.25));
         let nb = node_box(&h);
         let after = shape::norm_box(&nb.pts).unwrap();
         assert!(after[2] > before[2] && after[3] > before[3], "the box grew");
-        assert_eq!((after[0], after[1]), (before[0], before[1]), "the opposite corner stays");
-        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).unwrap().clone();
+        assert_eq!(
+            (after[0], after[1]),
+            (before[0], before[1]),
+            "the opposite corner stays"
+        );
+        let t = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.txt.as_deref() == Some("hello"))
+            .unwrap()
+            .clone();
         assert_eq!(t.st.g, nb.st.g, "still bound");
         let tb = h.bbox(&t);
-        assert!(((after[0] + after[2]) - (tb[0] + tb[2])).abs() < 0.01 && ((after[1] + after[3]) - (tb[1] + tb[3])).abs() < 0.01);
+        assert!(
+            ((after[0] + after[2]) - (tb[0] + tb[2])).abs() < 0.01
+                && ((after[1] + after[3]) - (tb[1] + tb[3])).abs() < 0.01
+        );
     }
 
     #[test]
     fn dragging_a_selected_lines_end_repoints_it_to_another_box() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
-        let line = |h: &Rec| h.board.strokes.iter().find(|s| matches!(s.sh, Some(Shape::Line { .. }))).unwrap().clone();
+        let line = |h: &Rec| {
+            h.board
+                .strokes
+                .iter()
+                .find(|s| matches!(s.sh, Some(Shape::Line { .. })))
+                .unwrap()
+                .clone()
+        };
         let ends = |l: &Item| match &l.sh {
             Some(Shape::Line { a, b, .. }) => (a.clone(), b.clone()),
             _ => panic!("not a line"),
@@ -3309,14 +4641,31 @@ mod tests {
         // the line's own midpoint: anchors decide where it really runs
         let lid = line(&h).id;
         let p = h.scene().seg(&lid).unwrap().p;
-        click(&mut h, &mut i, (p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0, false);
+        click(
+            &mut h,
+            &mut i,
+            (p[0] + p[2]) / 2.0,
+            (p[1] + p[3]) / 2.0,
+            false,
+        );
         assert_eq!(i.sel, vec![lid.clone()], "the line is selected");
         let end = p;
         drag(&mut h, &mut i, (end[2], end[3]), (x + 0.4, y + 0.05));
         let (a1, b1) = ends(&line(&h));
         assert_eq!(a1, a0, "the other end stays");
-        assert!(b1.is_some() && b1.as_ref().map(|b| &b.n) != b0.as_ref().map(|b| &b.n), "end b now on another box");
-        assert_eq!(h.board.strokes.iter().filter(|s| matches!(s.sh, Some(Shape::Line { .. }))).count(), 1, "replaced, not added");
+        assert!(
+            b1.is_some() && b1.as_ref().map(|b| &b.n) != b0.as_ref().map(|b| &b.n),
+            "end b now on another box"
+        );
+        assert_eq!(
+            h.board
+                .strokes
+                .iter()
+                .filter(|s| matches!(s.sh, Some(Shape::Line { .. })))
+                .count(),
+            1,
+            "replaced, not added"
+        );
     }
 
     #[test]
@@ -3326,7 +4675,12 @@ mod tests {
         i.deselect(&mut h);
         click(&mut h, &mut i, ax, ay, false);
         i.key(&mut h, Key::Ungroup);
-        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("hello")).unwrap();
+        let t = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.txt.as_deref() == Some("hello"))
+            .unwrap();
         assert!(is_bind(&t.st.g[0]), "the bind stays");
     }
 
@@ -3340,7 +4694,12 @@ mod tests {
         i.end(&mut h, &p, true);
         h.text = "plain".into();
         i.close_editor(&mut h, true);
-        let t = h.board.strokes.iter().find(|s| s.txt.as_deref() == Some("plain")).expect("text");
+        let t = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.txt.as_deref() == Some("plain"))
+            .expect("text");
         assert!(t.st.g.is_empty());
     }
 
@@ -3349,14 +4708,37 @@ mod tests {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
         // boxes by name: an edit gives them new ids and puts them on top
-        let names: Vec<String> = h.board.strokes.iter().filter_map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from))).collect();
-        let box_at = |h: &Rec, k: usize| h.board.strokes.iter().find(|s| s.sh.as_ref().and_then(Shape::node) == Some(names[k].as_str())).unwrap().clone();
-        let (a, b, c) = ((x + 0.02, y + 0.09), (x + 0.22, y + 0.09), (x + 0.42, y + 0.09));
+        let names: Vec<String> = h
+            .board
+            .strokes
+            .iter()
+            .filter_map(|s| s.sh.as_ref().and_then(|sh| sh.node().map(String::from)))
+            .collect();
+        let box_at = |h: &Rec, k: usize| {
+            h.board
+                .strokes
+                .iter()
+                .find(|s| s.sh.as_ref().and_then(Shape::node) == Some(names[k].as_str()))
+                .unwrap()
+                .clone()
+        };
+        let (a, b, c) = (
+            (x + 0.02, y + 0.09),
+            (x + 0.22, y + 0.09),
+            (x + 0.42, y + 0.09),
+        );
         click(&mut h, &mut i, a.0, a.1, false);
         assert_eq!(i.sel.len(), 1);
         click(&mut h, &mut i, b.0, b.1, true);
         assert_eq!(i.sel.len(), 2, "shift-click adds");
-        assert_eq!(h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str), Some("sel true false true"));
+        assert_eq!(
+            h.log
+                .iter()
+                .rev()
+                .find(|l| l.starts_with("sel "))
+                .map(String::as_str),
+            Some("sel true false true")
+        );
         let sent = h.sent.len();
         i.key(&mut h, Key::Group);
         let parts = batch(&h.sent[sent]);
@@ -3386,7 +4768,11 @@ mod tests {
         i.down(&mut h, &p);
         i.end(&mut h, &p, true);
         assert_eq!(i.group_path, vec![ga[0].clone()]);
-        assert_eq!(i.sel.len(), 2, "inside the outer group, the inner one is the unit");
+        assert_eq!(
+            i.sel.len(),
+            2,
+            "inside the outer group, the inner one is the unit"
+        );
         click(&mut h, &mut i, a.0, a.1, false);
         assert_eq!(i.sel.len(), 2, "a single click stays at this level");
         h.now += 100.0;
@@ -3427,7 +4813,19 @@ mod tests {
     fn select_never_picks_someone_elses_item() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = mid(&h);
-        h.board.insert(Item { id: "theirs".into(), l: Some(2), c: "#111111".into(), w: 0.004, pts: vec![x, y, 0.5, x + 0.1, y + 0.1, 0.5], sh: Some(Shape::Box { kind: BoxKind::Rect, fill: true, n: "n9".into() }), ..Item::default() });
+        h.board.insert(Item {
+            id: "theirs".into(),
+            l: Some(2),
+            c: "#111111".into(),
+            w: 0.004,
+            pts: vec![x, y, 0.5, x + 0.1, y + 0.1, 0.5],
+            sh: Some(Shape::Box {
+                kind: BoxKind::Rect,
+                fill: true,
+                n: "n9".into(),
+            }),
+            ..Item::default()
+        });
         h.pen.tool = Tool::Select;
         click(&mut h, &mut i, x + 0.05, y + 0.05, false);
         assert!(i.sel.is_empty());
@@ -3439,21 +4837,33 @@ mod tests {
 
     /// A pen at board point `(bx, by)`.
     fn pen_at(h: &Rec, bx: f64, by: f64) -> Ptr {
-        Ptr { kind: Kind::Pen, id: 4, ..at(h, bx, by) }
+        Ptr {
+            kind: Kind::Pen,
+            id: 4,
+            ..at(h, bx, by)
+        }
     }
 
     /// A select-tool tap with a pen that rolls `(rx, ry)` screen px between touching and lifting.
     fn pen_tap(h: &mut Rec, i: &mut Input, bx: f64, by: f64, (rx, ry): (f64, f64)) {
         let p = pen_at(h, bx, by);
         i.down(h, &p);
-        let q = Ptr { x: p.x + rx, y: p.y + ry, ..p };
+        let q = Ptr {
+            x: p.x + rx,
+            y: p.y + ry,
+            ..p
+        };
         i.moved(h, &q, &[]);
         i.end(h, &q, true);
     }
 
     /// What the toolbar last heard about the selection.
     fn last_sel(h: &Rec) -> Option<&str> {
-        h.log.iter().rev().find(|l| l.starts_with("sel ")).map(String::as_str)
+        h.log
+            .iter()
+            .rev()
+            .find(|l| l.starts_with("sel "))
+            .map(String::as_str)
     }
 
     /// A-185: a Pencil rolls a few pixels as it taps. With the Select tool that used to move
@@ -3462,40 +4872,74 @@ mod tests {
     fn a_pen_tap_that_rolls_picks_and_moves_nothing_while_a_mouse_is_as_before() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
-        let before: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        let before: Vec<(String, Vec<f64>)> = h
+            .board
+            .strokes
+            .iter()
+            .map(|s| (s.id.clone(), s.pts.clone()))
+            .collect();
         let first = h.mine[0].clone();
         let sent = h.sent.len();
         // the pen comes down on the first box and rolls 3 px before it lifts
         let p = pen_at(&h, x + 0.02, y + 0.02);
         i.down(&mut h, &p);
-        let q = Ptr { x: p.x + 3.0, y: p.y + 1.0, ..p };
+        let q = Ptr {
+            x: p.x + 3.0,
+            y: p.y + 1.0,
+            ..p
+        };
         i.moved(&mut h, &q, &[]);
-        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty() && o.sel.is_some()), "a tap shows the pick, never a ghost");
+        assert!(
+            h.over
+                .as_ref()
+                .is_some_and(|o| o.ghosts.is_empty() && o.sel.is_some()),
+            "a tap shows the pick, never a ghost"
+        );
         i.end(&mut h, &q, true);
         assert_eq!(i.sel, vec![first.clone()], "the box is picked");
         assert_eq!(h.sent.len(), sent, "and nothing was sent: {:?}", h.frames());
-        let after: Vec<(String, Vec<f64>)> = h.board.strokes.iter().map(|s| (s.id.clone(), s.pts.clone())).collect();
+        let after: Vec<(String, Vec<f64>)> = h
+            .board
+            .strokes
+            .iter()
+            .map(|s| (s.id.clone(), s.pts.clone()))
+            .collect();
         assert_eq!(after, before, "nothing moved and nothing was renamed");
         assert_eq!(h.mine.len(), 4, "a tap leaves nothing to undo");
         // a finger rolls as well
         i.deselect(&mut h);
-        let p = Ptr { kind: Kind::Touch, id: 7, ..at(&h, x + 0.02, y + 0.02) };
+        let p = Ptr {
+            kind: Kind::Touch,
+            id: 7,
+            ..at(&h, x + 0.02, y + 0.02)
+        };
         i.pen_seen = false;
         h.now += 1000.0;
         i.down(&mut h, &p);
         let q = Ptr { x: p.x - 4.0, ..p };
         i.moved(&mut h, &q, &[]);
         i.end(&mut h, &q, true);
-        assert_eq!((i.sel.clone(), h.sent.len()), (vec![first.clone()], sent), "a finger's tap picks and moves nothing");
+        assert_eq!(
+            (i.sel.clone(), h.sent.len()),
+            (vec![first.clone()], sent),
+            "a finger's tap picks and moves nothing"
+        );
         // a mouse is as it was: a drag with the button down is a move from the first pixel (here
         // 12 px, past the guides' 6 px reach: the box already sits on its neighbours' guides, so
         // a drag of 3 px would be pulled straight back onto them)
         i.deselect(&mut h);
         let p = at(&h, x + 0.02, y + 0.02);
         i.down(&mut h, &p);
-        let q = Ptr { x: p.x + 12.0, y: p.y + 1.0, ..p };
+        let q = Ptr {
+            x: p.x + 12.0,
+            y: p.y + 1.0,
+            ..p
+        };
         i.moved(&mut h, &q, &[]);
-        assert!(h.over.as_ref().is_some_and(|o| !o.ghosts.is_empty()), "a mouse drags from the first pixel");
+        assert!(
+            h.over.as_ref().is_some_and(|o| !o.ghosts.is_empty()),
+            "a mouse drags from the first pixel"
+        );
         i.end(&mut h, &q, true);
         assert_eq!(h.sent.len(), sent + 1, "{:?}", h.frames());
         assert!(!h.board.has(&first), "the moved box has a new id");
@@ -3519,25 +4963,51 @@ mod tests {
         assert_eq!(i.sel, vec![old.id.clone()]);
         // under the slop nothing follows the pen
         i.moved(&mut h, &Ptr { y: p.y + 5.0, ..p }, &[]);
-        assert!(h.over.as_ref().is_some_and(|o| o.ghosts.is_empty()), "5 px is still a tap");
+        assert!(
+            h.over.as_ref().is_some_and(|o| o.ghosts.is_empty()),
+            "5 px is still a tap"
+        );
         // past it the ghost is under the pen
         i.moved(&mut h, &Ptr { y: p.y + 7.0, ..p }, &[]);
-        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "7 px is a drag");
+        assert_eq!(
+            h.over.as_ref().map(|o| o.ghosts.len()),
+            Some(1),
+            "7 px is a drag"
+        );
         // and the drag stays begun when the pen comes back near where it started
         i.moved(&mut h, &Ptr { y: p.y + 3.0, ..p }, &[]);
-        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(1), "there is no second dead zone");
-        let q = Ptr { x: p.x + 4.0, y: p.y + 20.0, ..p };
+        assert_eq!(
+            h.over.as_ref().map(|o| o.ghosts.len()),
+            Some(1),
+            "there is no second dead zone"
+        );
+        let q = Ptr {
+            x: p.x + 4.0,
+            y: p.y + 20.0,
+            ..p
+        };
         i.moved(&mut h, &q, &[]);
         i.end(&mut h, &q, true);
         assert_eq!(h.sent.len(), sent + 1, "one edit: {:?}", h.frames());
-        assert_eq!(batch(&h.sent[sent]).len(), 2, "the old line off and the new one on");
+        assert_eq!(
+            batch(&h.sent[sent]).len(),
+            2,
+            "the old line off and the new one on"
+        );
         let new = h.board.strokes[0].clone();
         assert_ne!(new.id, old.id);
         for k in [0, 3] {
             let (dx, dy) = (new.pts[k] - old.pts[k], new.pts[k + 1] - old.pts[k + 1]);
-            assert!((dx - 4.0 * px).abs() < 2e-5 && (dy - 20.0 * px).abs() < 2e-5, "all 20 px, the first 6 included: {dx} {dy} at {px} a px");
+            assert!(
+                (dx - 4.0 * px).abs() < 2e-5 && (dy - 20.0 * px).abs() < 2e-5,
+                "all 20 px, the first 6 included: {dx} {dy} at {px} a px"
+            );
         }
-        assert_eq!(i.sel, vec![new.id.clone()], "the moved arrow stays selected");
+        assert_eq!(
+            i.sel,
+            vec![new.id.clone()],
+            "the moved arrow stays selected"
+        );
         // one undo puts it back where it was
         i.undo(&mut h);
         assert_eq!(h.board.strokes[0].pts, old.pts);
@@ -3563,7 +5033,12 @@ mod tests {
         pen_tap(&mut h, &mut i, a.0, a.1, (-4.0, 2.0));
         assert_eq!(i.group_path.len(), 1, "the second enters it");
         assert_eq!(i.sel.len(), 1, "and picks the one box inside");
-        assert_eq!(h.sent.len(), sent, "neither tap moved anything: {:?}", h.frames());
+        assert_eq!(
+            h.sent.len(),
+            sent,
+            "neither tap moved anything: {:?}",
+            h.frames()
+        );
     }
 
     /// A-185: the toolbar's Delete takes exactly what is selected. One line of three goes as
@@ -3589,15 +5064,31 @@ mod tests {
         h.now += 1000.0;
         pen_tap(&mut h, &mut i, x + 0.1, y + 0.05, (2.0, -2.0));
         assert_eq!(i.sel, vec![ids[1].clone()]);
-        assert_eq!(last_sel(&h), Some("sel false false true"), "one thing: nothing to group, something to delete");
+        assert_eq!(
+            last_sel(&h),
+            Some("sel false false true"),
+            "one thing: nothing to group, something to delete"
+        );
         let sent = h.sent.len();
         i.delete_sel(&mut h);
         assert_eq!(h.sent.len(), sent + 1);
-        assert!(matches!(&h.sent[sent], Out::Undo { id } if *id == ids[1]), "one u for the one line: {:?}", h.frames());
+        assert!(
+            matches!(&h.sent[sent], Out::Undo { id } if *id == ids[1]),
+            "one u for the one line: {:?}",
+            h.frames()
+        );
         let left: Vec<String> = h.board.strokes.iter().map(|s| s.id.clone()).collect();
-        assert_eq!(left, [ids[0].clone(), ids[2].clone(), ids[3].clone()], "the others are untouched");
+        assert_eq!(
+            left,
+            [ids[0].clone(), ids[2].clone(), ids[3].clone()],
+            "the others are untouched"
+        );
         assert!(i.sel.is_empty() && h.over.is_none());
-        assert_eq!(last_sel(&h), Some("sel false false false"), "nothing is left to delete");
+        assert_eq!(
+            last_sel(&h),
+            Some("sel false false false"),
+            "nothing is left to delete"
+        );
         // with nothing selected Delete does nothing
         i.delete_sel(&mut h);
         assert_eq!(h.sent.len(), sent + 1);
@@ -3639,9 +5130,19 @@ mod tests {
         h.pen.fill = true;
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.05));
         assert_eq!(h.sent.len(), 1, "{:?}", h.frames());
-        let Some(Shape::Box { kind: BoxKind::Ellipse, fill: true, n }) = sh_of(&h.sent[0]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Box {
+            kind: BoxKind::Ellipse,
+            fill: true,
+            n,
+        }) = sh_of(&h.sent[0])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert!(!n.is_empty());
-        assert!(h.log.iter().any(|l| l == "overlay 1 ghosts 0 dots"), "a ghost while dragging");
+        assert!(
+            h.log.iter().any(|l| l == "overlay 1 ghosts 0 dots"),
+            "a ghost while dragging"
+        );
         assert_eq!(h.log.last().map(String::as_str), Some("save_local"));
         assert_eq!(h.over, None, "the ghost goes on release");
         assert_eq!(h.mine.len(), 1);
@@ -3657,7 +5158,11 @@ mod tests {
     fn dotted_and_green_and_a_square_draw_one_green_dotted_square() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = mid(&h);
-        let green = crate::colour::SWATCHES.iter().find(|(_, n)| *n == "Green").expect("a green swatch").0;
+        let green = crate::colour::SWATCHES
+            .iter()
+            .find(|(_, n)| *n == "Green")
+            .expect("a green swatch")
+            .0;
         h.pen.style.d = shape::Dash::Dot;
         h.pen.width = 0.009;
         h.pen.color = Some(green.into());
@@ -3669,22 +5174,56 @@ mod tests {
         let p = at(&h, x + 0.1, y + 0.1);
         i.moved(&mut h, &p, &[]);
         let o = h.over.clone().expect("a ghost while dragging");
-        let [(c, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
+        let [(c, ops)] = &o.ghosts[..] else {
+            panic!("{:?}", o.ghosts)
+        };
         assert_eq!(c.as_str(), green);
-        assert!(ops.windows(2).any(|p| matches!(p, [Op::Dash(a, b), Op::Stroke] if *a == 0.0 && *b > 0.0)), "{ops:?}");
+        assert!(
+            ops.windows(2)
+                .any(|p| matches!(p, [Op::Dash(a, b), Op::Stroke] if *a == 0.0 && *b > 0.0)),
+            "{ops:?}"
+        );
         // on release ONE item goes out: a square, green, dotted and thick
         i.end(&mut h, &p, true);
         assert_eq!(h.sent.len(), 1, "{:?}", h.frames());
-        let Out::Stroke { c, w: sent_w, sh: Some(Shape::Box { kind: BoxKind::Rect, fill: false, .. }), st, .. } = &h.sent[0] else { panic!("{:?}", h.frames()) };
+        let Out::Stroke {
+            c,
+            w: sent_w,
+            sh:
+                Some(Shape::Box {
+                    kind: BoxKind::Rect,
+                    fill: false,
+                    ..
+                }),
+            st,
+            ..
+        } = &h.sent[0]
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!((c.as_str(), *sent_w, st.d), (green, w, shape::Dash::Dot));
         let f = &h.frames()[0];
-        assert!(f.contains("\"d\":\"dot\"") && f.contains(green), "the relay is told the style and the colour: {f}");
+        assert!(
+            f.contains("\"d\":\"dot\"") && f.contains(green),
+            "the relay is told the style and the colour: {f}"
+        );
         assert_eq!(h.mine.len(), 1);
         // with Solid picked again the next square is plain: the style is the pen's, and it is sent only when set
         h.pen.style.d = shape::Dash::Solid;
         drag(&mut h, &mut i, (x + 0.2, y), (x + 0.3, y + 0.1));
         assert_eq!(h.sent.len(), 2, "{:?}", h.frames());
-        let Out::Stroke { sh: Some(Shape::Box { kind: BoxKind::Rect, .. }), st, .. } = &h.sent[1] else { panic!("{:?}", h.frames()) };
+        let Out::Stroke {
+            sh:
+                Some(Shape::Box {
+                    kind: BoxKind::Rect,
+                    ..
+                }),
+            st,
+            ..
+        } = &h.sent[1]
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!(st.d, shape::Dash::Solid);
         assert!(!h.frames()[1].contains("\"d\":"), "{:?}", h.frames());
     }
@@ -3709,7 +5248,10 @@ mod tests {
         i.down(&mut h, &p);
         i.end(&mut h, &p, true);
         let f = h.frames().last().unwrap().clone();
-        assert!(f.starts_with(r#"{"t":"x""#) && f.contains(r##""fc":"#e53935""##), "{f}");
+        assert!(
+            f.starts_with(r#"{"t":"x""#) && f.contains(r##""fc":"#e53935""##),
+            "{f}"
+        );
         // what the relay echoes back parses to the same fill, and draws with it
         let v: serde_json::Value = serde_json::from_str(&f).unwrap();
         let back = Item::from_value(&v["a"][1]).unwrap();
@@ -3725,7 +5267,10 @@ mod tests {
         assert_eq!(h.board.strokes.last().unwrap().st.fc, None);
         // undo puts the fill back, undo again the plain shape where it was
         i.undo(&mut h);
-        assert_eq!(h.board.strokes.last().unwrap().st.fc.as_deref(), Some("#e53935"));
+        assert_eq!(
+            h.board.strokes.last().unwrap().st.fc.as_deref(),
+            Some("#e53935")
+        );
         i.undo(&mut h);
         let b = h.board.strokes.last().unwrap();
         assert_eq!((b.st.fc.clone(), b.pts.clone()), (None, first.pts.clone()));
@@ -3742,27 +5287,69 @@ mod tests {
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 4.3 * s, y + 3.2 * s));
         let b = h.board.strokes.last().unwrap().clone();
-        assert!([b.pts[0], b.pts[1], b.pts[3], b.pts[4]].into_iter().all(on), "placed on the grid: {:?}", b.pts);
-        let Some(Shape::Box { n, .. }) = b.sh.clone() else { panic!() };
+        assert!(
+            [b.pts[0], b.pts[1], b.pts[3], b.pts[4]].into_iter().all(on),
+            "placed on the grid: {:?}",
+            b.pts
+        );
+        let Some(Shape::Box { n, .. }) = b.sh.clone() else {
+            panic!()
+        };
         // a line from the box (its anchor wins) to an off-grid point (snaps)
         h.pen.tool = Tool::Line;
-        drag(&mut h, &mut i, (b.pts[0] + 0.5 * s, b.pts[1] + 0.33 * s), (x + 9.3 * s, y + 7.6 * s));
+        drag(
+            &mut h,
+            &mut i,
+            (b.pts[0] + 0.5 * s, b.pts[1] + 0.33 * s),
+            (x + 9.3 * s, y + 7.6 * s),
+        );
         let l = h.board.strokes.last().unwrap().clone();
-        let Some(Shape::Line { a: Some(a), b: None, .. }) = l.sh.clone() else { panic!("{:?}", l.sh) };
+        let Some(Shape::Line {
+            a: Some(a),
+            b: None,
+            ..
+        }) = l.sh.clone()
+        else {
+            panic!("{:?}", l.sh)
+        };
         assert_eq!(a.n, n);
-        assert!(on(l.pts[3]) && on(l.pts[4]), "the free end snapped: {:?}", l.pts);
+        assert!(
+            on(l.pts[3]) && on(l.pts[4]),
+            "the free end snapped: {:?}",
+            l.pts
+        );
         // moving the box by an off-grid amount lands its corner on the grid
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         let (gx, gy) = (b.pts[0] + 0.5 * s, b.pts[1] + 0.5 * s);
         drag(&mut h, &mut i, (gx, gy), (gx + 2.37 * s, gy + 1.21 * s));
-        let m = h.board.strokes.iter().find(|t| matches!(&t.sh, Some(Shape::Box { n: m, .. }) if *m == n)).unwrap().clone();
-        assert!(on(m.pts[0]) && on(m.pts[1]) && (m.pts[0] - b.pts[0]).abs() > s / 2.0, "moved on the grid: {:?}", m.pts);
+        let m = h
+            .board
+            .strokes
+            .iter()
+            .find(|t| matches!(&t.sh, Some(Shape::Box { n: m, .. }) if *m == n))
+            .unwrap()
+            .clone();
+        assert!(
+            on(m.pts[0]) && on(m.pts[1]) && (m.pts[0] - b.pts[0]).abs() > s / 2.0,
+            "moved on the grid: {:?}",
+            m.pts
+        );
         // and so does a selection moved with the select tool
         h.pen.tool = Tool::Select;
         let (gx, gy) = (m.pts[0] + 0.5 * s, m.pts[1] + 0.5 * s);
         drag(&mut h, &mut i, (gx, gy), (gx - 3.61 * s, gy + 2.18 * s));
-        let m2 = h.board.strokes.iter().find(|t| matches!(&t.sh, Some(Shape::Box { n: m, .. }) if *m == n)).unwrap().clone();
-        assert!(on(m2.pts[0]) && on(m2.pts[1]) && m2.id != m.id, "selection moved on the grid: {:?}", m2.pts);
+        let m2 = h
+            .board
+            .strokes
+            .iter()
+            .find(|t| matches!(&t.sh, Some(Shape::Box { n: m, .. }) if *m == n))
+            .unwrap()
+            .clone();
+        assert!(
+            on(m2.pts[0]) && on(m2.pts[1]) && m2.id != m.id,
+            "selection moved on the grid: {:?}",
+            m2.pts
+        );
     }
 
     #[test]
@@ -3772,42 +5359,86 @@ mod tests {
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
         let first = h.mine[0].clone();
-        let Some(Shape::Box { n, .. }) = sh_of(&h.sent[0]) else { panic!() };
+        let Some(Shape::Box { n, .. }) = sh_of(&h.sent[0]) else {
+            panic!()
+        };
         // a line from it to free space, then drag the shape (any shape tool grabs mine)
         h.pen.tool = Tool::Line;
         drag(&mut h, &mut i, (x + 0.05, y + 0.05), (x + 0.4, y + 0.05));
-        let Some(Shape::Line { a: Some(a), b: None, .. }) = sh_of(&h.sent[1]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line {
+            a: Some(a),
+            b: None,
+            ..
+        }) = sh_of(&h.sent[1])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!(a.n, n);
         h.pen.tool = Tool::Shape(BoxKind::Tri);
         let p = at(&h, x + 0.05, y + 0.05);
         i.down(&mut h, &p);
         let p = at(&h, x + 0.15, y + 0.25);
         i.moved(&mut h, &p, &[]);
-        assert_eq!(h.over.as_ref().map(|o| o.ghosts.len()), Some(2), "the shape and its line");
+        assert_eq!(
+            h.over.as_ref().map(|o| o.ghosts.len()),
+            Some(2),
+            "the shape and its line"
+        );
         i.end(&mut h, &p, true);
         // one change: the old box goes and the moved one comes, applied whole by the relay
-        let Out::Batch(parts) = h.sent[2].clone() else { panic!("{:?}", h.frames()) };
+        let Out::Batch(parts) = h.sent[2].clone() else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!(parts[0], Out::Undo { id: first.clone() });
-        let Some(Shape::Box { kind: BoxKind::Rect, n: n2, .. }) = sh_of(&parts[1]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Box {
+            kind: BoxKind::Rect,
+            n: n2,
+            ..
+        }) = sh_of(&parts[1])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!(n2, n, "same node, so the line follows");
         assert!(!h.board.has(&first));
         let line = h.mine[1].clone();
         let seg = h.scene().seg(&line).unwrap().clone();
-        assert!((seg.p[1] - (y + 0.25)).abs() < 1e-4, "the attached end moved down 0.2: {:?}", seg.p);
+        assert!(
+            (seg.p[1] - (y + 0.25)).abs() < 1e-4,
+            "the attached end moved down 0.2: {:?}",
+            seg.p
+        );
         assert!((seg.p[2] - (x + 0.4)).abs() < 1e-4, "the free end stayed");
 
         // B1: undo puts the box back where it was, under its name, with the line still on it
-        let Out::Stroke { id: moved, .. } = parts[1].clone() else { panic!() };
+        let Out::Stroke { id: moved, .. } = parts[1].clone() else {
+            panic!()
+        };
         i.undo(&mut h);
-        let Out::Batch(back) = h.sent[3].clone() else { panic!("{:?}", h.frames()) };
+        let Out::Batch(back) = h.sent[3].clone() else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!(back[0], Out::Undo { id: moved.clone() });
-        let Out::Stroke { id: again, pts, sh: Some(Shape::Box { n: n3, .. }), .. } = back[1].clone() else { panic!("{back:?}") };
+        let Out::Stroke {
+            id: again,
+            pts,
+            sh: Some(Shape::Box { n: n3, .. }),
+            ..
+        } = back[1].clone()
+        else {
+            panic!("{back:?}")
+        };
         assert_eq!(n3, n);
         assert_ne!(again, first, "a new id: the relay never takes one twice");
         assert!(!h.board.has(&moved) && h.board.has(&again));
-        assert!((pts[1] - h.board.strokes.iter().find(|s| s.id == again).unwrap().pts[1]).abs() < 1e-9);
+        assert!(
+            (pts[1] - h.board.strokes.iter().find(|s| s.id == again).unwrap().pts[1]).abs() < 1e-9
+        );
         let seg = h.scene().seg(&line).unwrap().clone();
-        assert!((seg.p[1] - (y + 0.05)).abs() < 1e-4, "the attached end is back: {:?}", seg.p);
+        assert!(
+            (seg.p[1] - (y + 0.05)).abs() < 1e-4,
+            "the attached end is back: {:?}",
+            seg.p
+        );
         // and the earlier steps still undo: the line, then the box
         i.undo(&mut h);
         assert_eq!(h.sent[4], Out::Undo { id: line.clone() });
@@ -3825,16 +5456,27 @@ mod tests {
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
         let first = h.mine[0].clone();
-        let old = Item { q: Some(1.0), ..h.board.strokes[0].clone() };
+        let old = Item {
+            q: Some(1.0),
+            ..h.board.strokes[0].clone()
+        };
         drag(&mut h, &mut i, (x + 0.05, y + 0.05), (x + 0.15, y + 0.25));
-        let Out::Batch(parts) = h.sent[1].clone() else { panic!("{:?}", h.frames()) };
-        let Out::Stroke { id: moved, .. } = parts[1].clone() else { panic!() };
+        let Out::Batch(parts) = h.sent[1].clone() else {
+            panic!("{:?}", h.frames())
+        };
+        let Out::Stroke { id: moved, .. } = parts[1].clone() else {
+            panic!()
+        };
         // the relay refuses the change: `no` for the new box, the old one back
         h.board.refused(&moved);
         h.remove_stroke(&moved);
         h.insert_stroke(old);
         i.undo(&mut h);
-        assert_eq!(h.sent.last(), Some(&Out::Undo { id: first.clone() }), "undo takes the box away, once");
+        assert_eq!(
+            h.sent.last(),
+            Some(&Out::Undo { id: first.clone() }),
+            "undo takes the box away, once"
+        );
         assert!(h.board.strokes.is_empty());
     }
 
@@ -3845,20 +5487,46 @@ mod tests {
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
         drag(&mut h, &mut i, (x + 0.3, y), (x + 0.4, y + 0.1));
-        let nodes: Vec<String> = h.sent.iter().filter_map(sh_of).filter_map(|s| s.node().map(String::from)).collect();
+        let nodes: Vec<String> = h
+            .sent
+            .iter()
+            .filter_map(sh_of)
+            .filter_map(|s| s.node().map(String::from))
+            .collect();
         h.pen.tool = Tool::Line;
         h.pen.heads = Heads::Both;
         // inside each shape, nearer the facing sides
         drag(&mut h, &mut i, (x + 0.09, y + 0.05), (x + 0.31, y + 0.05));
-        let Some(Shape::Line { h: Heads::Both, a: Some(a), b: Some(b) }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line {
+            h: Heads::Both,
+            a: Some(a),
+            b: Some(b),
+        }) = sh_of(&h.sent[2])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!((a.n.as_str(), a.s, a.t), (nodes[0].as_str(), 1, 0.5));
         assert_eq!((b.n.as_str(), b.s, b.t), (nodes[1].as_str(), 3, 0.5));
         // detached: an end dropped away from any shape keeps its drawn point
         drag(&mut h, &mut i, (x + 0.05, y + 0.09), (x + 0.05, y + 0.4));
-        let Some(Shape::Line { a: Some(_), b: None, .. }) = sh_of(&h.sent[3]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line {
+            a: Some(_),
+            b: None,
+            ..
+        }) = sh_of(&h.sent[3])
+        else {
+            panic!("{:?}", h.frames())
+        };
         // both ends on one shape is never made: the second end stays free
         drag(&mut h, &mut i, (x + 0.01, y + 0.05), (x + 0.099, y + 0.05));
-        let Some(Shape::Line { a: Some(_), b: None, .. }) = sh_of(&h.sent[4]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line {
+            a: Some(_),
+            b: None,
+            ..
+        }) = sh_of(&h.sent[4])
+        else {
+            panic!("{:?}", h.frames())
+        };
     }
 
     #[test]
@@ -3883,11 +5551,17 @@ mod tests {
         i.moved(&mut h, &p, &[]);
         assert_eq!(h.over.as_ref().unwrap().dots.len(), 4 + 3 + 15);
         i.end(&mut h, &p, true);
-        let Some(Shape::Line { b: Some(b), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line { b: Some(b), .. }) = sh_of(&h.sent[2]) else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!((b.s, b.t), (3, 0.8125));
         // the frame as another browser gets it back from the relay
-        let f = h.sent[2].frame().replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
-        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else { panic!("{f}") };
+        let f = h.sent[2]
+            .frame()
+            .replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
+        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else {
+            panic!("{f}")
+        };
         assert_eq!(it.sh, sh_of(&h.sent[2]));
         let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
         let seg = sc.seg(&it.id).unwrap();
@@ -3897,19 +5571,35 @@ mod tests {
     // ---- corner anchors and the gliding end (A-185) ----
 
     /// One of my shapes drawn from board point `p` to `q`: its node name and its box.
-    fn node_at(h: &mut Rec, i: &mut Input, kind: BoxKind, p: (f64, f64), q: (f64, f64)) -> (String, [f64; 4]) {
+    fn node_at(
+        h: &mut Rec,
+        i: &mut Input,
+        kind: BoxKind,
+        p: (f64, f64),
+        q: (f64, f64),
+    ) -> (String, [f64; 4]) {
         h.pen.tool = Tool::Shape(kind);
         let sent = h.sent.len();
         drag(h, i, p, q);
-        let n = sh_of(&h.sent[sent]).and_then(|s| s.node().map(String::from)).expect("a shape with a name");
-        (n, shape::norm_box(&h.board.strokes.last().unwrap().pts).unwrap())
+        let n = sh_of(&h.sent[sent])
+            .and_then(|s| s.node().map(String::from))
+            .expect("a shape with a name");
+        (
+            n,
+            shape::norm_box(&h.board.strokes.last().unwrap().pts).unwrap(),
+        )
     }
 
     /// Where the ghost of the line being drawn ends, board units (a solid line without heads).
     fn ghost_end(h: &Rec) -> (f64, f64) {
         let o = h.over.as_ref().expect("a ghost while dragging");
-        let [(_, ops)] = &o.ghosts[..] else { panic!("{:?}", o.ghosts) };
-        let Some(Op::LineTo(x, y)) = ops.iter().rev().find(|op| matches!(op, Op::LineTo(..))) else { panic!("{ops:?}") };
+        let [(_, ops)] = &o.ghosts[..] else {
+            panic!("{:?}", o.ghosts)
+        };
+        let Some(Op::LineTo(x, y)) = ops.iter().rev().find(|op| matches!(op, Op::LineTo(..)))
+        else {
+            panic!("{ops:?}")
+        };
         (x / h.view.bw, y / h.view.bw)
     }
 
@@ -3923,11 +5613,29 @@ mod tests {
         let (x, y) = mid(&h);
         let px = 1.0 / (h.view.bw * h.view.zoom);
         let (a, abb) = node_at(&mut h, &mut i, BoxKind::Rect, (x, y), (x + 0.1, y + 0.1));
-        let (b, bbb) = node_at(&mut h, &mut i, BoxKind::Tri, (x + 0.3, y), (x + 0.4, y + 0.1));
+        let (b, bbb) = node_at(
+            &mut h,
+            &mut i,
+            BoxKind::Tri,
+            (x + 0.3, y),
+            (x + 0.4, y + 0.1),
+        );
         h.pen.tool = Tool::Line;
         // from just outside the square's bottom right corner to just above the triangle's top
-        drag(&mut h, &mut i, (abb[2] + 7.0 * px, abb[3] + 7.0 * px), ((bbb[0] + bbb[2]) / 2.0, bbb[1] - 10.0 * px));
-        let Some(Shape::Line { a: Some(ea), b: Some(eb), .. }) = sh_of(&h.sent[2]) else { panic!("{:?}", h.frames()) };
+        drag(
+            &mut h,
+            &mut i,
+            (abb[2] + 7.0 * px, abb[3] + 7.0 * px),
+            ((bbb[0] + bbb[2]) / 2.0, bbb[1] - 10.0 * px),
+        );
+        let Some(Shape::Line {
+            a: Some(ea),
+            b: Some(eb),
+            ..
+        }) = sh_of(&h.sent[2])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!((ea.n.as_str(), ea.s, ea.t), (a.as_str(), 2, 0.0));
         assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
         // a corner goes over the wire as t 0, which the relay has always taken
@@ -3935,14 +5643,31 @@ mod tests {
         assert_eq!(f.matches(r#""t":0}"#).count(), 2, "{f}");
         // another browser draws both ends on those corners
         let f = f.replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
-        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else { panic!("{f}") };
+        let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else {
+            panic!("{f}")
+        };
         assert_eq!(it.sh, sh_of(&h.sent[2]));
         let sc = Scene::build([&h.board.strokes[0], &h.board.strokes[1], &it], |_| false);
         let seg = sc.seg(&it.id).unwrap();
-        assert!(near((seg.p[0], seg.p[1]), (abb[2], abb[3])) && near((seg.p[2], seg.p[3]), ((bbb[0] + bbb[2]) / 2.0, bbb[1])), "{:?}", seg.p);
+        assert!(
+            near((seg.p[0], seg.p[1]), (abb[2], abb[3]))
+                && near((seg.p[2], seg.p[3]), ((bbb[0] + bbb[2]) / 2.0, bbb[1])),
+            "{:?}",
+            seg.p
+        );
         // twelve px is the reach: from 14 px off the corner the end stays free
-        drag(&mut h, &mut i, (abb[2] + 10.0 * px, abb[3] + 10.0 * px), (abb[2] + 0.1, abb[3] + 0.1));
-        let Some(Shape::Line { a: None, b: None, .. }) = sh_of(&h.sent[3]) else { panic!("{:?}", h.frames()) };
+        drag(
+            &mut h,
+            &mut i,
+            (abb[2] + 10.0 * px, abb[3] + 10.0 * px),
+            (abb[2] + 0.1, abb[3] + 0.1),
+        );
+        let Some(Shape::Line {
+            a: None, b: None, ..
+        }) = sh_of(&h.sent[3])
+        else {
+            panic!("{:?}", h.frames())
+        };
     }
 
     #[test]
@@ -3969,16 +5694,37 @@ mod tests {
             let p = at(&h, bb[0] - 20.0 * px, quarter);
             i.moved(&mut h, &p, &[]);
             let dots = h.over.as_ref().unwrap().dots.clone();
-            assert_eq!((dots.len(), dots.iter().filter(|d| d.2).count()), (n, 0), "{kind:?}");
+            assert_eq!(
+                (dots.len(), dots.iter().filter(|d| d.2).count()),
+                (n, 0),
+                "{kind:?}"
+            );
             // by its first corner: that one dot lights, and a release would attach there
             let (cx, cy) = shape::anchor_point(kind, &bb, 0, 0.0);
             let p = at(&h, cx - 3.0 * px, cy - 3.0 * px);
             i.moved(&mut h, &p, &[]);
             let dots = h.over.as_ref().unwrap().dots.clone();
             assert_eq!(dots.len(), n, "{kind:?}");
-            assert_eq!(dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [(cx, cy)], "{kind:?}");
-            let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = &i.gest else { panic!("{:?}", i.gest) };
-            assert_eq!((on.n.as_str(), on.s, on.t), (name.as_str(), 0, 0.0), "{kind:?}");
+            assert_eq!(
+                dots.iter()
+                    .filter(|d| d.2)
+                    .map(|d| (d.0, d.1))
+                    .collect::<Vec<_>>(),
+                [(cx, cy)],
+                "{kind:?}"
+            );
+            let Some(Gest::Line {
+                b: End { at: Some(on), .. },
+                ..
+            }) = &i.gest
+            else {
+                panic!("{:?}", i.gest)
+            };
+            assert_eq!(
+                (on.n.as_str(), on.s, on.t),
+                (name.as_str(), 0, 0.0),
+                "{kind:?}"
+            );
             // none of it waited for the clock
             assert_eq!(h.now, t0);
         }
@@ -3989,9 +5735,17 @@ mod tests {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = mid(&h);
         let px = 1.0 / (h.view.bw * h.view.zoom);
-        let (b, bb) = node_at(&mut h, &mut i, BoxKind::Rect, (x + 0.3, y), (x + 0.4, y + 0.1));
+        let (b, bb) = node_at(
+            &mut h,
+            &mut i,
+            BoxKind::Rect,
+            (x + 0.3, y),
+            (x + 0.4, y + 0.1),
+        );
         let (corner, middle) = ((bb[0], bb[1]), (bb[0], (bb[1] + bb[3]) / 2.0));
-        let part = |from: (f64, f64), to: (f64, f64), k: f64| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+        let part = |from: (f64, f64), to: (f64, f64), k: f64| {
+            (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)
+        };
         let rafs = |h: &Rec| h.log.iter().filter(|l| *l == "raf").count();
         h.pen.tool = Tool::Line;
         h.pen.heads = Heads::None;
@@ -4008,17 +5762,46 @@ mod tests {
         // and its dot is lit. The drawn end has not jumped: it is where it was last drawn.
         let p = at(&h, corner.0 - 6.0 * px, corner.1 - 6.0 * px);
         i.moved(&mut h, &p, &[]);
-        let Some(Gest::Line { b: End { x: bx, y: by, at: Some(on) }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        let Some(Gest::Line {
+            b:
+                End {
+                    x: bx,
+                    y: by,
+                    at: Some(on),
+                },
+            ..
+        }) = i.gest.clone()
+        else {
+            panic!("{:?}", i.gest)
+        };
         assert!(near((bx, by), corner));
         assert_eq!((on.n.as_str(), on.s, on.t), (b.as_str(), 0, 0.0));
-        assert_eq!(h.over.as_ref().unwrap().dots.iter().filter(|d| d.2).map(|d| (d.0, d.1)).collect::<Vec<_>>(), [corner]);
+        assert_eq!(
+            h.over
+                .as_ref()
+                .unwrap()
+                .dots
+                .iter()
+                .filter(|d| d.2)
+                .map(|d| (d.0, d.1))
+                .collect::<Vec<_>>(),
+            [corner]
+        );
         assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
         assert_eq!(rafs(&h), 1, "one frame is asked for");
         // half way through the glide it is seven eighths of the way there: fast at first
         h.now += GLIDE_MS / 2.0;
         i.flush(&mut h);
-        assert!(near(ghost_end(&h), part(free, corner, 0.875)), "{:?}", ghost_end(&h));
-        assert_eq!(h.over.as_ref().unwrap().dots.len(), 8, "the dots stay through the frames");
+        assert!(
+            near(ghost_end(&h), part(free, corner, 0.875)),
+            "{:?}",
+            ghost_end(&h)
+        );
+        assert_eq!(
+            h.over.as_ref().unwrap().dots.len(),
+            8,
+            "the dots stay through the frames"
+        );
         assert_eq!(rafs(&h), 2, "and the next frame");
         // when the glide is over it is on the corner, and the frames stop
         h.now += GLIDE_MS / 2.0;
@@ -4027,7 +5810,11 @@ mod tests {
         assert_eq!(rafs(&h), 2);
         let drawn = h.log.len();
         i.flush(&mut h);
-        assert_eq!(h.log.len(), drawn, "a frame with nothing to move draws nothing");
+        assert_eq!(
+            h.log.len(),
+            drawn,
+            "a frame with nothing to move draws nothing"
+        );
         // a move within reach of the same corner starts nothing new
         h.now += 500.0;
         let p = at(&h, corner.0 - 3.0 * px, corner.1 - 8.0 * px);
@@ -4037,13 +5824,23 @@ mod tests {
         // on to the middle of that side: committed there at once, drawn from the corner
         let p = at(&h, middle.0 - 5.0 * px, middle.1);
         i.moved(&mut h, &p, &[]);
-        let Some(Gest::Line { b: End { at: Some(on), .. }, .. }) = i.gest.clone() else { panic!("{:?}", i.gest) };
+        let Some(Gest::Line {
+            b: End { at: Some(on), .. },
+            ..
+        }) = i.gest.clone()
+        else {
+            panic!("{:?}", i.gest)
+        };
         assert_eq!((on.s, on.t), (3, 0.5));
         assert!(near(ghost_end(&h), corner), "{:?}", ghost_end(&h));
         assert_eq!(rafs(&h), 3);
         h.now += GLIDE_MS / 2.0;
         i.flush(&mut h);
-        assert!(near(ghost_end(&h), part(corner, middle, 0.875)), "{:?}", ghost_end(&h));
+        assert!(
+            near(ghost_end(&h), part(corner, middle, 0.875)),
+            "{:?}",
+            ghost_end(&h)
+        );
         assert_eq!(rafs(&h), 4);
         // off the shape: the drawn end is under the pointer at once, with no easing, and the
         // frame that was already asked for draws nothing
@@ -4059,7 +5856,14 @@ mod tests {
         i.moved(&mut h, &p, &[]);
         assert!(near(ghost_end(&h), free), "{:?}", ghost_end(&h));
         i.end(&mut h, &p, true);
-        let Some(Shape::Line { a: None, b: Some(eb), .. }) = sh_of(&h.sent[1]) else { panic!("{:?}", h.frames()) };
+        let Some(Shape::Line {
+            a: None,
+            b: Some(eb),
+            ..
+        }) = sh_of(&h.sent[1])
+        else {
+            panic!("{:?}", h.frames())
+        };
         assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
         let id = h.mine[1].clone();
         let seg = h.scene().seg(&id).unwrap().clone();
@@ -4070,5 +5874,4 @@ mod tests {
         i.flush(&mut h);
         assert_eq!(h.log.len(), drawn);
     }
-
 }

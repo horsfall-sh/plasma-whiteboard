@@ -16,7 +16,12 @@ use wb_page::{geom::*, view::*};
 const REF: &str = "f25aedd:web/app.js";
 
 fn run(cmd: &mut Command, input: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut c = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().ok()?;
+    let mut c = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .ok()?;
     let mut stdin = c.stdin.take()?;
     if let Some(i) = input {
         stdin.write_all(i).ok()?;
@@ -89,11 +94,17 @@ fn floats(v: Value) -> Value {
 #[test]
 fn geom_and_view_match_app_js() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let Some(app) = run(Command::new("git").arg("-C").arg(dir).args(["show", REF]), None) else {
+    let Some(app) = run(
+        Command::new("git").arg("-C").arg(dir).args(["show", REF]),
+        None,
+    ) else {
         eprintln!("parity: skipped, `git show {REF}` failed (no git, or a shallow clone)");
         return;
     };
-    let Some(cases) = run(Command::new("node").arg(dir.join("tests/parity/geom_view_gen.js")), None) else {
+    let Some(cases) = run(
+        Command::new("node").arg(dir.join("tests/parity/geom_view_gen.js")),
+        None,
+    ) else {
         eprintln!("parity: skipped, no node");
         return;
     };
@@ -101,22 +112,40 @@ fn geom_and_view_match_app_js() {
     std::fs::create_dir_all(&tmp).unwrap();
     let app_js = tmp.join("app.js");
     std::fs::write(&app_js, app).unwrap();
-    let js = run(Command::new("node").arg(dir.join("tests/parity/geom_view_ref.js")).arg(&app_js), Some(&cases))
-        .expect("the reference run failed");
+    let js = run(
+        Command::new("node")
+            .arg(dir.join("tests/parity/geom_view_ref.js"))
+            .arg(&app_js),
+        Some(&cases),
+    )
+    .expect("the reference run failed");
     std::fs::remove_dir_all(&tmp).ok();
     let cases: Vec<Value> = serde_json::from_slice(&cases).unwrap();
     let js: Vec<Value> = serde_json::from_slice(&js).unwrap();
-    let (js, rs): (Vec<_>, Vec<_>) = (js.into_iter().map(floats).collect(), rust(&cases).into_iter().map(floats).collect());
+    let (js, rs): (Vec<_>, Vec<_>) = (
+        js.into_iter().map(floats).collect(),
+        rust(&cases).into_iter().map(floats).collect(),
+    );
     assert_eq!(js.len(), rs.len());
     for (i, (j, r)) in js.iter().zip(&rs).enumerate() {
         for k in ["ct", "st", "full", "hue", "views"] {
             if j[k] != r[k] {
                 let at = match (&j[k], &r[k]) {
-                    (Value::Array(x), Value::Array(y)) => (0..x.len().max(y.len())).find(|&n| x.get(n) != y.get(n)),
+                    (Value::Array(x), Value::Array(y)) => {
+                        (0..x.len().max(y.len())).find(|&n| x.get(n) != y.get(n))
+                    }
                     _ => None,
                 };
-                let item = |v: &Value| at.and_then(|n| v.get(n)).map_or_else(|| v.to_string(), Value::to_string);
-                panic!("case {i}: {k} differs at {at:?}\n  case {}\n  js {}\n  rs {}", cases[i], item(&j[k]), item(&r[k]));
+                let item = |v: &Value| {
+                    at.and_then(|n| v.get(n))
+                        .map_or_else(|| v.to_string(), Value::to_string)
+                };
+                panic!(
+                    "case {i}: {k} differs at {at:?}\n  case {}\n  js {}\n  rs {}",
+                    cases[i],
+                    item(&j[k]),
+                    item(&r[k])
+                );
             }
         }
     }

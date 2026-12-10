@@ -40,7 +40,9 @@ pub fn hide_key(key: &str) -> String {
 
 /// `/^[A-Za-z0-9_-]{16,64}$/`: whether a stored contributor secret can be used as it is.
 pub fn valid_secret(s: &str) -> bool {
-    (16..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    (16..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// A new contributor secret from 24 random bytes: base64url, no padding (32 characters).
@@ -127,7 +129,8 @@ fn mend_surrogates(text: &str) -> std::borrow::Cow<'_, str> {
             i += 2;
             continue;
         };
-        let paired = (0xd800..0xdc00).contains(&u) && unit(b, i + 6).is_some_and(|l| (0xdc00..0xe000).contains(&l));
+        let paired = (0xd800..0xdc00).contains(&u)
+            && unit(b, i + 6).is_some_and(|l| (0xdc00..0xe000).contains(&l));
         if paired {
             i += 12;
         } else if (0xd800..0xe000).contains(&u) {
@@ -149,7 +152,11 @@ fn mend_surrogates(text: &str) -> std::borrow::Cow<'_, str> {
 /// What a tab knows of the stored text: a hash of it, or `None` for nothing stored. FNV-1a,
 /// so it is the same on every build.
 fn stamp(stored: Option<&str>) -> Option<u64> {
-    stored.map(|t| t.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)))
+    stored.map(|t| {
+        t.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
+    })
 }
 
 /// The private board's own state: the shelf and the next sheet number. The items are on the
@@ -167,7 +174,13 @@ pub struct Local {
 
 impl Default for Local {
     fn default() -> Local {
-        Local { shelf: vec![], next_k: 1, saved_sig: String::new(), seen: None, damaged: false }
+        Local {
+            shelf: vec![],
+            next_k: 1,
+            saved_sig: String::new(),
+            seen: None,
+            damaged: false,
+        }
     }
 }
 
@@ -182,7 +195,11 @@ fn to_int32(v: Option<&Value>) -> i64 {
         return 0;
     }
     let m = x.trunc().rem_euclid(4_294_967_296.0);
-    (if m >= 2_147_483_648.0 { m - 4_294_967_296.0 } else { m }) as i64
+    (if m >= 2_147_483_648.0 {
+        m - 4_294_967_296.0
+    } else {
+        m
+    }) as i64
 }
 
 /// `itemOf` for a list.
@@ -202,20 +219,32 @@ impl Local {
     /// state [`damaged`](Local::damaged), where the JavaScript page started a blank board and
     /// wrote it over what was there.
     pub fn load(stored: Option<&str>, board: &mut Board) -> (Local, Vec<String>) {
-        let mut st = Local { seen: stamp(stored), ..Local::default() };
+        let mut st = Local {
+            seen: stamp(stored),
+            ..Local::default()
+        };
         let mut mine = vec![];
-        let Some(text) = stored.filter(|s| !s.is_empty()) else { return (st, mine) };
+        let Some(text) = stored.filter(|s| !s.is_empty()) else {
+            return (st, mine);
+        };
         let d = serde_json::from_str::<Value>(&mend_surrogates(text)).ok();
-        let a = d.as_ref().filter(|d| d.get("v").and_then(Value::as_f64) == Some(1.0)).and_then(|d| d.get("a")?.as_array());
+        let a = d
+            .as_ref()
+            .filter(|d| d.get("v").and_then(Value::as_f64) == Some(1.0))
+            .and_then(|d| d.get("a")?.as_array());
         let (Some(d), Some(a)) = (d.as_ref(), a) else {
             st.damaged = true;
             return (st, mine);
         };
         for raw in a {
-            if !raw.get("pts").is_some_and(Value::is_array) || raw.get("id").and_then(Value::as_str).is_none() {
+            if !raw.get("pts").is_some_and(Value::is_array)
+                || raw.get("id").and_then(Value::as_str).is_none()
+            {
                 continue;
             }
-            let Some(mut s) = Item::from_value(raw) else { continue };
+            let Some(mut s) = Item::from_value(raw) else {
+                continue;
+            };
             if board.has(&s.id) {
                 continue;
             }
@@ -233,13 +262,20 @@ impl Local {
                 .iter()
                 .filter_map(|h| {
                     let a = items(Some(h.get("a").filter(|a| a.is_array())?))?;
-                    Some(Sheet { k: h.get("k")?.as_i64()?, a })
+                    Some(Sheet {
+                        k: h.get("k")?.as_i64()?,
+                        a,
+                    })
                 })
                 .collect();
             let n = kept.len();
             st.shelf = kept.into_iter().skip(n.saturating_sub(SHELF_MAX)).collect();
         }
-        st.next_k = st.shelf.iter().map(|h| h.k + 1).fold(to_int32(d.get("k")).max(1), i64::max);
+        st.next_k = st
+            .shelf
+            .iter()
+            .map(|h| h.k + 1)
+            .fold(to_int32(d.get("k")).max(1), i64::max);
         (st, mine)
     }
 
@@ -258,7 +294,13 @@ impl Local {
 
     /// `localShelfList`: the shelf as the relay lists it.
     pub fn shelf_list(&self) -> Vec<ShelfEntry> {
-        self.shelf.iter().map(|h| ShelfEntry { k: h.k, n: h.a.len() as i64 }).collect()
+        self.shelf
+            .iter()
+            .map(|h| ShelfEntry {
+                k: h.k,
+                n: h.a.len() as i64,
+            })
+            .collect()
     }
 
     /// The save signature: the item count, the last item's id and the sheet numbers. A change
@@ -272,7 +314,10 @@ impl Local {
     /// The stored text: `JSON.stringify({ v: 1, a: strokes.map(itemOf), shelf, k })`.
     pub fn text(&self, board: &Board) -> String {
         let shelf = J::Arr(
-            self.shelf.iter().map(|h| J::obj([("k", J::Num(h.k as f64)), ("a", stored_items(&h.a))])).collect(),
+            self.shelf
+                .iter()
+                .map(|h| J::obj([("k", J::Num(h.k as f64)), ("a", stored_items(&h.a))]))
+                .collect(),
         );
         J::obj([
             ("v", J::Num(1.0)),
@@ -297,7 +342,10 @@ impl Local {
         if self.elsewhere(stored) {
             return Save::Elsewhere;
         }
-        Save::Write { text: self.text(board), sig }
+        Save::Write {
+            text: self.text(board),
+            sig,
+        }
     }
 
     /// Whether what is stored could not be read when this tab loaded it. Until
@@ -341,10 +389,22 @@ impl Local {
         }
         let k = self.next_k;
         self.next_k += 1;
-        self.shelf.push(Sheet { k, a: board.strokes.iter().map(item_of).collect() });
-        let drop = if self.shelf.len() > SHELF_MAX { Some(self.shelf.remove(0).k) } else { None };
+        self.shelf.push(Sheet {
+            k,
+            a: board.strokes.iter().map(item_of).collect(),
+        });
+        let drop = if self.shelf.len() > SHELF_MAX {
+            Some(self.shelf.remove(0).k)
+        } else {
+            None
+        };
         board.pending.clear();
-        Some(In::Crumpled { k, by: Some(1), drop, shelf: self.shelf_list() })
+        Some(In::Crumpled {
+            k,
+            by: Some(1),
+            drop,
+            shelf: self.shelf_list(),
+        })
     }
 
     /// `un`: sheet `k` comes back off the shelf, and the board as it is goes on it (when it has
@@ -354,27 +414,52 @@ impl Local {
         let i = self.shelf.iter().position(|h| h.k == k)?;
         let sheet = self.shelf.remove(i);
         if !board.strokes.is_empty() {
-            self.shelf.push(Sheet { k: self.next_k, a: board.strokes.iter().map(item_of).collect() });
+            self.shelf.push(Sheet {
+                k: self.next_k,
+                a: board.strokes.iter().map(item_of).collect(),
+            });
             self.next_k += 1;
             if self.shelf.len() > SHELF_MAX {
                 self.shelf.remove(0);
             }
         }
         board.pending.clear();
-        Some((In::Uncrumpled { k, by: Some(1), shelf: self.shelf_list(), layers: None, a: sheet.a }, Repend(())))
+        Some((
+            In::Uncrumpled {
+                k,
+                by: Some(1),
+                shelf: self.shelf_list(),
+                layers: None,
+                a: sheet.a,
+            },
+            Repend(()),
+        ))
     }
 
     /// `sv`: a look at sheet `k`. `None` when there is no sheet `k`. The caller handles the
     /// frame, then calls [`Local::save`].
     pub fn sheet_view(&self, k: i64) -> Option<In> {
         let h = self.shelf.iter().find(|h| h.k == k)?;
-        Some(In::SheetView { k, a: Some(h.a.clone()) })
+        Some(In::SheetView {
+            k,
+            a: Some(h.a.clone()),
+        })
     }
 }
 
 /// `itemOf`: an item as the private board keeps it, in layer 1 with no `q`.
 pub fn item_of(s: &Item) -> Item {
-    Item { id: s.id.clone(), l: Some(1), q: None, c: s.c.clone(), w: s.w, pts: s.pts.clone(), txt: s.txt.clone(), sh: s.sh.clone(), st: s.st.clone() }
+    Item {
+        id: s.id.clone(),
+        l: Some(1),
+        q: None,
+        c: s.c.clone(),
+        w: s.w,
+        pts: s.pts.clone(),
+        txt: s.txt.clone(),
+        sh: s.sh.clone(),
+        st: s.st.clone(),
+    }
 }
 
 /// The step an `un` owes once its frame is handled: every item on the board is unconfirmed
@@ -411,7 +496,11 @@ pub fn route(path: &str) -> Route {
     }
     if let Some(rest) = path.strip_prefix("/b/") {
         let key = rest.strip_suffix('/').unwrap_or(rest);
-        if (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        if (1..=64).contains(&key.len())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
             return Route::Board(key.to_string());
         }
     }
@@ -423,7 +512,17 @@ mod tests {
     use super::*;
 
     fn it(id: &str) -> Item {
-        Item { id: id.into(), l: Some(1), q: None, c: "#111111".into(), w: 3.0, pts: vec![0.1, 0.2, 0.5], txt: None, sh: None, st: Default::default() }
+        Item {
+            id: id.into(),
+            l: Some(1),
+            q: None,
+            c: "#111111".into(),
+            w: 3.0,
+            pts: vec![0.1, 0.2, 0.5],
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        }
     }
 
     fn board(ids: &[&str]) -> Board {
@@ -461,10 +560,26 @@ mod tests {
         let (st, mine) = Local::load(Some(s), &mut b);
         assert_eq!(mine, ["d"]);
         assert_eq!(b.strokes[0].pts, [1.0]);
-        assert_eq!(b.strokes[0].txt, None, "a txt that is not a string is dropped");
-        let y = Item { id: "y".into(), l: None, q: None, c: String::new(), w: 0.0, pts: vec![], txt: None, sh: None, st: Default::default() };
+        assert_eq!(
+            b.strokes[0].txt, None,
+            "a txt that is not a string is dropped"
+        );
+        let y = Item {
+            id: "y".into(),
+            l: None,
+            q: None,
+            c: String::new(),
+            w: 0.0,
+            pts: vec![],
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        };
         assert_eq!(st.shelf, [Sheet { k: 2, a: vec![y] }]);
-        assert_eq!(st.next_k, 3, "Rust reads a string k as 0, where JS would coerce '9' to 9; the page never writes one");
+        assert_eq!(
+            st.next_k, 3,
+            "Rust reads a string k as 0, where JS would coerce '9' to 9; the page never writes one"
+        );
     }
 
     #[test]
@@ -472,7 +587,10 @@ mod tests {
         for s in [None, Some("")] {
             let mut b = Board::default();
             let (st, mine) = Local::load(s, &mut b);
-            let blank = Local { seen: stamp(s), ..Local::default() };
+            let blank = Local {
+                seen: stamp(s),
+                ..Local::default()
+            };
             assert_eq!((st, mine.len(), b.strokes.len()), (blank, 0, 0), "{s:?}");
         }
     }
@@ -483,15 +601,45 @@ mod tests {
         let no_v = r#"{"a":[{"id":"t","pts":[0,0,0.5]}]}"#;
         let v2 = r#"{"v":2,"a":[]}"#;
         let bad_escape = r#"{"v":1,"a":[{"id":"t","pts":[0],"txt":"\x"}]}"#;
-        for s in ["{", "null", "[1]", r#"{"v":1,"a":{}}"#, no_a, no_v, v2, bad_escape] {
+        for s in [
+            "{",
+            "null",
+            "[1]",
+            r#"{"v":1,"a":{}}"#,
+            no_a,
+            no_v,
+            v2,
+            bad_escape,
+        ] {
             let mut b = Board::default();
             let (mut st, mine) = Local::load(Some(s), &mut b);
             assert!(st.damaged(), "{s}");
-            assert_eq!((mine.len(), b.strokes.len(), st.shelf.len()), (0, 0, 0), "{s}");
-            b.insert(Item { id: "new".into(), l: Some(1), q: None, c: String::new(), w: 1.0, pts: vec![], txt: None, sh: None, st: Default::default() });
-            assert_eq!(st.save(&b, Some(s)), Save::Damaged, "{s}: never written over");
+            assert_eq!(
+                (mine.len(), b.strokes.len(), st.shelf.len()),
+                (0, 0, 0),
+                "{s}"
+            );
+            b.insert(Item {
+                id: "new".into(),
+                l: Some(1),
+                q: None,
+                c: String::new(),
+                w: 1.0,
+                pts: vec![],
+                txt: None,
+                sh: None,
+                st: Default::default(),
+            });
+            assert_eq!(
+                st.save(&b, Some(s)),
+                Save::Damaged,
+                "{s}: never written over"
+            );
             st.discard_damaged();
-            assert!(matches!(st.save(&b, Some(s)), Save::Write { .. }), "{s}: the user chose to start over");
+            assert!(
+                matches!(st.save(&b, Some(s)), Save::Write { .. }),
+                "{s}: the user chose to start over"
+            );
         }
     }
 
@@ -501,13 +649,24 @@ mod tests {
     #[test]
     fn a_finished_share_never_writes_over_a_damaged_or_newer_board() {
         let (st, _) = Local::load(Some(JS_WROTE), &mut Board::default());
-        assert!(st.after_share(&Board::default(), Some(JS_WROTE)).is_some(), "as this tab left it");
+        assert!(
+            st.after_share(&Board::default(), Some(JS_WROTE)).is_some(),
+            "as this tab left it"
+        );
         let newer = r#"{"v":1,"a":[],"shelf":[],"k":9}"#;
-        assert_eq!(st.after_share(&Board::default(), Some(newer)), None, "another tab wrote since");
+        assert_eq!(
+            st.after_share(&Board::default(), Some(newer)),
+            None,
+            "another tab wrote since"
+        );
         let broken = r#"{"v":1,"a":[{"broken"#;
         let (st, _) = Local::load(Some(broken), &mut Board::default());
         assert!(st.damaged());
-        assert_eq!(st.after_share(&Board::default(), Some(broken)), None, "F1 keeps it");
+        assert_eq!(
+            st.after_share(&Board::default(), Some(broken)),
+            None,
+            "F1 keeps it"
+        );
     }
 
     #[test]
@@ -517,9 +676,22 @@ mod tests {
         let after = st.after_share(&Board::default(), Some(JS_WROTE)).unwrap();
         let (back, mine) = Local::load(Some(&after), &mut Board::default());
         assert!(mine.is_empty(), "the items went to the relay");
-        assert_eq!((back.shelf, back.next_k), (st.shelf, 5), "crumpled sheets stay in this browser");
-        assert_eq!(sharing_target(Some("abcdefghijklmnop_-12")), Some("abcdefghijklmnop_-12"));
-        for bad in [None, Some(""), Some("short"), Some("../../etc/passwd/xx"), Some("a b c d e f g h i j")] {
+        assert_eq!(
+            (back.shelf, back.next_k),
+            (st.shelf, 5),
+            "crumpled sheets stay in this browser"
+        );
+        assert_eq!(
+            sharing_target(Some("abcdefghijklmnop_-12")),
+            Some("abcdefghijklmnop_-12")
+        );
+        for bad in [
+            None,
+            Some(""),
+            Some("short"),
+            Some("../../etc/passwd/xx"),
+            Some("a b c d e f g h i j"),
+        ] {
             assert_eq!(sharing_target(bad), None, "{bad:?}");
         }
     }
@@ -538,8 +710,15 @@ mod tests {
         let mut b = Board::default();
         let (st, _) = Local::load(Some(s), &mut b);
         assert!(!st.damaged());
-        assert_eq!(b.strokes[0].txt.as_deref(), Some("a\u{fffd}b\u{fffd}x\u{fffd}\\ud83d\u{1f600}"));
-        assert_eq!(mend_surrogates(JS_WROTE), JS_WROTE, "well-formed text is untouched");
+        assert_eq!(
+            b.strokes[0].txt.as_deref(),
+            Some("a\u{fffd}b\u{fffd}x\u{fffd}\\ud83d\u{1f600}")
+        );
+        assert_eq!(
+            mend_surrogates(JS_WROTE),
+            JS_WROTE,
+            "well-formed text is untouched"
+        );
     }
 
     #[test]
@@ -547,28 +726,47 @@ mod tests {
         let shelf: Vec<String> = (1..=7).map(|k| format!(r#"{{"k":{k},"a":[]}}"#)).collect();
         let s = format!(r#"{{"v":1,"a":[],"shelf":[{}],"k":2}}"#, shelf.join(","));
         let (st, _) = Local::load(Some(&s), &mut Board::default());
-        assert_eq!(st.shelf.iter().map(|h| h.k).collect::<Vec<_>>(), [3, 4, 5, 6, 7]);
+        assert_eq!(
+            st.shelf.iter().map(|h| h.k).collect::<Vec<_>>(),
+            [3, 4, 5, 6, 7]
+        );
         assert_eq!(st.next_k, 8);
         assert_eq!(to_int32(Some(&serde_json::json!(4294967301.7))), 5);
         assert_eq!(to_int32(Some(&serde_json::json!(-2.5))), -2);
-        assert_eq!(to_int32(Some(&serde_json::json!(2147483648.0))), -2147483648);
+        assert_eq!(
+            to_int32(Some(&serde_json::json!(2147483648.0))),
+            -2147483648
+        );
     }
 
     #[test]
     fn saving_writes_once_per_change_and_toasts_once_when_full() {
         let mut b = board(&["a"]);
         let mut st = Local::default();
-        let Save::Write { sig, text } = st.save(&b, None) else { panic!() };
+        let Save::Write { sig, text } = st.save(&b, None) else {
+            panic!()
+        };
         assert_eq!(sig, "1:a:");
-        assert_eq!(text, r##"{"v":1,"a":[{"id":"a","l":1,"c":"#111111","w":3,"pts":[0.1,0.2,0.5]}],"shelf":[],"k":1}"##);
+        assert_eq!(
+            text,
+            r##"{"v":1,"a":[{"id":"a","l":1,"c":"#111111","w":3,"pts":[0.1,0.2,0.5]}],"shelf":[],"k":1}"##
+        );
         assert!(!st.saved(sig, &text, true));
         let stored = text;
         assert_eq!(st.save(&b, Some(&stored)), Save::Unchanged);
         b.insert(it("b"));
-        let Save::Write { sig, text } = st.save(&b, Some(&stored)) else { panic!() };
-        assert!(st.saved(sig.clone(), &text, false), "the first refusal toasts");
+        let Save::Write { sig, text } = st.save(&b, Some(&stored)) else {
+            panic!()
+        };
+        assert!(
+            st.saved(sig.clone(), &text, false),
+            "the first refusal toasts"
+        );
         assert!(!st.saved(sig.clone(), &text, false), "the second does not");
-        assert!(matches!(st.save(&b, Some(&stored)), Save::Write { .. }), "a full store keeps trying");
+        assert!(
+            matches!(st.save(&b, Some(&stored)), Save::Write { .. }),
+            "a full store keeps trying"
+        );
         assert!(!st.saved(sig, &text, true));
     }
 
@@ -582,10 +780,15 @@ mod tests {
         assert!(!ta.elsewhere(Some(stored)) && !tb.elsewhere(Some(stored)));
         // Tab A draws and saves.
         ba.insert(it("from-a"));
-        let Save::Write { sig, text } = ta.save(&ba, Some(stored)) else { panic!() };
+        let Save::Write { sig, text } = ta.save(&ba, Some(stored)) else {
+            panic!()
+        };
         assert!(!ta.saved(sig, &text, true));
         let now = text;
-        assert!(!ta.elsewhere(Some(&now)), "its own write is not someone else's");
+        assert!(
+            !ta.elsewhere(Some(&now)),
+            "its own write is not someone else's"
+        );
         // Tab B draws: its save must not drop A's stroke; it is told to load again.
         bb.insert(it("from-b"));
         assert!(tb.elsewhere(Some(&now)), "a storage event tells B");
@@ -608,12 +811,28 @@ mod tests {
         for k in 1..=5 {
             assert_eq!(
                 st.crumple(&mut b),
-                Some(In::Crumpled { k, by: Some(1), drop: None, shelf: st.shelf_list() })
+                Some(In::Crumpled {
+                    k,
+                    by: Some(1),
+                    drop: None,
+                    shelf: st.shelf_list()
+                })
             );
         }
         assert!(b.pending.is_empty());
-        let Some(In::Crumpled { k: 6, drop: Some(1), shelf, .. }) = st.crumple(&mut b) else { panic!() };
-        assert_eq!(shelf.iter().map(|h| (h.k, h.n)).collect::<Vec<_>>(), [(2, 2), (3, 2), (4, 2), (5, 2), (6, 2)]);
+        let Some(In::Crumpled {
+            k: 6,
+            drop: Some(1),
+            shelf,
+            ..
+        }) = st.crumple(&mut b)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            shelf.iter().map(|h| (h.k, h.n)).collect::<Vec<_>>(),
+            [(2, 2), (3, 2), (4, 2), (5, 2), (6, 2)]
+        );
         assert_eq!(st.next_k, 7);
     }
 
@@ -636,7 +855,10 @@ mod tests {
         b.drop_all();
         assert_eq!(st.uncrumple(&mut b, 9), None);
         // an empty board does not go on the shelf
-        let (In::Uncrumpled { k: 1, a, shelf, .. }, repend) = st.uncrumple(&mut b, 1).unwrap() else { panic!() };
+        let (In::Uncrumpled { k: 1, a, shelf, .. }, repend) = st.uncrumple(&mut b, 1).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!((a.len(), shelf.len(), st.next_k), (1, 0, 2));
         for s in a {
             b.insert(s);
@@ -646,9 +868,13 @@ mod tests {
         assert_eq!((b.strokes[0].q, b.pending.len()), (None, 1));
         // a board with items does, as sheet 2; the sheet view sees it
         st.crumple(&mut b); // sheet 2
-        let (In::Uncrumpled { shelf, .. }, _) = st.uncrumple(&mut b, 2).unwrap() else { panic!() };
+        let (In::Uncrumpled { shelf, .. }, _) = st.uncrumple(&mut b, 2).unwrap() else {
+            panic!()
+        };
         assert_eq!(shelf, [ShelfEntry { k: 3, n: 1 }]);
-        assert!(matches!(st.sheet_view(3), Some(In::SheetView { k: 3, a: Some(a) }) if a.len() == 1));
+        assert!(
+            matches!(st.sheet_view(3), Some(In::SheetView { k: 3, a: Some(a) }) if a.len() == 1)
+        );
         assert_eq!(st.sheet_view(2), None);
     }
 
@@ -660,14 +886,31 @@ mod tests {
         b.strokes[0].l = Some(7);
         b.strokes[0].q = Some(3.0);
         st.crumple(&mut b);
-        assert_eq!(st.shelf[0].a[0], Item { l: Some(1), q: None, ..b.strokes[0].clone() });
+        assert_eq!(
+            st.shelf[0].a[0],
+            Item {
+                l: Some(1),
+                q: None,
+                ..b.strokes[0].clone()
+            }
+        );
         b.strokes[0].l = Some(7);
         b.strokes[0].q = Some(3.0);
         let k = st.next_k;
         st.crumple(&mut b);
-        let (In::Uncrumpled { a, .. }, _) = st.uncrumple(&mut b, k).unwrap() else { panic!() };
+        let (In::Uncrumpled { a, .. }, _) = st.uncrumple(&mut b, k).unwrap() else {
+            panic!()
+        };
         assert_eq!((a[0].l, a[0].q), (Some(1), None));
-        assert_eq!(item_of(&Item { txt: Some("t".into()), ..b.strokes[0].clone() }).txt.as_deref(), Some("t"));
+        assert_eq!(
+            item_of(&Item {
+                txt: Some("t".into()),
+                ..b.strokes[0].clone()
+            })
+            .txt
+            .as_deref(),
+            Some("t")
+        );
     }
 
     #[test]
@@ -683,7 +926,14 @@ mod tests {
     #[test]
     fn secrets() {
         assert!(valid_secret("abcdefghijklmnop") && valid_secret(&"_-9Z".repeat(16)));
-        for bad in ["", "short", "abcdefghijklmno", "abcdefghijklmnop=", "abcdefghijklmnop\n", &"a".repeat(65)] {
+        for bad in [
+            "",
+            "short",
+            "abcdefghijklmno",
+            "abcdefghijklmnop=",
+            "abcdefghijklmnop\n",
+            &"a".repeat(65),
+        ] {
             assert!(!valid_secret(bad), "{bad:?}");
         }
         // node: Buffer.from(bytes).toString('base64url')
@@ -699,8 +949,21 @@ mod tests {
         assert_eq!(route("/index.html"), Route::Local);
         assert_eq!(route("/b/Ab_-9"), Route::Board("Ab_-9".into()));
         assert_eq!(route("/b/Ab_-9/"), Route::Board("Ab_-9".into()));
-        assert_eq!(route(&format!("/b/{}", "k".repeat(64))), Route::Board("k".repeat(64)));
-        for p in ["/b/", "/b//", "/b/a//", "/b/a.b", "/b/a/c", "/x", "", "/index.htm", &format!("/b/{}", "k".repeat(65))] {
+        assert_eq!(
+            route(&format!("/b/{}", "k".repeat(64))),
+            Route::Board("k".repeat(64))
+        );
+        for p in [
+            "/b/",
+            "/b//",
+            "/b/a//",
+            "/b/a.b",
+            "/b/a/c",
+            "/x",
+            "",
+            "/index.htm",
+            &format!("/b/{}", "k".repeat(65)),
+        ] {
             assert_eq!(route(p), Route::Missing, "{p:?}");
         }
     }

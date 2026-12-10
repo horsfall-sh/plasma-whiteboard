@@ -56,20 +56,39 @@ pub struct Placed {
 
 impl Placed {
     pub fn plan(self, cursor: usize, buffered: bool, defer: bool) -> Plan {
-        let Placed { i, len, tail_unconfirmed } = self;
+        let Placed {
+            i,
+            len,
+            tail_unconfirmed,
+        } = self;
         if i >= cursor {
             // not reached by the redraw loop yet
             if !buffered && !defer && i == cursor && i == len - 1 {
-                Plan { draw: true, advance: true, ..Plan::default() }
+                Plan {
+                    draw: true,
+                    advance: true,
+                    ..Plan::default()
+                }
             } else {
                 // a buffered loop shows it now and adds it to the buffer when it gets there
-                Plan { draw: buffered, kick: true, ..Plan::default() }
+                Plan {
+                    draw: buffered,
+                    kick: true,
+                    ..Plan::default()
+                }
             }
         } else if tail_unconfirmed && !buffered {
             // under my own unconfirmed strokes: paint it on top for now; the order stays right
-            Plan { draw: true, advance: true, ..Plan::default() }
+            Plan {
+                draw: true,
+                advance: true,
+                ..Plan::default()
+            }
         } else {
-            Plan { redraw: true, ..Plan::default() }
+            Plan {
+                redraw: true,
+                ..Plan::default()
+            }
         }
     }
 }
@@ -123,7 +142,11 @@ impl Board {
         self.ids.insert(s.id.clone());
         self.bump(s.l, 1);
         self.strokes.insert(i, s);
-        Some(Placed { i, len: self.strokes.len(), tail_unconfirmed })
+        Some(Placed {
+            i,
+            len: self.strokes.len(),
+            tail_unconfirmed,
+        })
     }
 
     /// What to do on the canvas for the item that [`Board::insert`] just placed. It is
@@ -135,13 +158,24 @@ impl Board {
     pub fn plan(&self, placed: Placed, cursor: usize, buffered: bool, defer: bool) -> Plan {
         let plan = placed.plan(cursor, buffered, defer);
         let last = placed.i + 1 >= placed.len;
-        if !plan.draw || last || !self.strokes[placed.i..].iter().any(|s| s.eraser().is_some()) {
+        if !plan.draw
+            || last
+            || !self.strokes[placed.i..]
+                .iter()
+                .any(|s| s.eraser().is_some())
+        {
             return plan;
         }
         if buffered {
-            Plan { draw: false, ..plan }
+            Plan {
+                draw: false,
+                ..plan
+            }
         } else {
-            Plan { redraw: true, ..Plan::default() }
+            Plan {
+                redraw: true,
+                ..Plan::default()
+            }
         }
     }
 
@@ -168,7 +202,17 @@ impl Board {
 
     /// `begin`.
     pub fn begin(&mut self, id: &str, l: Option<Layer>, c: &str, w: f64) {
-        self.live.insert(id.to_string(), Live { id: id.into(), l, c: c.into(), w, pts: vec![], drawn: 0 });
+        self.live.insert(
+            id.to_string(),
+            Live {
+                id: id.into(),
+                l,
+                c: c.into(),
+                w,
+                pts: vec![],
+                drawn: 0,
+            },
+        );
     }
 
     /// `extend`. The stroke when there is one to draw more of.
@@ -194,7 +238,9 @@ impl Board {
             self.strokes[i].q = q;
             let qq = q.unwrap_or(f64::INFINITY);
             let n = self.strokes.len();
-            if (i > 0 && q_of(&self.strokes[i - 1]) > qq) || (i + 1 < n && q_of(&self.strokes[i + 1]) < qq) {
+            if (i > 0 && q_of(&self.strokes[i - 1]) > qq)
+                || (i + 1 < n && q_of(&self.strokes[i + 1]) < qq)
+            {
                 self.strokes.sort_by(by_q); // stable, as Array.prototype.sort is
             }
         }
@@ -222,7 +268,15 @@ impl Board {
         if self.layers.contains_key(&l) {
             return false;
         }
-        self.layers.insert(l, LayerInfo { l, c: c.into(), del: false, n: None });
+        self.layers.insert(
+            l,
+            LayerInfo {
+                l,
+                c: c.into(),
+                del: false,
+                n: None,
+            },
+        );
         true
     }
 
@@ -242,14 +296,23 @@ impl Board {
         if !gone.is_empty() {
             self.bump(Some(l), -(gone.len() as i64));
         }
-        self.layers.entry(l).or_insert_with(|| LayerInfo { l, c: "#888888".into(), del: true, n: None }).del = true;
+        self.layers
+            .entry(l)
+            .or_insert_with(|| LayerInfo {
+                l,
+                c: "#888888".into(),
+                del: true,
+                n: None,
+            })
+            .del = true;
         gone
     }
 
     /// `clearSheet`: the sheet goes, except my unconfirmed items. The ids that went.
     pub fn clear_sheet(&mut self) -> Vec<String> {
-        let (keep, gone): (Vec<Item>, Vec<Item>) =
-            std::mem::take(&mut self.strokes).into_iter().partition(|s| self.pending.contains_key(&s.id));
+        let (keep, gone): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.strokes)
+            .into_iter()
+            .partition(|s| self.pending.contains_key(&s.id));
         self.ids.clear();
         self.counts.clear();
         for s in keep {
@@ -359,8 +422,19 @@ impl Board {
         let (mut out, mut bytes) = (Vec::new(), 0);
         while out.len() < 100 && bytes < 120_000 {
             let Some(id) = todo.pop_front() else { break };
-            let Some(s) = self.pending.get(&id) else { continue };
-            let text = Out::Stroke { id: s.id.clone(), c: s.c.clone(), w: s.w, pts: s.pts.clone(), txt: s.txt.clone(), sh: s.sh.clone(), st: s.st.clone() }.frame();
+            let Some(s) = self.pending.get(&id) else {
+                continue;
+            };
+            let text = Out::Stroke {
+                id: s.id.clone(),
+                c: s.c.clone(),
+                w: s.w,
+                pts: s.pts.clone(),
+                txt: s.txt.clone(),
+                sh: s.sh.clone(),
+                st: s.st.clone(),
+            }
+            .frame();
             bytes += text.encode_utf16().count();
             out.push(text);
         }
@@ -380,7 +454,17 @@ mod tests {
     use super::*;
 
     fn it(id: &str, l: Layer, q: Option<f64>) -> Item {
-        Item { id: id.into(), l: Some(l), q, c: "#111111".into(), w: 0.004, pts: vec![0.0, 0.0, 0.5], txt: None, sh: None, st: Default::default() }
+        Item {
+            id: id.into(),
+            l: Some(l),
+            q,
+            c: "#111111".into(),
+            w: 0.004,
+            pts: vec![0.0, 0.0, 0.5],
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        }
     }
     fn order(b: &Board) -> Vec<&str> {
         b.strokes.iter().map(|s| s.id.as_str()).collect()
@@ -394,8 +478,19 @@ mod tests {
         b.insert(it("a", 1, Some(1.0)));
         let p = b.insert(it("b", 2, Some(3.0))).unwrap();
         assert_eq!(order(&b), ["a", "c", "b", "mine"]);
-        assert_eq!(p, Placed { i: 2, len: 4, tail_unconfirmed: true });
-        assert_eq!(b.insert(it("a", 1, Some(9.0))), None, "an id is on the board once");
+        assert_eq!(
+            p,
+            Placed {
+                i: 2,
+                len: 4,
+                tail_unconfirmed: true
+            }
+        );
+        assert_eq!(
+            b.insert(it("a", 1, Some(9.0))),
+            None,
+            "an id is on the board once"
+        );
         assert_eq!((b.count(1), b.count(2)), (3, 1));
         assert!(b.remove("c") && !b.remove("c"));
         assert_eq!((order(&b), b.count(1)), (vec!["a", "b", "mine"], 2));
@@ -403,28 +498,77 @@ mod tests {
 
     #[test]
     fn the_paint_plan_follows_insert_stroke() {
-        let at = |i, len, tail| Placed { i, len, tail_unconfirmed: tail };
-        let draw_advance = Plan { draw: true, advance: true, ..Plan::default() };
+        let at = |i, len, tail| Placed {
+            i,
+            len,
+            tail_unconfirmed: tail,
+        };
+        let draw_advance = Plan {
+            draw: true,
+            advance: true,
+            ..Plan::default()
+        };
         // the next item at the end of a caught-up loop: draw it and move on
         assert_eq!(at(5, 6, false).plan(5, false, false), draw_advance);
         // a snapshot item, or one behind the loop's work, waits for the loop
-        assert_eq!(at(5, 6, false).plan(5, false, true), Plan { kick: true, ..Plan::default() });
-        assert_eq!(at(7, 9, false).plan(5, false, false), Plan { kick: true, ..Plan::default() });
+        assert_eq!(
+            at(5, 6, false).plan(5, false, true),
+            Plan {
+                kick: true,
+                ..Plan::default()
+            }
+        );
+        assert_eq!(
+            at(7, 9, false).plan(5, false, false),
+            Plan {
+                kick: true,
+                ..Plan::default()
+            }
+        );
         // a buffered loop shows it now as well
-        assert_eq!(at(7, 9, false).plan(5, true, false), Plan { draw: true, kick: true, ..Plan::default() });
+        assert_eq!(
+            at(7, 9, false).plan(5, true, false),
+            Plan {
+                draw: true,
+                kick: true,
+                ..Plan::default()
+            }
+        );
         // under my unconfirmed strokes, already drawn past: paint on top
         assert_eq!(at(2, 6, true).plan(5, false, false), draw_advance);
         // anything else already drawn past: redraw
-        assert_eq!(at(2, 6, true).plan(5, true, false), Plan { redraw: true, ..Plan::default() });
-        assert_eq!(at(2, 6, false).plan(5, false, false), Plan { redraw: true, ..Plan::default() });
+        assert_eq!(
+            at(2, 6, true).plan(5, true, false),
+            Plan {
+                redraw: true,
+                ..Plan::default()
+            }
+        );
+        assert_eq!(
+            at(2, 6, false).plan(5, false, false),
+            Plan {
+                redraw: true,
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]
     fn erasing_is_never_drawn_out_of_order() {
         let pen = |id: &str, q| it(id, 1, q);
-        let rub = |id: &str, q| Item { c: crate::geom::ERASER_INK.into(), ..it(id, 1, q) };
-        let draw_advance = Plan { draw: true, advance: true, ..Plan::default() };
-        let redraw = Plan { redraw: true, ..Plan::default() };
+        let rub = |id: &str, q| Item {
+            c: crate::geom::ERASER_INK.into(),
+            ..it(id, 1, q)
+        };
+        let draw_advance = Plan {
+            draw: true,
+            advance: true,
+            ..Plan::default()
+        };
+        let redraw = Plan {
+            redraw: true,
+            ..Plan::default()
+        };
         // the board: two confirmed strokes, then one of mine that the relay has not confirmed
         let board = |mine: Item| {
             let mut b = Board::default();
@@ -444,8 +588,19 @@ mod tests {
         // rub my newer stroke out, so the board redraws in order
         let mut b = board(pen("mine", None));
         let p = b.insert(rub("r", Some(3.0))).unwrap();
-        assert_eq!(p, Placed { i: 2, len: 4, tail_unconfirmed: true });
-        assert_eq!(p.plan(3, false, false), draw_advance, "what a pen stroke would get");
+        assert_eq!(
+            p,
+            Placed {
+                i: 2,
+                len: 4,
+                tail_unconfirmed: true
+            }
+        );
+        assert_eq!(
+            p.plan(3, false, false),
+            draw_advance,
+            "what a pen stroke would get"
+        );
         assert_eq!(b.plan(p, 3, false, false), redraw);
 
         // someone's pen stroke lands under my unconfirmed ERASER: on top it would show through
@@ -454,11 +609,27 @@ mod tests {
         assert_eq!(b.plan(p, 3, false, false), redraw);
 
         // with a sliced redraw under way neither is shown early: the loop gets there in order
-        for (mine, theirs) in [(pen("mine", None), rub("r", Some(3.0))), (rub("mine", None), pen("c", Some(3.0)))] {
+        for (mine, theirs) in [
+            (pen("mine", None), rub("r", Some(3.0))),
+            (rub("mine", None), pen("c", Some(3.0))),
+        ] {
             let mut b = board(mine);
             let p = b.insert(theirs).unwrap();
-            assert_eq!(p.plan(1, true, false), Plan { draw: true, kick: true, ..Plan::default() });
-            assert_eq!(b.plan(p, 1, true, false), Plan { kick: true, ..Plan::default() });
+            assert_eq!(
+                p.plan(1, true, false),
+                Plan {
+                    draw: true,
+                    kick: true,
+                    ..Plan::default()
+                }
+            );
+            assert_eq!(
+                b.plan(p, 1, true, false),
+                Plan {
+                    kick: true,
+                    ..Plan::default()
+                }
+            );
         }
 
         // no eraser in it: a pen stroke under my unconfirmed pen stroke is painted on top, as before
@@ -472,7 +643,11 @@ mod tests {
         assert_eq!((p.i, p.len), (3, 5));
         assert_eq!(b.plan(p, 4, false, false), draw_advance);
         // a white TEXT is a text, not an eraser
-        let mut b = board(Item { c: "#ffffff".into(), txt: Some("hi".into()), ..pen("mine", None) });
+        let mut b = board(Item {
+            c: "#ffffff".into(),
+            txt: Some("hi".into()),
+            ..pen("mine", None)
+        });
         let p = b.insert(pen("c", Some(3.0))).unwrap();
         assert_eq!(b.plan(p, 3, false, false), draw_advance);
     }
@@ -487,7 +662,10 @@ mod tests {
         b.pending.insert("m2".into(), b.get("m2").unwrap().clone());
         assert!(!b.confirm("m2", Some(4.0), true), "m1 still pending");
         assert_eq!(order(&b), ["a", "m2", "m1"]);
-        assert!(b.confirm("m1", Some(5.0), true), "the last one ends the upload");
+        assert!(
+            b.confirm("m1", Some(5.0), true),
+            "the last one ends the upload"
+        );
         assert_eq!(order(&b), ["a", "m2", "m1"]);
         assert_eq!(b.get("m1").unwrap().q, Some(5.0));
         assert!(!b.confirm("zz", Some(1.0), true), "not mine");
@@ -516,7 +694,11 @@ mod tests {
         assert_eq!((order(&b), b.count(2)), (vec!["b", "m"], 1));
         assert!(b.layers[&2].del);
         assert!(b.layer_deleted(9).is_empty() && b.layers[&9].c == "#888888");
-        let mut back = vec![it("c", 2, Some(3.0)), it("a", 2, Some(1.0)), it("m", 2, None)];
+        let mut back = vec![
+            it("c", 2, Some(3.0)),
+            it("a", 2, Some(1.0)),
+            it("m", 2, None),
+        ];
         back[1].l = None; // a restored item without a layer is on the restored layer
         assert!(b.layer_restored(2, Some(back)));
         assert_eq!((order(&b), b.count(2)), (vec!["a", "b", "c", "m"], 3));
@@ -530,7 +712,12 @@ mod tests {
         b.insert(it("a", 1, Some(1.0)));
         b.begin("cur", Some(1), "#111111", 0.004);
         b.begin("theirs", Some(3), "#111111", 0.004);
-        let layers = [LayerInfo { l: 4, c: "#0a66d8".into(), del: false, n: None }];
+        let layers = [LayerInfo {
+            l: 4,
+            c: "#0a66d8".into(),
+            del: false,
+            n: None,
+        }];
         assert!(b.hello(Some("cur"), Some(4), &layers));
         assert!(b.strokes.is_empty() && b.count(1) == 0);
         assert_eq!(b.live.keys().collect::<Vec<_>>(), ["cur"]);
@@ -559,7 +746,10 @@ mod tests {
         let frames = b.bite(&mut r.todo);
         assert_eq!(
             frames,
-            [r##"{"t":"s","id":"one","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##, r##"{"t":"s","id":"two","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##]
+            [
+                r##"{"t":"s","id":"one","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##,
+                r##"{"t":"s","id":"two","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##
+            ]
         );
         assert!(r.todo.is_empty());
 
@@ -569,7 +759,8 @@ mod tests {
         for id in &todo {
             b.pending.insert(id.clone(), it(id, 1, None));
         }
-        let sizes: Vec<usize> = std::iter::from_fn(|| Some(b.bite(&mut todo).len()).filter(|n| *n > 0)).collect();
+        let sizes: Vec<usize> =
+            std::iter::from_fn(|| Some(b.bite(&mut todo).len()).filter(|n| *n > 0)).collect();
         assert_eq!(sizes, [100, 100, 50]);
 
         // big items stop a bite once 120000 UTF-16 units are out (the item that crosses goes too)
@@ -602,10 +793,23 @@ mod tests {
         assert_eq!((order(&b), b.count(1), b.count(2)), (vec!["m"], 0, 1));
         assert!(!b.has("a") && b.has("m"));
 
-        let back = vec![it("y", 3, Some(9.0)), it("m", 2, Some(0.5)), it("x", 3, Some(4.0))];
-        let layers = vec![LayerInfo { l: 3, c: "#00aa00".into(), del: true, n: None }];
+        let back = vec![
+            it("y", 3, Some(9.0)),
+            it("m", 2, Some(0.5)),
+            it("x", 3, Some(4.0)),
+        ];
+        let layers = vec![LayerInfo {
+            l: 3,
+            c: "#00aa00".into(),
+            del: true,
+            n: None,
+        }];
         b.uncrumpled(back, Some(layers));
-        assert_eq!(order(&b), ["x", "y", "m"], "the sheet in q order, mine on top, not doubled");
+        assert_eq!(
+            order(&b),
+            ["x", "y", "m"],
+            "the sheet in q order, mine on top, not doubled"
+        );
         assert_eq!((b.count(2), b.count(3)), (1, 2));
         assert!(b.layers[&3].del);
         b.uncrumpled(vec![], None);

@@ -22,7 +22,13 @@ fn flip(r: [f64; 4]) -> [f64; 4] {
 }
 
 fn flip_guide(g: Guide) -> Guide {
-    Guide { x0: g.y0, y0: g.x0, x1: g.y1, y1: g.x1, gap: g.gap }
+    Guide {
+        x0: g.y0,
+        y0: g.x0,
+        x1: g.y1,
+        y1: g.x1,
+        gap: g.gap,
+    }
 }
 
 fn overlap(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -31,7 +37,11 @@ fn overlap(a: &[f64; 4], b: &[f64; 4]) -> bool {
 
 /// The smallest move in `c` that is within `tol`, else none.
 fn pick(c: &[f64], tol: f64) -> f64 {
-    c.iter().copied().filter(|d| d.abs() <= tol).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0)
+    c.iter()
+        .copied()
+        .filter(|d| d.abs() <= tol)
+        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0)
 }
 
 /// The gaps (left to right, where the two overlap vertically) between pairs of `others`.
@@ -80,7 +90,13 @@ fn x_guides(m: [f64; 4], others: &[[f64; 4]]) -> Vec<Guide> {
     for o in others {
         for t in [o[0], (o[0] + o[2]) / 2.0, o[2]] {
             if mine.iter().any(|v| (v - t).abs() < EPS) {
-                out.push(Guide { x0: t, y0: m[1].min(o[1]), x1: t, y1: m[3].max(o[3]), gap: false });
+                out.push(Guide {
+                    x0: t,
+                    y0: m[1].min(o[1]),
+                    x1: t,
+                    y1: m[3].max(o[3]),
+                    gap: false,
+                });
             }
         }
     }
@@ -92,9 +108,21 @@ fn x_guides(m: [f64; 4], others: &[[f64; 4]]) -> Vec<Guide> {
             let left = (o[0] - m[2] - gap).abs() < EPS && m[2] <= o[0];
             if right || left {
                 let (s, e) = if right { (o[2], m[0]) } else { (m[2], o[0]) };
-                out.push(Guide { x0: s, y0: ym, x1: e, y1: ym, gap: true });
+                out.push(Guide {
+                    x0: s,
+                    y0: ym,
+                    x1: e,
+                    y1: ym,
+                    gap: true,
+                });
                 let yp = (a[1].max(b[1]) + a[3].min(b[3])) / 2.0;
-                out.push(Guide { x0: a[2], y0: yp, x1: b[0], y1: yp, gap: true });
+                out.push(Guide {
+                    x0: a[2],
+                    y0: yp,
+                    x1: b[0],
+                    y1: yp,
+                    gap: true,
+                });
             }
         }
     }
@@ -114,7 +142,12 @@ pub fn snap_move(m: [f64; 4], others: &[[f64; 4]], tol: f64) -> (f64, f64, Vec<G
 
 /// A corner dragged from the fixed corner `f` to `p` (drawing or resizing a box): the corner
 /// `p` snapped to the others' edges and centres, and to their width and height, and the guides.
-pub fn snap_corner(f: (f64, f64), p: (f64, f64), others: &[[f64; 4]], tol: f64) -> ((f64, f64), Vec<Guide>) {
+pub fn snap_corner(
+    f: (f64, f64),
+    p: (f64, f64),
+    others: &[[f64; 4]],
+    tol: f64,
+) -> ((f64, f64), Vec<Guide>) {
     let axis = |fx: f64, px: f64, lo: usize| -> f64 {
         let mut c = vec![];
         for o in others {
@@ -134,19 +167,43 @@ pub fn snap_corner(f: (f64, f64), p: (f64, f64), others: &[[f64; 4]], tol: f64) 
     for o in others {
         for t in [o[0], (o[0] + o[2]) / 2.0, o[2]] {
             if (q.0 - t).abs() < EPS {
-                g.push(Guide { x0: t, y0: r[1].min(o[1]), x1: t, y1: r[3].max(o[3]), gap: false });
+                g.push(Guide {
+                    x0: t,
+                    y0: r[1].min(o[1]),
+                    x1: t,
+                    y1: r[3].max(o[3]),
+                    gap: false,
+                });
             }
         }
         for t in [o[1], (o[1] + o[3]) / 2.0, o[3]] {
             if (q.1 - t).abs() < EPS {
-                g.push(Guide { x0: r[0].min(o[0]), y0: t, x1: r[2].max(o[2]), y1: t, gap: false });
+                g.push(Guide {
+                    x0: r[0].min(o[0]),
+                    y0: t,
+                    x1: r[2].max(o[2]),
+                    y1: t,
+                    gap: false,
+                });
             }
         }
         if ((r[2] - r[0]) - (o[2] - o[0])).abs() < EPS {
-            g.push(Guide { x0: r[0], y0: r[1], x1: r[2], y1: r[1], gap: true });
+            g.push(Guide {
+                x0: r[0],
+                y0: r[1],
+                x1: r[2],
+                y1: r[1],
+                gap: true,
+            });
         }
         if ((r[3] - r[1]) - (o[3] - o[1])).abs() < EPS {
-            g.push(Guide { x0: r[0], y0: r[1], x1: r[0], y1: r[3], gap: true });
+            g.push(Guide {
+                x0: r[0],
+                y0: r[1],
+                x1: r[0],
+                y1: r[3],
+                gap: true,
+            });
         }
     }
     (q, g)
@@ -195,7 +252,10 @@ mod tests {
         let others = [[0.0, 0.0, 0.2, 0.1], [0.6, 0.0, 0.8, 0.1]];
         let (dx, _, _) = snap_move([0.33, 0.0, 0.47, 0.1], &others, 0.02);
         assert!((dx - 0.0).abs() < 0.021);
-        assert!(((0.33 + dx - 0.2) - (0.6 - (0.47 + dx))).abs() < 1e-9, "equal gaps either side");
+        assert!(
+            ((0.33 + dx - 0.2) - (0.6 - (0.47 + dx))).abs() < 1e-9,
+            "equal gaps either side"
+        );
     }
 
     #[test]

@@ -21,7 +21,10 @@ pub const RECENT: usize = 8;
 
 /// A swatch's name, if it is one.
 pub fn name(c: &str) -> Option<&'static str> {
-    SWATCHES.iter().find(|(h, _)| h.eq_ignore_ascii_case(c)).map(|(_, n)| *n)
+    SWATCHES
+        .iter()
+        .find(|(h, _)| h.eq_ignore_ascii_case(c))
+        .map(|(_, n)| *n)
 }
 
 /// `#rrggbb` as 0..=255 channels.
@@ -87,7 +90,11 @@ pub struct Picker {
 
 impl Default for Picker {
     fn default() -> Self {
-        Picker { h: 0.0, s: 1.0, v: 1.0 }
+        Picker {
+            h: 0.0,
+            s: 1.0,
+            v: 1.0,
+        }
     }
 }
 
@@ -165,7 +172,11 @@ mod tests {
         for h in 0..=360 {
             for s in 0..=40 {
                 for v in 0..=8 {
-                    let c = from_hsv(f64::from(h), f64::from(s) / 2000.0, 1.0 - f64::from(v) / 1000.0);
+                    let c = from_hsv(
+                        f64::from(h),
+                        f64::from(s) / 2000.0,
+                        1.0 - f64::from(v) / 1000.0,
+                    );
                     assert!(geom::eraser(&c).is_none(), "{h} {s} {v} gives {c}");
                 }
             }
@@ -183,7 +194,11 @@ mod tests {
         assert_eq!(p.hex(), "#0a66d8");
         // a grey has no hue: the strip stays where blue left it
         p.seed("#868e96");
-        assert!((p.h - 213.6).abs() < 0.5 || (p.h - 210.0).abs() < 0.5, "{}", p.h);
+        assert!(
+            (p.h - 213.6).abs() < 0.5 || (p.h - 210.0).abs() < 0.5,
+            "{}",
+            p.h
+        );
         let h = p.h;
         p.seed("#111111");
         assert_eq!(p.h, h);
@@ -197,10 +212,19 @@ mod tests {
     #[test]
     fn recent_keeps_eight_picks_newest_first_and_a_named_colour_counts() {
         let mut r = vec![];
-        for c in ["#123456", "#D63031", "#abcdef", "#123456", "#000001", "#000002", "#000003", "#000004", "#000005", "#000006", "#000007", "#5e5e5e"] {
+        for c in [
+            "#123456", "#D63031", "#abcdef", "#123456", "#000001", "#000002", "#000003", "#000004",
+            "#000005", "#000006", "#000007", "#5e5e5e",
+        ] {
             remember(&mut r, c, Some("#5e5e5e"));
         }
-        assert_eq!(r, ["#000007", "#000006", "#000005", "#000004", "#000003", "#000002", "#000001", "#123456"]);
+        assert_eq!(
+            r,
+            [
+                "#000007", "#000006", "#000005", "#000004", "#000003", "#000002", "#000001",
+                "#123456"
+            ]
+        );
         assert_eq!(r.len(), RECENT);
         // the toolbar no longer shows the named colours, so one picked is a recent one too
         remember(&mut r, "#D63031", Some("#5e5e5e"));

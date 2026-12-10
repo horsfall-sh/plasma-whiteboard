@@ -210,7 +210,11 @@ impl Conn {
         if self.local {
             return "private · only on this device".into();
         }
-        let mut parts = vec![self.net.clone(), (if self.edit { "edit" } else { "view" }).into(), self.engine.clone()];
+        let mut parts = vec![
+            self.net.clone(),
+            (if self.edit { "edit" } else { "view" }).into(),
+            self.engine.clone(),
+        ];
         if self.people > 0 {
             parts.push(format!("{} online", self.people));
         }
@@ -258,7 +262,10 @@ impl Conn {
 
     /// `onopen`: the `join` frame, `who` being the contributor secret.
     pub fn join(&self, who: &str) -> Out {
-        Out::Join { key: self.key.clone(), who: who.into() }
+        Out::Join {
+            key: self.key.clone(),
+            who: who.into(),
+        }
     }
 
     /// `onclose`.
@@ -299,7 +306,13 @@ impl Conn {
     /// `onMessage`.
     pub fn handle(&mut self, h: &mut impl Host, inp: &mut Input, m: In) {
         match m {
-            In::Hello { edit, me, view, layers, shelf } => self.hello(h, inp, edit, me, view, &layers, shelf),
+            In::Hello {
+                edit,
+                me,
+                view,
+                layers,
+                shelf,
+            } => self.hello(h, inp, edit, me, view, &layers, shelf),
             In::Snapshot(a) => {
                 for s in a {
                     h.insert_stroke(s, true);
@@ -345,7 +358,9 @@ impl Conn {
                 if h.board().refused(&id) {
                     self.removed(h, &[id]);
                 }
-                let text = m.map_or("Stroke not saved".into(), |m| format!("Stroke not saved: {m}"));
+                let text = m.map_or("Stroke not saved".into(), |m| {
+                    format!("Stroke not saved: {m}")
+                });
                 h.toast(&text, None, 4000);
                 self.upload_check(h);
             }
@@ -381,7 +396,9 @@ impl Conn {
                 h.layers_changed();
             }
             In::Crumpled { k, drop, shelf, .. } => self.crumpled(h, inp, k, drop, shelf),
-            In::Uncrumpled { shelf, layers, a, .. } => {
+            In::Uncrumpled {
+                shelf, layers, a, ..
+            } => {
                 if let Some(ed) = inp.editor.as_mut() {
                     ed.old = None; // the text being edited went with the sheet
                 }
@@ -448,7 +465,11 @@ impl Conn {
 
         // Drop all board state; the snapshot follows. A stroke I am drawing right now
         // survives: it is sent whole when it ends.
-        let cur = if edit { inp.cur.as_ref().map(|c| c.id.clone()) } else { None };
+        let cur = if edit {
+            inp.cur.as_ref().map(|c| c.id.clone())
+        } else {
+            None
+        };
         let kept = h.board().hello(cur.as_deref(), self.me, layers);
         h.dropped();
         match inp.cur.as_mut() {
@@ -462,7 +483,9 @@ impl Conn {
             }
         }
 
-        let mine = self.me.and_then(|l| h.board().layers.get(&l).map(|i| i.c.clone()));
+        let mine = self
+            .me
+            .and_then(|l| h.board().layers.get(&l).map(|i| i.c.clone()));
         h.my_color(mine);
 
         h.redraw_base(true);
@@ -533,7 +556,11 @@ impl Conn {
             if !kept.is_empty() {
                 let n = kept.len();
                 let s = if n == 1 { "stroke was" } else { "strokes were" };
-                h.toast(&format!("{n} {s} not shared. They are kept on your private board."), None, 10000);
+                h.toast(
+                    &format!("{n} {s} not shared. They are kept on your private board."),
+                    None,
+                    10000,
+                );
             }
         }
     }
@@ -577,7 +604,14 @@ impl Conn {
         }
     }
 
-    fn crumpled(&mut self, h: &mut impl Host, inp: &mut Input, k: i64, drop: Option<i64>, shelf: Vec<ShelfEntry>) {
+    fn crumpled(
+        &mut self,
+        h: &mut impl Host,
+        inp: &mut Input,
+        k: i64,
+        drop: Option<i64>,
+        shelf: Vec<ShelfEntry>,
+    ) {
         if let Some(ed) = inp.editor.as_mut() {
             ed.old = None; // the text being edited went with the sheet
         }
@@ -605,7 +639,9 @@ impl Conn {
 
     /// `onName`.
     fn named(&mut self, h: &mut impl Host, l: Layer, n: Option<String>, c: Option<String>) {
-        let Some(info) = h.board().layers.get_mut(&l) else { return };
+        let Some(info) = h.board().layers.get_mut(&l) else {
+            return;
+        };
         info.n = n;
         if let Some(c) = c.filter(|c| is_hex6(c)) {
             info.c = c;
@@ -641,7 +677,10 @@ impl Conn {
             }
             "bad" => {
                 self.stopped = true;
-                h.message(m.as_deref().unwrap_or("This link is not valid."), Then::NewBoard);
+                h.message(
+                    m.as_deref().unwrap_or("This link is not valid."),
+                    Then::NewBoard,
+                );
                 self.show_status(h, "bad link");
             }
             "busy" => {
@@ -656,7 +695,9 @@ impl Conn {
             }
             // An edit link opened view-only: say so rather than leave it silent.
             "full" => h.toast(
-                m.as_deref().unwrap_or("This board has no room for another contributor, so it opened view-only."),
+                m.as_deref().unwrap_or(
+                    "This board has no room for another contributor, so it opened view-only.",
+                ),
                 None,
                 8000,
             ),
@@ -728,7 +769,9 @@ pub enum Made {
 impl Made {
     /// `status` is `None` when the fetch threw, `body` the response text when it could be read.
     pub fn of(status: Option<u16>, body: Option<&str>) -> Made {
-        let Some(status) = status else { return Made::Unreachable };
+        let Some(status) = status else {
+            return Made::Unreachable;
+        };
         if status == 429 {
             return Made::Busy;
         }
@@ -746,7 +789,10 @@ impl Made {
         Some(match self {
             Made::Board(_) => return None,
             Made::Unreachable => ("offline", "Couldn't reach the server to make a board."),
-            Made::Busy => ("waiting", "Too many new boards from this address. Wait a few seconds and try again."),
+            Made::Busy => (
+                "waiting",
+                "Too many new boards from this address. Wait a few seconds and try again.",
+            ),
             Made::Failed => ("error", "The server couldn't make a board."),
         })
     }
@@ -756,7 +802,9 @@ impl Made {
         Some(match self {
             Made::Board(_) => return None,
             Made::Unreachable => "Couldn't reach the server. The board is still private.",
-            Made::Busy => "Too many new boards from this address. Wait a few seconds and try again.",
+            Made::Busy => {
+                "Too many new boards from this address. Wait a few seconds and try again."
+            }
             Made::Failed => "The server couldn't make a board. It is still private.",
         })
     }
@@ -767,7 +815,10 @@ mod tests {
 
     #[test]
     fn the_view_link_is_never_the_edit_key() {
-        let mut c = Conn { key: "ek".into(), ..Conn::default() };
+        let mut c = Conn {
+            key: "ek".into(),
+            ..Conn::default()
+        };
         // An edit-key holder made a viewer (layers full) still gets the view key.
         c.edit = false;
         c.view_key = Some("vk".into());
@@ -867,7 +918,8 @@ mod tests {
             format!("L{l}'s")
         }
         fn toast(&mut self, text: &str, undo: Option<Out>, ms: u32) {
-            self.log.push(format!("toast {text} {:?} {ms}", undo.map(|o| o.frame())));
+            self.log
+                .push(format!("toast {text} {:?} {ms}", undo.map(|o| o.frame())));
         }
         fn message(&mut self, text: &str, then: Then) {
             self.log.push(format!("message {text} {then:?}"));
@@ -883,7 +935,13 @@ mod tests {
         }
         fn forget_local(&mut self, kept: &[Item]) {
             self.log.push("forget_local".into());
-            self.log.push(format!("kept {}", kept.iter().map(|i| i.id.as_str()).collect::<Vec<_>>().join(",")));
+            self.log.push(format!(
+                "kept {}",
+                kept.iter()
+                    .map(|i| i.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
         }
         fn sheet_view(&mut self, k: i64, a: Vec<Item>) {
             self.log.push(format!("sheet {k} {}", a.len()));
@@ -910,10 +968,28 @@ mod tests {
     }
 
     fn it(id: &str, l: Layer, q: Option<f64>) -> Item {
-        Item { id: id.into(), l: Some(l), q, c: "#111111".into(), w: 0.004, pts: vec![0.1, 0.2, 0.5], txt: None, sh: None, st: Default::default() }
+        Item {
+            id: id.into(),
+            l: Some(l),
+            q,
+            c: "#111111".into(),
+            w: 0.004,
+            pts: vec![0.1, 0.2, 0.5],
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        }
     }
     fn cur(id: &str) -> Cur {
-        Cur { id: id.into(), pointer: 1, out: vec![0.1, 0.2, 0.5], sent: true, pen: true, ping: false, touch: false }
+        Cur {
+            id: id.into(),
+            pointer: 1,
+            out: vec![0.1, 0.2, 0.5],
+            sent: true,
+            pen: true,
+            ping: false,
+            touch: false,
+        }
     }
     const HELLO_EDIT: &str = r##"{"t":"hello","role":"edit","me":2,"view":"vk","layers":[{"l":2,"c":"#d63031"}],"shelf":[{"k":1,"n":3}]}"##;
 
@@ -935,7 +1011,10 @@ mod tests {
         let (mut h, mut inp) = (Rec::default(), Input::default());
         let mut c = Conn::default();
         assert_eq!(c.start(&mut h, "KEY"), Some(1));
-        assert_eq!(c.join("secret").frame(), r#"{"t":"join","key":"KEY","who":"secret"}"#);
+        assert_eq!(
+            c.join("secret").frame(),
+            r#"{"t":"join","key":"KEY","who":"secret"}"#
+        );
         let mut waits = vec![];
         for sock in 1..=6 {
             c.closed(&mut h, &mut inp, sock);
@@ -943,17 +1022,24 @@ mod tests {
             c.closed(&mut h, &mut inp, sock); // the old socket again: ignored
             waits.extend(h.take().into_iter().filter(|l| l.starts_with("schedule")));
         }
-        let want: Vec<String> =
-            [500, 1000, 2000, 4000, 8000, 8000].iter().map(|ms| format!("schedule {ms} Reconnect")).collect();
+        let want: Vec<String> = [500, 1000, 2000, 4000, 8000, 8000]
+            .iter()
+            .map(|ms| format!("schedule {ms} Reconnect"))
+            .collect();
         assert_eq!(waits, want);
         c.frame(&mut h, &mut inp, 7, HELLO_EDIT);
         assert_eq!(c.retry, RETRY_MAX, "hello alone does not reset the wait");
         c.frame(&mut h, &mut inp, 7, r#"{"t":"ready"}"#);
-        assert!(h.take().contains(&format!("schedule {SETTLE_MS} Settled(7)")));
+        assert!(h
+            .take()
+            .contains(&format!("schedule {SETTLE_MS} Settled(7)")));
         c.settled(6);
         assert_eq!(c.retry, RETRY_MAX, "an old socket settling changes nothing");
         c.settled(7);
-        assert_eq!(c.retry, RETRY_MIN, "a socket that stayed ready resets the wait");
+        assert_eq!(
+            c.retry, RETRY_MIN,
+            "a socket that stayed ready resets the wait"
+        );
     }
 
     #[test]
@@ -971,8 +1057,10 @@ mod tests {
             assert_eq!(c.connect(), Some(sock + 1));
             waits.extend(h.take().into_iter().filter(|l| l.ends_with("Reconnect")));
         }
-        let want: Vec<String> =
-            [500, 1000, 2000, 4000, 8000].iter().map(|ms| format!("schedule {ms} Reconnect")).collect();
+        let want: Vec<String> = [500, 1000, 2000, 4000, 8000]
+            .iter()
+            .map(|ms| format!("schedule {ms} Reconnect"))
+            .collect();
         assert_eq!(waits, want);
         // Told it is too slow: the longest wait, and the reason shown.
         c.frame(&mut h, &mut inp, 6, HELLO_EDIT);
@@ -981,7 +1069,10 @@ mod tests {
         c.retry = RETRY_MIN;
         c.frame(&mut h, &mut inp, 7, r#"{"t":"err","code":"slow"}"#);
         assert_eq!(c.retry, RETRY_MAX);
-        assert!(h.take().iter().any(|l| l.contains("connection too slow for this board")));
+        assert!(h
+            .take()
+            .iter()
+            .any(|l| l.contains("connection too slow for this board")));
     }
 
     #[test]
@@ -993,7 +1084,14 @@ mod tests {
         c.closed(&mut h, &mut inp, 1);
         assert!(!c.online && !c.ready && c.people == 0);
         assert!(!inp.cur.as_ref().unwrap().sent);
-        assert_eq!(h.take(), ["connected false", "status reconnecting · edit · js", "schedule 500 Reconnect"]);
+        assert_eq!(
+            h.take(),
+            [
+                "connected false",
+                "status reconnecting · edit · js",
+                "schedule 500 Reconnect"
+            ]
+        );
     }
 
     #[test]
@@ -1002,26 +1100,59 @@ mod tests {
         let (mut h, mut inp) = (Rec::default(), Input::default());
         let mut c = online(&mut h, &mut inp, true);
         let bx = |id: &str, n: &str, x: f64| {
-            format!(r##"{{"t":"e","id":"{id}","l":2,"c":"#111111","w":0.004,"pts":[{x},0.1,0.5,{},0.2,0.5],"sh":{{"k":"rect","n":"{n}","f":false,"g":["G"]}}}}"##, x + 0.1)
+            format!(
+                r##"{{"t":"e","id":"{id}","l":2,"c":"#111111","w":0.004,"pts":[{x},0.1,0.5,{},0.2,0.5],"sh":{{"k":"rect","n":"{n}","f":false,"g":["G"]}}}}"##,
+                x + 0.1
+            )
         };
         let ln = |id: &str, y: f64| {
-            format!(r##"{{"t":"e","id":"{id}","l":2,"c":"#111111","w":0.004,"pts":[0.15,{y},0.5,0.35,{y},0.5],"sh":{{"k":"line","h":"end","a":{{"n":"A","s":1,"t":0.5}},"b":{{"n":"B","s":3,"t":0.5}},"g":["G"]}}}}"##)
+            format!(
+                r##"{{"t":"e","id":"{id}","l":2,"c":"#111111","w":0.004,"pts":[0.15,{y},0.5,0.35,{y},0.5],"sh":{{"k":"line","h":"end","a":{{"n":"A","s":1,"t":0.5}},"b":{{"n":"B","s":3,"t":0.5}},"g":["G"]}}}}"##
+            )
         };
-        for f in [bx("a1", "A", 0.1), bx("b1", "B", 0.3), bx("c1", "C", 0.5), ln("l1", 0.15)] {
+        for f in [
+            bx("a1", "A", 0.1),
+            bx("b1", "B", 0.3),
+            bx("c1", "C", 0.5),
+            ln("l1", 0.15),
+        ] {
             c.frame(&mut h, &mut inp, 1, &f);
         }
         assert_eq!(h.b.strokes.len(), 4);
         h.take();
-        let mut parts: Vec<String> = ["a1", "b1", "c1", "l1"].iter().map(|id| format!(r#"{{"t":"u","id":"{id}"}}"#)).collect();
-        let down = |f: String| f.replace(",0.1,0.5,", ",0.3,0.5,").replace(",0.2,0.5]", ",0.4,0.5]");
-        parts.extend([down(bx("a2", "A", 0.1)), down(bx("b2", "B", 0.3)), down(bx("c2", "C", 0.5)), ln("l2", 0.35)]);
-        c.frame(&mut h, &mut inp, 1, &format!(r#"{{"t":"x","a":[{}]}}"#, parts.join(",")));
+        let mut parts: Vec<String> = ["a1", "b1", "c1", "l1"]
+            .iter()
+            .map(|id| format!(r#"{{"t":"u","id":"{id}"}}"#))
+            .collect();
+        let down = |f: String| {
+            f.replace(",0.1,0.5,", ",0.3,0.5,")
+                .replace(",0.2,0.5]", ",0.4,0.5]")
+        };
+        parts.extend([
+            down(bx("a2", "A", 0.1)),
+            down(bx("b2", "B", 0.3)),
+            down(bx("c2", "C", 0.5)),
+            ln("l2", 0.35),
+        ]);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            &format!(r#"{{"t":"x","a":[{}]}}"#, parts.join(",")),
+        );
         let ids: Vec<&str> = h.b.strokes.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["a2", "b2", "c2", "l2"]);
-        assert!(h.b.strokes.iter().all(|s| s.st.g == ["G"]), "the group survives the move");
+        assert!(
+            h.b.strokes.iter().all(|s| s.st.g == ["G"]),
+            "the group survives the move"
+        );
         let scene = crate::shape::Scene::build(&h.b.strokes, |_| false);
         let seg = scene.seg("l2").unwrap();
-        assert!((seg.p[1] - 0.35).abs() < 1e-9 && (seg.p[3] - 0.35).abs() < 1e-9, "the connector follows: {:?}", seg.p);
+        assert!(
+            (seg.p[1] - 0.35).abs() < 1e-9 && (seg.p[3] - 0.35).abs() < 1e-9,
+            "the connector follows: {:?}",
+            seg.p
+        );
     }
 
     #[test]
@@ -1031,7 +1162,12 @@ mod tests {
         c.closed(&mut h, &mut inp, 1);
         assert_eq!(c.connect(), Some(2));
         h.take();
-        c.frame(&mut h, &mut inp, 1, r##"{"t":"e","id":"x","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r##"{"t":"e","id":"x","c":"#111111","w":0.004,"pts":[0,0,0.5]}"##,
+        );
         c.closed(&mut h, &mut inp, 1);
         c.frame(&mut h, &mut inp, 2, "not json");
         c.frame(&mut h, &mut inp, 2, r#"{"t":"nope"}"#);
@@ -1054,7 +1190,13 @@ mod tests {
         assert!(!kept.sent && kept.out.is_empty());
         assert_eq!(h.b.live["mine"].l, Some(2), "moved to my layer");
         assert!(!h.b.has("old"));
-        assert!(c.online && !c.ready && c.edit && c.me == Some(2) && c.view_key.as_deref() == Some("vk"));
+        assert!(
+            c.online
+                && !c.ready
+                && c.edit
+                && c.me == Some(2)
+                && c.view_key.as_deref() == Some("vk")
+        );
         assert_eq!(
             h.take(),
             [
@@ -1077,7 +1219,10 @@ mod tests {
         assert!(inp.cur.is_none() && h.b.live.is_empty());
         assert_eq!(c.me, None);
         let log = h.take();
-        assert!(log.contains(&"drawing false".to_string()) && log.contains(&"my_color None".to_string()));
+        assert!(
+            log.contains(&"drawing false".to_string())
+                && log.contains(&"my_color None".to_string())
+        );
         assert!(c.ask(1).is_none(), "not ready");
     }
 
@@ -1087,24 +1232,48 @@ mod tests {
         let mut c = online(&mut h, &mut inp, false);
         c.uploading = true;
         for i in 0..250 {
-            let s = Item { l: None, ..it(&format!("s{i:03}"), 1, None) };
+            let s = Item {
+                l: None,
+                ..it(&format!("s{i:03}"), 1, None)
+            };
             h.b.pending.insert(s.id.clone(), s);
         }
         h.b.undo_queue.push("gone1".into());
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         assert!(c.ready);
-        assert_eq!(h.sent.len(), 101, "the queued undo, then the first 100 items");
+        assert_eq!(
+            h.sent.len(),
+            101,
+            "the queued undo, then the first 100 items"
+        );
         assert_eq!(h.sent[0], r#"{"t":"u","id":"gone1"}"#);
         assert!(h.sent[1].starts_with(r#"{"t":"s","id":"s000""#));
-        assert_eq!(h.take(), ["schedule 30000 Settled(1)", "base true", "gone gone1", "layers", "schedule 500 Bite(1)"]);
+        assert_eq!(
+            h.take(),
+            [
+                "schedule 30000 Settled(1)",
+                "base true",
+                "gone gone1",
+                "layers",
+                "schedule 500 Bite(1)"
+            ]
+        );
         assert_eq!(h.b.strokes.len(), 250, "put back on the board, on my layer");
         assert!(h.b.strokes.iter().all(|s| s.l == Some(2)));
 
         c.bite(&mut h, 1);
-        assert_eq!((h.sent.len(), h.take()), (201, vec!["schedule 500 Bite(1)".to_string()]));
+        assert_eq!(
+            (h.sent.len(), h.take()),
+            (201, vec!["schedule 500 Bite(1)".to_string()])
+        );
         // the relay confirms one before its bite: it is skipped, and the last `ok` ends the upload
         for i in 0..249 {
-            c.frame(&mut h, &mut inp, 1, &format!(r#"{{"t":"ok","id":"s{i:03}","q":{i}}}"#));
+            c.frame(
+                &mut h,
+                &mut inp,
+                1,
+                &format!(r#"{{"t":"ok","id":"s{i:03}","q":{i}}}"#),
+            );
         }
         assert!(c.uploading && h.take().is_empty());
         c.bite(&mut h, 1);
@@ -1142,17 +1311,50 @@ mod tests {
         let mut c = online(&mut h, &mut inp, true);
         inp.cur = Some(cur("mine"));
         h.b.begin("mine", Some(2), "#111111", 0.004);
-        c.frame(&mut h, &mut inp, 1, r##"{"t":"b","id":"mine","l":5,"c":"#000000","w":0.01}"##);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"mine","pts":[1,1,0.5]}"#);
-        assert_eq!((h.b.live["mine"].l, h.b.live["mine"].pts.len()), (Some(2), 0));
-        c.frame(&mut h, &mut inp, 1, r##"{"t":"b","id":"r","l":5,"c":"#000000","w":0.01}"##);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r##"{"t":"b","id":"mine","l":5,"c":"#000000","w":0.01}"##,
+        );
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"p","id":"mine","pts":[1,1,0.5]}"#,
+        );
+        assert_eq!(
+            (h.b.live["mine"].l, h.b.live["mine"].pts.len()),
+            (Some(2), 0)
+        );
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r##"{"t":"b","id":"r","l":5,"c":"#000000","w":0.01}"##,
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"r","pts":"x"}"#);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"nobody","pts":[1,1,0.5]}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"p","id":"nobody","pts":[1,1,0.5]}"#,
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"p","id":"r","pts":[1,1,0.5]}"#);
-        c.frame(&mut h, &mut inp, 1, r##"{"t":"e","id":"r","l":5,"q":3,"c":"#000000","w":0.01,"pts":[1,1,0.5]}"##);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r##"{"t":"e","id":"r","l":5,"q":3,"c":"#000000","w":0.01,"pts":[1,1,0.5]}"##,
+        );
         assert_eq!(h.take(), ["draw_new r", "insert r false", "live"]);
         assert!(!h.b.live.contains_key("r") && h.b.has("r"));
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"ss","a":[{"id":"s1","q":1},{"id":"s2","q":2}]}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"ss","a":[{"id":"s1","q":1},{"id":"s2","q":2}]}"#,
+        );
         assert_eq!(h.take(), ["insert s1 true", "insert s2 true"]);
     }
 
@@ -1172,12 +1374,32 @@ mod tests {
         c.frame(&mut h, &mut inp, 2, HELLO_EDIT);
         h.take();
         for id in ["drawing", "sent"] {
-            c.frame(&mut h, &mut inp, 2, &format!(r##"{{"t":"b","id":"{id}","l":2,"c":"#111111","w":0.004}}"##));
-            c.frame(&mut h, &mut inp, 2, &format!(r#"{{"t":"p","id":"{id}","pts":[0.1,0.2,0.5]}}"#));
+            c.frame(
+                &mut h,
+                &mut inp,
+                2,
+                &format!(r##"{{"t":"b","id":"{id}","l":2,"c":"#111111","w":0.004}}"##),
+            );
+            c.frame(
+                &mut h,
+                &mut inp,
+                2,
+                &format!(r#"{{"t":"p","id":"{id}","pts":[0.1,0.2,0.5]}}"#),
+            );
         }
-        assert_eq!(h.b.live["drawing"].pts.len(), 6, "my stroke is not cut back to what the relay had");
-        assert!(!h.b.live.contains_key("sent"), "no ghost live stroke over my pending item");
-        assert!(h.take().iter().all(|l| !l.starts_with("draw_new")), "nothing of mine is redrawn from the relay");
+        assert_eq!(
+            h.b.live["drawing"].pts.len(),
+            6,
+            "my stroke is not cut back to what the relay had"
+        );
+        assert!(
+            !h.b.live.contains_key("sent"),
+            "no ghost live stroke over my pending item"
+        );
+        assert!(
+            h.take().iter().all(|l| !l.starts_with("draw_new")),
+            "nothing of mine is redrawn from the relay"
+        );
     }
 
     #[test]
@@ -1187,14 +1409,25 @@ mod tests {
         h.b.insert(it("p", 2, None));
         h.b.pending.insert("p".into(), it("p", 2, None));
         c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"p","m":"too big"}"#);
-        assert_eq!(h.take(), ["gone p", "base false", "layers", "toast Stroke not saved: too big None 4000"]);
+        assert_eq!(
+            h.take(),
+            [
+                "gone p",
+                "base false",
+                "layers",
+                "toast Stroke not saved: too big None 4000"
+            ]
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"p","m":""}"#);
         assert_eq!(h.take(), ["toast Stroke not saved None 4000"]);
 
         inp.cur = Some(cur("mine"));
         h.b.begin("mine", Some(2), "#111111", 0.004);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"u","id":"mine"}"#);
-        assert!(h.take().is_empty() && h.b.live.contains_key("mine"), "the old socket's copy of my stroke");
+        assert!(
+            h.take().is_empty() && h.b.live.contains_key("mine"),
+            "the old socket's copy of my stroke"
+        );
         h.b.insert(it("x", 3, Some(1.0)));
         h.b.begin("y", Some(3), "#111111", 0.004);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"u","id":"x"}"#);
@@ -1211,12 +1444,22 @@ mod tests {
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ld","l":3}"#);
         assert_eq!(
             h.take(),
-            ["gone a,b", "base false", "layers", r#"toast L3's layer deleted Some("{\"t\":\"lr\",\"l\":3}") 8000"#]
+            [
+                "gone a,b",
+                "base false",
+                "layers",
+                r#"toast L3's layer deleted Some("{\"t\":\"lr\",\"l\":3}") 8000"#
+            ]
         );
         c.edit = false;
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ld","l":4}"#);
         assert_eq!(h.take(), ["layers", "toast L4's layer deleted None 4000"]);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"lr","l":3,"a":[{"id":"a","q":1}]}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"lr","l":3,"a":[{"id":"a","q":1}]}"#,
+        );
         assert_eq!(h.take(), ["base false", "layers"]);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"lr","l":4}"#);
         assert_eq!(h.take(), ["layers"]);
@@ -1230,8 +1473,21 @@ mod tests {
         h.b.insert(it("m", 2, None));
         h.b.pending.insert("m".into(), it("m", 2, None));
         h.b.layers.get_mut(&2).unwrap().del = true;
-        inp.editor = Some(Editor { x: 0.0, y: 0.0, c: "#111111".into(), w: 0.02, b: false, i: false, old: Some(it("t", 2, Some(5.0))) });
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"cr","k":4,"by":2,"shelf":[{"k":4,"n":1}]}"#);
+        inp.editor = Some(Editor {
+            x: 0.0,
+            y: 0.0,
+            c: "#111111".into(),
+            w: 0.02,
+            b: false,
+            i: false,
+            old: Some(it("t", 2, Some(5.0))),
+        });
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"cr","k":4,"by":2,"shelf":[{"k":4,"n":1}]}"#,
+        );
         assert!(inp.editor.as_ref().unwrap().old.is_none());
         assert!(!h.b.layers[&2].del);
         assert_eq!(
@@ -1246,12 +1502,35 @@ mod tests {
                 r#"toast Board crumpled and put on the shelf. Some("{\"t\":\"un\",\"k\":4}") 8000"#
             ]
         );
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"cr","k":5,"drop":1,"shelf":[]}"#);
-        assert!(h.take().last().unwrap().contains("The oldest crumpled board was thrown away."));
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"cr","k":5,"drop":1,"shelf":[]}"#,
+        );
+        assert!(h
+            .take()
+            .last()
+            .unwrap()
+            .contains("The oldest crumpled board was thrown away."));
 
         // only my unconfirmed item is left: there is no old paper to crumple away
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"un","k":4,"shelf":[],"a":[{"id":"z","q":2},{"id":"a","q":1}]}"#);
-        assert_eq!(h.take(), ["shelf 0", "hide_base", "base true", "layers", "unfold_fx None"]);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"un","k":4,"shelf":[],"a":[{"id":"z","q":2},{"id":"a","q":1}]}"#,
+        );
+        assert_eq!(
+            h.take(),
+            [
+                "shelf 0",
+                "hide_base",
+                "base true",
+                "layers",
+                "unfold_fx None"
+            ]
+        );
         let ids: Vec<&str> = h.b.strokes.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["a", "z", "m"]);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"un","k":5,"a":[]}"#);
@@ -1264,16 +1543,29 @@ mod tests {
         let (mut h, mut inp) = (Rec::default(), Input::default());
         let mut c = online(&mut h, &mut inp, true);
         h.b.new_layer(3, "#00aa00");
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"nm","l":3,"n":"Ann","c":"red"}"#);
-        assert_eq!((h.b.layers[&3].n.as_deref(), h.b.layers[&3].c.as_str()), (Some("Ann"), "#00aa00"));
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"nm","l":3,"n":"Ann","c":"red"}"#,
+        );
+        assert_eq!(
+            (h.b.layers[&3].n.as_deref(), h.b.layers[&3].c.as_str()),
+            (Some("Ann"), "#00aa00")
+        );
         assert_eq!(h.take(), ["layers", "who"]);
         h.pings = true;
         c.frame(&mut h, &mut inp, 1, r##"{"t":"nm","l":2,"c":"#ABCDEF"}"##);
         assert_eq!(h.b.layers[&2].n, None);
-        assert_eq!(h.take(), ["my_color Some(\"#ABCDEF\")", "layers", "who", "live"]);
+        assert_eq!(
+            h.take(),
+            ["my_color Some(\"#ABCDEF\")", "layers", "who", "live"]
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"nm","l":9,"n":"x"}"#);
         assert!(h.take().is_empty(), "an unknown layer");
-        assert!(is_hex6("#a1B2c3") && !is_hex6("#a1B2c") && !is_hex6("a1B2c3d") && !is_hex6("#ééé"));
+        assert!(
+            is_hex6("#a1B2c3") && !is_hex6("#a1B2c") && !is_hex6("a1B2c3d") && !is_hex6("#ééé")
+        );
     }
 
     #[test]
@@ -1282,17 +1574,43 @@ mod tests {
         let mut c = online(&mut h, &mut inp, true);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"rate"}"#);
         assert_eq!(c.retry, 2000);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"full","m":"no room"}"#);
-        assert_eq!((c.retry, c.stopped), (2000, false), "a full board is not a reason to reconnect");
-        assert!(h.take().iter().any(|e| e.contains("no room")), "the page says why it is view-only");
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"err","code":"full","m":"no room"}"#,
+        );
+        assert_eq!(
+            (c.retry, c.stopped),
+            (2000, false),
+            "a full board is not a reason to reconnect"
+        );
+        assert!(
+            h.take().iter().any(|e| e.contains("no room")),
+            "the page says why it is view-only"
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"busy"}"#);
-        assert_eq!((c.retry, h.take()), (8000, vec!["status board is busy, retrying · edit · js".to_string()]));
+        assert_eq!(
+            (c.retry, h.take()),
+            (
+                8000,
+                vec!["status board is busy, retrying · edit · js".to_string()]
+            )
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"rate"}"#);
         assert_eq!(c.retry, 8000);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"what"}"#);
         assert!(h.take().is_empty());
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"bad","m":"Nope."}"#);
-        assert_eq!(h.take(), ["message Nope. NewBoard", "status bad link · edit · js"]);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"err","code":"bad","m":"Nope."}"#,
+        );
+        assert_eq!(
+            h.take(),
+            ["message Nope. NewBoard", "status bad link · edit · js"]
+        );
         c.closed(&mut h, &mut inp, 1);
         assert_eq!(h.take(), ["connected false"], "stopped: no reconnect");
         assert_eq!(c.connect(), None);
@@ -1301,7 +1619,10 @@ mod tests {
         c.frame(&mut h, &mut inp, 1, r#"{"t":"err","code":"gone"}"#);
         assert_eq!(
             h.take(),
-            ["message This board doesn't exist or has expired. NewBoard", "status no such board · edit · js"]
+            [
+                "message This board doesn't exist or has expired. NewBoard",
+                "status no such board · edit · js"
+            ]
         );
         assert!(c.stopped);
     }
@@ -1317,7 +1638,10 @@ mod tests {
         let (mut h, mut inp) = (Rec::default(), Input::default());
         c.frame(&mut h, &mut inp, 0, r#"{"t":"n","n":3.9,"on":[1,"x",2]}"#);
         assert_eq!((c.people, c.on.clone()), (3, vec![1, 2]));
-        assert_eq!(h.take(), ["status connecting · edit · wasm · 3 online", "who"]);
+        assert_eq!(
+            h.take(),
+            ["status connecting · edit · wasm · 3 online", "who"]
+        );
         c.start_local();
         assert_eq!(c.status_text(), "private · only on this device");
     }
@@ -1330,7 +1654,11 @@ mod tests {
         assert_eq!(c.ask(1), None);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"sv","k":1}"#);
         assert!(h.take().is_empty(), "no list: nothing drawn");
-        assert_eq!(c.ask(1), Some(Out::SheetView { k: 1 }), "answered, so it can be asked again");
+        assert_eq!(
+            c.ask(1),
+            Some(Out::SheetView { k: 1 }),
+            "answered, so it can be asked again"
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"sv","k":1,"a":[{"id":"a"}]}"#);
         assert_eq!(h.take(), ["sheet 1 1"]);
         c.ask(2);
@@ -1347,10 +1675,20 @@ mod tests {
     fn pings_need_two_points() {
         let (mut h, mut inp) = (Rec::default(), Input::default());
         let mut c = online(&mut h, &mut inp, true);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"pg","l":3,"k":"Ann","pts":[0,0,0.5,1,1]}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"pg","l":3,"k":"Ann","pts":[0,0,0.5,1,1]}"#,
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"pg","l":3,"pts":"x"}"#);
         assert!(h.take().is_empty());
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"pg","l":3,"k":"Ann","pts":[0,0,0.5,1,1,0.5]}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"pg","l":3,"k":"Ann","pts":[0,0,0.5,1,1,0.5]}"#,
+        );
         assert_eq!(h.take(), ["ping Some(3) A 6"]);
     }
 
@@ -1359,13 +1697,19 @@ mod tests {
         let mut c = Conn::default();
         assert!(!c.share_begin(true), "not a private board");
         c.start_local();
-        assert!(!c.share_begin(false) && !c.uploading, "a read-only tab or a damaged board (H3)");
+        assert!(
+            !c.share_begin(false) && !c.uploading,
+            "a read-only tab or a damaged board (H3)"
+        );
         assert!(c.share_begin(true) && c.uploading);
         assert!(!c.share_begin(true), "already sharing");
         c.share_failed();
         assert!(c.share_begin(true));
         c.shared();
-        assert!(!c.local && c.uploading, "uploading lasts until the last answer");
+        assert!(
+            !c.local && c.uploading,
+            "uploading lasts until the last answer"
+        );
         let mut r = Conn::default();
         r.resume_share();
         assert!(!r.local && r.uploading);
@@ -1382,7 +1726,12 @@ mod tests {
             c.resume_share();
             c.start(&mut h, "KEY");
             h.take();
-            c.frame(&mut h, &mut inp, c.sock, &format!(r#"{{"t":"err","code":"{code}"}}"#));
+            c.frame(
+                &mut h,
+                &mut inp,
+                c.sock,
+                &format!(r#"{{"t":"err","code":"{code}"}}"#),
+            );
             let log = h.take();
             assert_eq!(log, ["writer_done", "share_lost"], "{code}");
             assert!(!c.uploading && c.stopped, "{code}");
@@ -1393,7 +1742,10 @@ mod tests {
         c.start(&mut h, "KEY");
         h.take();
         c.frame(&mut h, &mut inp, c.sock, r#"{"t":"err","code":"gone"}"#);
-        assert!(h.take().iter().any(|l| l.starts_with("message This board doesn't exist")));
+        assert!(h
+            .take()
+            .iter()
+            .any(|l| l.starts_with("message This board doesn't exist")));
     }
 
     /// Council H1: a refused item of a share is kept on the private board, never dropped, and
@@ -1411,13 +1763,30 @@ mod tests {
         }
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ok","id":"a","q":1}"#);
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"b","m":"board full"}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"no","id":"b","m":"board full"}"#,
+        );
         h.take();
-        c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"c","m":"board full"}"#);
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"no","id":"c","m":"board full"}"#,
+        );
         let log = h.take();
         assert!(log.contains(&"forget_local".to_string()), "{log:?}");
-        assert!(log.contains(&"kept b,c".to_string()), "b and c stay private: {log:?}");
-        assert!(log.iter().any(|l| l.starts_with("toast 2 strokes were not shared")), "{log:?}");
+        assert!(
+            log.contains(&"kept b,c".to_string()),
+            "b and c stay private: {log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("toast 2 strokes were not shared")),
+            "{log:?}"
+        );
 
         // the next share starts with nothing kept
         let (mut h, mut inp) = (Rec::default(), Input::default());
@@ -1428,12 +1797,19 @@ mod tests {
         c.shared();
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         let log = h.take();
-        assert!(log.contains(&"kept ".to_string()) && !log.iter().any(|l| l.starts_with("toast")), "{log:?}");
+        assert!(
+            log.contains(&"kept ".to_string()) && !log.iter().any(|l| l.starts_with("toast")),
+            "{log:?}"
+        );
     }
 
     #[test]
     fn a_share_finishes_on_the_last_answer_whatever_it_is() {
-        let last = [r#"{"t":"ok","id":"b","q":2}"#, r#"{"t":"no","id":"b","m":"too big"}"#, r#"{"t":"u","id":"b"}"#];
+        let last = [
+            r#"{"t":"ok","id":"b","q":2}"#,
+            r#"{"t":"no","id":"b","m":"too big"}"#,
+            r#"{"t":"u","id":"b"}"#,
+        ];
         for answer in last {
             let (mut h, mut inp) = (Rec::default(), Input::default());
             let mut c = online(&mut h, &mut inp, false);
@@ -1444,12 +1820,22 @@ mod tests {
             }
             c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
             c.frame(&mut h, &mut inp, 1, r#"{"t":"ok","id":"a","q":1}"#);
-            assert!(c.uploading && !h.take().contains(&"forget_local".to_string()), "b is still out");
+            assert!(
+                c.uploading && !h.take().contains(&"forget_local".to_string()),
+                "b is still out"
+            );
             c.frame(&mut h, &mut inp, 1, answer);
             assert!(!c.uploading, "{answer} ends it");
-            assert_eq!(h.take().iter().filter(|l| *l == "forget_local").count(), 1, "{answer}");
+            assert_eq!(
+                h.take().iter().filter(|l| *l == "forget_local").count(),
+                1,
+                "{answer}"
+            );
             c.frame(&mut h, &mut inp, 1, r#"{"t":"ok","id":"b","q":2}"#);
-            assert!(!h.take().contains(&"forget_local".to_string()), "a late answer does not finish it twice");
+            assert!(
+                !h.take().contains(&"forget_local".to_string()),
+                "a late answer does not finish it twice"
+            );
         }
 
         // an empty private board is shared as soon as the new board is ready
@@ -1483,10 +1869,21 @@ mod tests {
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         let log = h.take();
         assert!(!log.iter().any(|l| l == "forget_local"), "{log:?}");
-        assert_eq!(log.iter().filter(|l| *l == "writer_done").count(), 1, "{log:?}");
+        assert_eq!(
+            log.iter().filter(|l| *l == "writer_done").count(),
+            1,
+            "{log:?}"
+        );
         assert!(log.iter().any(|l| l == "share_refused"), "{log:?}");
-        assert!(log.iter().any(|l| l.starts_with("message Nothing was shared") && l.ends_with("Private")), "{log:?}");
-        assert!(!c.uploading && c.stopped, "the share is over and does not reconnect");
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("message Nothing was shared") && l.ends_with("Private")),
+            "{log:?}"
+        );
+        assert!(
+            !c.uploading && c.stopped,
+            "the share is over and does not reconnect"
+        );
         assert!(c.connect().is_none(), "stopped: no reconnect");
 
         // and a share still marked uploading never finishes on a socket that cannot write
@@ -1497,7 +1894,10 @@ mod tests {
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         c.uploading = true;
         c.frame(&mut h, &mut inp, 1, r#"{"t":"u","id":"someone"}"#);
-        assert!(!h.take().iter().any(|l| l == "forget_local"), "upload_check needs edit and me");
+        assert!(
+            !h.take().iter().any(|l| l == "forget_local"),
+            "upload_check needs edit and me"
+        );
     }
 
     #[test]
@@ -1510,11 +1910,17 @@ mod tests {
         h.b.pending.insert("a".into(), it("a", 2, None));
         h.b.insert(it("a", 2, None));
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
-        assert!(!h.take().contains(&"writer_done".to_string()), "held while a is still out");
+        assert!(
+            !h.take().contains(&"writer_done".to_string()),
+            "held while a is still out"
+        );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ok","id":"a","q":1}"#);
         let log = h.take();
         let at = |w: &str| log.iter().position(|l| l == w);
-        assert!(at("forget_local").is_some() && at("writer_done") > at("forget_local"), "{log:?}");
+        assert!(
+            at("forget_local").is_some() && at("writer_done") > at("forget_local"),
+            "{log:?}"
+        );
 
         // a share whose board has gone lets it go too, on its way back to `/`
         let (mut h, mut inp) = (Rec::default(), Input::default());
@@ -1528,15 +1934,27 @@ mod tests {
     fn the_answer_to_making_a_board() {
         assert_eq!(Made::of(None, None), Made::Unreachable);
         assert_eq!(Made::of(Some(429), Some(r#"{"edit":"E"}"#)), Made::Busy);
-        assert_eq!(Made::of(Some(200), Some(r#"{"edit":"E","view":"V"}"#)), Made::Board("E".into()));
-        assert_eq!(Made::of(Some(201), Some(r#"{"edit":"E"}"#)), Made::Board("E".into()));
+        assert_eq!(
+            Made::of(Some(200), Some(r#"{"edit":"E","view":"V"}"#)),
+            Made::Board("E".into())
+        );
+        assert_eq!(
+            Made::of(Some(201), Some(r#"{"edit":"E"}"#)),
+            Made::Board("E".into())
+        );
         assert_eq!(Made::of(Some(500), Some(r#"{"edit":"E"}"#)), Made::Failed);
         assert_eq!(Made::of(Some(200), Some(r#"{"edit":5}"#)), Made::Failed);
         assert_eq!(Made::of(Some(200), Some("<html>")), Made::Failed);
         assert_eq!(Made::of(Some(200), None), Made::Failed);
         assert_eq!(Made::Busy.create_failure().unwrap().0, "waiting");
         assert_eq!(Made::Unreachable.create_failure().unwrap().0, "offline");
-        assert_eq!(Made::Failed.share_failure(), Some("The server couldn't make a board. It is still private."));
-        assert!(Made::Board("E".into()).create_failure().is_none() && Made::Board("E".into()).share_failure().is_none());
+        assert_eq!(
+            Made::Failed.share_failure(),
+            Some("The server couldn't make a board. It is still private.")
+        );
+        assert!(
+            Made::Board("E".into()).create_failure().is_none()
+                && Made::Board("E".into()).share_failure().is_none()
+        );
     }
 }

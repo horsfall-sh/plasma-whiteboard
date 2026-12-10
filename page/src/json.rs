@@ -21,7 +21,12 @@ pub enum J {
 impl J {
     /// An object from `(key, value)` pairs, in order.
     pub fn obj<'a>(fields: impl IntoIterator<Item = (&'a str, J)>) -> J {
-        J::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        J::Obj(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
     }
 
     pub fn str(s: impl Into<String>) -> J {
@@ -118,9 +123,15 @@ pub fn push_num(out: &mut String, v: f64) {
     // nearest string can fall outside the values that read back to `v`; then the shortest form
     // is the only string of that length that does, and it is used as it is.
     let short = format!("{:e}", v.abs());
-    let k = short.split_once('e').map_or(1, |(m, _)| m.chars().filter(|c| *c != '.').count());
+    let k = short
+        .split_once('e')
+        .map_or(1, |(m, _)| m.chars().filter(|c| *c != '.').count());
     let even = format!("{:.*e}", k - 1, v.abs());
-    let e = if even.parse::<f64>().ok() == Some(v.abs()) { even } else { short };
+    let e = if even.parse::<f64>().ok() == Some(v.abs()) {
+        even
+    } else {
+        short
+    };
     let (mant, exp) = e.split_once('e').expect("{:e} has an exponent");
     let exp: i32 = exp.parse().expect("an integer exponent");
     let digits: String = mant.chars().filter(|c| *c != '.').collect();

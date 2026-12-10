@@ -4,15 +4,17 @@
 use crate::input::{js_space, js_trim};
 
 pub const NAME_A: [&str; 32] = [
-    "Amber", "Brisk", "Calm", "Clever", "Copper", "Dapper", "Eager", "Fuzzy", "Gentle", "Golden", "Happy", "Indigo",
-    "Jolly", "Keen", "Lively", "Lucky", "Mellow", "Nimble", "Olive", "Plucky", "Quiet", "Rapid", "Rusty", "Silver",
-    "Sunny", "Tidy", "Velvet", "Witty", "Zesty", "Bold", "Cosy", "Merry",
+    "Amber", "Brisk", "Calm", "Clever", "Copper", "Dapper", "Eager", "Fuzzy", "Gentle", "Golden",
+    "Happy", "Indigo", "Jolly", "Keen", "Lively", "Lucky", "Mellow", "Nimble", "Olive", "Plucky",
+    "Quiet", "Rapid", "Rusty", "Silver", "Sunny", "Tidy", "Velvet", "Witty", "Zesty", "Bold",
+    "Cosy", "Merry",
 ];
 
 pub const NAME_B: [&str; 32] = [
-    "Otter", "Heron", "Badger", "Falcon", "Lynx", "Marten", "Newt", "Osprey", "Panda", "Quail", "Raven", "Seal",
-    "Tapir", "Vole", "Walrus", "Yak", "Zebra", "Beaver", "Crane", "Dingo", "Egret", "Finch", "Gecko", "Hare", "Ibis",
-    "Jackal", "Koala", "Lemur", "Moose", "Robin", "Stoat", "Wren",
+    "Otter", "Heron", "Badger", "Falcon", "Lynx", "Marten", "Newt", "Osprey", "Panda", "Quail",
+    "Raven", "Seal", "Tapir", "Vole", "Walrus", "Yak", "Zebra", "Beaver", "Crane", "Dingo",
+    "Egret", "Finch", "Gecko", "Hare", "Ibis", "Jackal", "Koala", "Lemur", "Moose", "Robin",
+    "Stoat", "Wren",
 ];
 
 /// The longest name, in UTF-16 units as the page's `maxlength` and `slice(0, 24)` count.
@@ -21,7 +23,11 @@ pub const NAME_MAX: usize = 24;
 /// `pick(a)` for `Math.random()` = `r` in [0, 1).
 fn pick(a: &[&'static str], r: f64) -> &'static str {
     let i = (r * a.len() as f64).floor();
-    let i = if i.is_finite() && i >= 0.0 { (i as usize).min(a.len() - 1) } else { 0 };
+    let i = if i.is_finite() && i >= 0.0 {
+        (i as usize).min(a.len() - 1)
+    } else {
+        0
+    };
     a[i]
 }
 
@@ -34,8 +40,14 @@ pub fn roll_name(r1: f64, r2: f64) -> String {
 /// and at most [`NAME_MAX`] UTF-16 units. Unlike JavaScript's `slice`, a surrogate pair at the
 /// cut is dropped whole rather than split in half.
 pub fn clean_name(t: &str) -> String {
-    let kept: String = t.chars().filter(|&c| !(c <= '\u{1f}' || c == '\u{7f}')).collect();
-    let words: Vec<&str> = js_trim(&kept).split(js_space).filter(|w| !w.is_empty()).collect();
+    let kept: String = t
+        .chars()
+        .filter(|&c| !(c <= '\u{1f}' || c == '\u{7f}'))
+        .collect();
+    let words: Vec<&str> = js_trim(&kept)
+        .split(js_space)
+        .filter(|w| !w.is_empty())
+        .collect();
     let joined = words.join(" ");
     let mut out = String::new();
     let mut units = 0;

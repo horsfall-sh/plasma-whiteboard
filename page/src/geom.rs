@@ -110,11 +110,17 @@ pub fn seg(pts: &[f64], w: f64, bw: f64, i: usize) -> Vec<Op> {
     }
     let (j, k) = ((i - 1) * 3, i * 3);
     let (x1, y1, x2, y2) = (pts[j] * bw, pts[j + 1] * bw, pts[k] * bw, pts[k + 1] * bw);
-    let mut ops = vec![Op::LineWidth(line_w(w, bw, (pts[j + 2] + pts[k + 2]) / 2.0)), Op::Begin];
+    let mut ops = vec![
+        Op::LineWidth(line_w(w, bw, (pts[j + 2] + pts[k + 2]) / 2.0)),
+        Op::Begin,
+    ];
     if i == 1 {
         ops.push(Op::MoveTo(x1, y1));
     } else {
-        ops.push(Op::MoveTo((pts[j - 3] * bw + x1) / 2.0, (pts[j - 2] * bw + y1) / 2.0));
+        ops.push(Op::MoveTo(
+            (pts[j - 3] * bw + x1) / 2.0,
+            (pts[j - 2] * bw + y1) / 2.0,
+        ));
     }
     ops.push(Op::Quad(x1, y1, (x1 + x2) / 2.0, (y1 + y2) / 2.0));
     ops.push(Op::Stroke);
@@ -167,7 +173,14 @@ pub fn full(pts: &[f64], w: f64, bw: f64) -> Vec<Op> {
         }
         let a = len.min(or_else(len_in, len)) / 3.0;
         let b = len.min(or_else(len_out, len)) / 3.0;
-        ops.push(Op::Bezier(x1 + ux * a, y1 + uy * a, x2 - vx * b, y2 - vy * b, x2, y2));
+        ops.push(Op::Bezier(
+            x1 + ux * a,
+            y1 + uy * a,
+            x2 - vx * b,
+            y2 - vy * b,
+            x2,
+            y2,
+        ));
         x1 = x2;
         y1 = y2;
         ux = vx;
@@ -234,11 +247,26 @@ pub fn font_style(b: bool, i: bool) -> &'static str {
     }
 }
 
-pub fn text_layout(txt: &str, pts: &[f64], w: f64, bw: f64, b: bool, i: bool) -> (String, Vec<(String, f64, f64)>) {
+pub fn text_layout(
+    txt: &str,
+    pts: &[f64],
+    w: f64,
+    bw: f64,
+    b: bool,
+    i: bool,
+) -> (String, Vec<(String, f64, f64)>) {
     let px = w * bw;
     let lh = px * LINE_HEIGHT;
-    let (x, y) = (pts.first().copied().unwrap_or(0.0), pts.get(1).copied().unwrap_or(0.0));
-    let font = format!("{}{}px {}", font_style(b, i), crate::json::num_to_string(px), FONT);
+    let (x, y) = (
+        pts.first().copied().unwrap_or(0.0),
+        pts.get(1).copied().unwrap_or(0.0),
+    );
+    let font = format!(
+        "{}{}px {}",
+        font_style(b, i),
+        crate::json::num_to_string(px),
+        FONT
+    );
     let lines = text_lines(txt)
         .enumerate()
         .map(|(i, line)| (line.to_string(), x * bw, y * bw + (i as f64 + 0.5) * lh))
@@ -253,7 +281,12 @@ pub fn measure_font(b: bool, i: bool) -> String {
 
 /// `bbox`, in board units [x0, y0, x1, y1]. A text item's width comes from `measure`, the
 /// width in px of a line drawn in [`measure_font`].
-pub fn bbox(pts: &[f64], w: f64, txt: Option<&str>, mut measure: impl FnMut(&str) -> f64) -> [f64; 4] {
+pub fn bbox(
+    pts: &[f64],
+    w: f64,
+    txt: Option<&str>,
+    mut measure: impl FnMut(&str) -> f64,
+) -> [f64; 4] {
     let [x, y] = [pts.first(), pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
     let (mut x0, mut x1, mut y0, mut y1) = (x, x, y, y);
     if let Some(t) = txt {
@@ -439,7 +472,12 @@ pub fn is_hex_color(c: &str) -> bool {
 
 /// `onPing`'s box [x0, y0, x1, y1] round a ping's points.
 pub fn ping_box(pts: &[f64]) -> [f64; 4] {
-    let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut bb = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
     let mut i = 0;
     while i + 1 < pts.len() {
         bb[0] = bb[0].min(pts[i]);
@@ -488,7 +526,10 @@ mod tests {
         assert_eq!(eraser("#FFFFFE"), Some(Erase::Ink));
         assert_eq!(eraser("#FFFFFF"), Some(Erase::All));
         assert_eq!(eraser("#FfFffF"), Some(Erase::All));
-        for c in ["#fffffd", "#fdfdfd", "#fefefe", "#feffff", "#000000", "#111111", "", "#fff", "white", PING_COLOR] {
+        for c in [
+            "#fffffd", "#fdfdfd", "#fefefe", "#feffff", "#000000", "#111111", "", "#fff", "white",
+            PING_COLOR,
+        ] {
             assert_eq!(eraser(c), None, "{c}");
         }
         assert_ne!(ERASER_INK, ERASER_COLOR);
@@ -506,7 +547,10 @@ mod tests {
                 let _ = seg(pts, 0.004, 1000.0, i);
             }
         }
-        assert!(seg(&[0.1, 0.2, 0.5], 0.004, 1000.0, 1).is_empty(), "no point 1 to end at");
+        assert!(
+            seg(&[0.1, 0.2, 0.5], 0.004, 1000.0, 1).is_empty(),
+            "no point 1 to end at"
+        );
         assert!(!seg(&[0.1, 0.2, 0.5, 0.3, 0.4, 0.5], 0.004, 1000.0, 1).is_empty());
     }
 
@@ -520,7 +564,10 @@ mod tests {
 
     #[test]
     fn simplify_keeps_short_strokes_and_rounds_f32_output() {
-        assert_eq!(simplify(&[0.1, 0.2, 0.5, 0.3, 0.4, 0.5], EPS), vec![0.1, 0.2, 0.5, 0.3, 0.4, 0.5]);
+        assert_eq!(
+            simplify(&[0.1, 0.2, 0.5, 0.3, 0.4, 0.5], EPS),
+            vec![0.1, 0.2, 0.5, 0.3, 0.4, 0.5]
+        );
         // a straight line collapses to its ends
         let line: Vec<f64> = (0..10).flat_map(|i| [i as f64 * 0.01, 0.0, 0.5]).collect();
         assert_eq!(simplify(&line, EPS), vec![0.0, 0.0, 0.5, 0.09, 0.0, 0.5]);
@@ -529,9 +576,18 @@ mod tests {
     #[test]
     fn hypot_is_v8s() {
         // Math.hypot in Node (V8); each differs from sqrt(a*a + b*b) in the last bit.
-        assert_eq!(hypot(36.98935508728027, 41.53265953063965), 55.61631233245278);
-        assert_eq!(hypot(-42.54403114318848, 49.73731338977814), 65.4507061011995);
-        assert_eq!(hypot(11.811867356300354, -0.4041433334350586), 11.818779221086835);
+        assert_eq!(
+            hypot(36.98935508728027, 41.53265953063965),
+            55.61631233245278
+        );
+        assert_eq!(
+            hypot(-42.54403114318848, 49.73731338977814),
+            65.4507061011995
+        );
+        assert_eq!(
+            hypot(11.811867356300354, -0.4041433334350586),
+            11.818779221086835
+        );
         assert_eq!(hypot(0.0, -0.0), 0.0);
         assert_eq!(hypot(f64::NAN, f64::INFINITY), f64::INFINITY);
         assert!(hypot(f64::NAN, 1.0).is_nan());
@@ -545,7 +601,10 @@ mod tests {
 
     #[test]
     fn one_point_is_a_dot() {
-        assert_eq!(full(&[0.1, 0.2, 0.5], 0.004, 1000.0), vec![Op::Disc(100.0, 200.0, 2.0)]);
+        assert_eq!(
+            full(&[0.1, 0.2, 0.5], 0.004, 1000.0),
+            vec![Op::Disc(100.0, 200.0, 2.0)]
+        );
         assert!(full(&[], 0.004, 1000.0).is_empty());
     }
 
@@ -567,17 +626,31 @@ mod tests {
     #[test]
     fn a_gentle_turn_is_smooth_and_a_sharp_one_is_a_corner() {
         // gentle: the tangent at the middle point follows the chord from first to last
-        let ops = full(&[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.2, 0.01, 0.5], 0.004, 1000.0);
-        let Op::Bezier(_, _, c2x, c2y, _, _) = ops[3] else { panic!() };
+        let ops = full(
+            &[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.2, 0.01, 0.5],
+            0.004,
+            1000.0,
+        );
+        let Op::Bezier(_, _, c2x, c2y, _, _) = ops[3] else {
+            panic!()
+        };
         assert!(c2x < 100.0 && c2y < 0.0);
         // sharp: straight back, so a zero tangent at the corner
-        let ops = full(&[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.0, 0.0, 0.5], 0.004, 1000.0);
+        let ops = full(
+            &[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.0, 0.0, 0.5],
+            0.004,
+            1000.0,
+        );
         assert_eq!(ops[3], Op::Bezier(0.0, 0.0, 100.0, 0.0, 100.0, 0.0));
     }
 
     #[test]
     fn a_change_of_width_starts_a_new_path() {
-        let ops = full(&[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.2, 0.0, 1.0], 0.004, 1000.0);
+        let ops = full(
+            &[0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.2, 0.0, 1.0],
+            0.004,
+            1000.0,
+        );
         let strokes = ops.iter().filter(|o| **o == Op::Stroke).count();
         assert_eq!(strokes, 2);
         assert!(ops.contains(&Op::MoveTo(100.0, 0.0)));
@@ -596,7 +669,10 @@ mod tests {
     fn text_lines_are_spaced_by_line_height() {
         let (font, lines) = text_layout("a\nbc", &[0.1, 0.2, 0.5], 0.02, 1000.0, false, false);
         assert_eq!(font, format!("20px {}", FONT));
-        assert_eq!(text_layout("a", &[0.0, 0.0], 0.02, 1000.0, true, true).0, format!("italic 700 20px {}", FONT));
+        assert_eq!(
+            text_layout("a", &[0.0, 0.0], 0.02, 1000.0, true, true).0,
+            format!("italic 700 20px {}", FONT)
+        );
         assert_eq!(measure_font(true, false), format!("700 100px {}", FONT));
         assert_eq!(lines[0], ("a".to_string(), 100.0, 200.0 + 12.5));
         assert_eq!(lines[1], ("bc".to_string(), 100.0, 200.0 + 37.5));
@@ -604,8 +680,13 @@ mod tests {
 
     #[test]
     fn bbox_pads_strokes_and_measures_text() {
-        assert_eq!(bbox(&[0.1, 0.2, 0.5, 0.3, 0.1, 0.5], 0.01, None, |_| 0.0), [0.1 - 0.01, 0.1 - 0.01, 0.3 + 0.01, 0.2 + 0.01]);
-        let b = bbox(&[0.1, 0.2, 0.5], 0.02, Some("ab\nabcd"), |s| s.len() as f64 * 50.0);
+        assert_eq!(
+            bbox(&[0.1, 0.2, 0.5, 0.3, 0.1, 0.5], 0.01, None, |_| 0.0),
+            [0.1 - 0.01, 0.1 - 0.01, 0.3 + 0.01, 0.2 + 0.01]
+        );
+        let b = bbox(&[0.1, 0.2, 0.5], 0.02, Some("ab\nabcd"), |s| {
+            s.len() as f64 * 50.0
+        });
         assert_eq!(b, [0.1, 0.2, 0.1 + 2.0 * 0.02, 0.2 + 2.0 * 1.25 * 0.02]);
     }
 
@@ -620,7 +701,10 @@ mod tests {
         assert_eq!(out.len() / 3, 1 + 2 * 50);
         assert_eq!(&out[out.len() - 3..], &[0.2, 0.0, 0.5]);
         // a repeated point is dropped, and fewer than three points come back as they were
-        assert_eq!(curve_through(&[0.0, 0.0, 0.3, 0.0, 0.0, 0.3, 1.0, 1.0, 0.3], 1000.0).len(), 9);
+        assert_eq!(
+            curve_through(&[0.0, 0.0, 0.3, 0.0, 0.0, 0.3, 1.0, 1.0, 0.3], 1000.0).len(),
+            9
+        );
     }
 
     #[test]
@@ -628,14 +712,21 @@ mod tests {
         let mut pts = vec![];
         for i in 0..40 {
             let wob = if i % 2 == 0 { 0.0005 } else { -0.0005 };
-            pts.extend_from_slice(&[i as f64 * 0.002, if i == 0 || i == 39 { 0.0 } else { wob }, 0.5]);
+            pts.extend_from_slice(&[
+                i as f64 * 0.002,
+                if i == 0 || i == 39 { 0.0 } else { wob },
+                0.5,
+            ]);
         }
         let out = steady(&pts, 1000.0);
         assert_eq!(&out[..2], &[0.0, 0.0]);
         assert_eq!(&out[out.len() - 3..out.len() - 1], &[0.078, 0.0]);
         let worst = out.chunks(3).map(|p| p[1].abs()).fold(0.0, f64::max);
         assert!(worst < 0.0003, "{worst}");
-        assert_eq!(steady(&[0.0, 0.0, 0.5, 1.0, 1.0, 0.5], 1000.0), vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5]);
+        assert_eq!(
+            steady(&[0.0, 0.0, 0.5, 1.0, 1.0, 0.5], 1000.0),
+            vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5]
+        );
     }
 
     #[test]
@@ -650,7 +741,10 @@ mod tests {
 
     #[test]
     fn pings() {
-        assert_eq!(ping_box(&[0.1, 0.5, 1.0, -0.2, 0.3, 1.0]), [-0.2, 0.3, 0.1, 0.5]);
+        assert_eq!(
+            ping_box(&[0.1, 0.5, 1.0, -0.2, 0.3, 1.0]),
+            [-0.2, 0.3, 0.1, 0.5]
+        );
         assert_eq!(ping_glow(0.0).0, 0.0);
         assert_eq!(ping_glow(1000.0).0, 1.0);
         assert!(ping_glow(5999.0).0 < 0.001);

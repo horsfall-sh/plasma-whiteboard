@@ -83,7 +83,9 @@ impl Grid {
         }
     }
     pub fn from_key(k: &str) -> Option<Grid> {
-        [Grid::Board, Grid::Show, Grid::Snap].into_iter().find(|g| g.key() == k)
+        [Grid::Board, Grid::Show, Grid::Snap]
+            .into_iter()
+            .find(|g| g.key() == k)
     }
 }
 
@@ -104,13 +106,26 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { vw: 1.0, vh: 1.0, bw: 1.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, dpr: 1.0, laid_out: false }
+        View {
+            vw: 1.0,
+            vh: 1.0,
+            bw: 1.0,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            dpr: 1.0,
+            laid_out: false,
+        }
     }
 }
 
 impl View {
     pub fn cur(&self) -> V {
-        V { z: self.zoom, x: self.pan_x, y: self.pan_y }
+        V {
+            z: self.zoom,
+            x: self.pan_x,
+            y: self.pan_y,
+        }
     }
     /// Board units across the window at zoom `z`.
     pub fn vis_w(&self, z: f64) -> f64 {
@@ -129,7 +144,10 @@ impl View {
     /// device px.
     pub fn layout(&mut self, inner_w: f64, inner_h: f64, device_pixel_ratio: f64) -> (u32, u32) {
         let (mut cx, cy) = if self.laid_out {
-            (self.pan_x + self.vis_w(self.zoom) / 2.0, self.pan_y + self.vis_h(self.zoom) / 2.0)
+            (
+                self.pan_x + self.vis_w(self.zoom) / 2.0,
+                self.pan_y + self.vis_h(self.zoom) / 2.0,
+            )
         } else {
             (0.5, ASPECT / 2.0)
         };
@@ -146,11 +164,28 @@ impl View {
         }
         self.laid_out = true;
         self.zoom = MAX_ZOOM.min(self.min_zoom().max(self.zoom));
-        self.pan_x = clamp_pan(cx - self.vis_w(self.zoom) / 2.0, self.vis_w(self.zoom), WX, WW);
-        self.pan_y = clamp_pan(cy - self.vis_h(self.zoom) / 2.0, self.vis_h(self.zoom), WY, WH);
-        let dpr = if device_pixel_ratio > 0.0 { device_pixel_ratio } else { 1.0 };
+        self.pan_x = clamp_pan(
+            cx - self.vis_w(self.zoom) / 2.0,
+            self.vis_w(self.zoom),
+            WX,
+            WW,
+        );
+        self.pan_y = clamp_pan(
+            cy - self.vis_h(self.zoom) / 2.0,
+            self.vis_h(self.zoom),
+            WY,
+            WH,
+        );
+        let dpr = if device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
         self.dpr = dpr.min(2.0);
-        (js_round(self.vw * self.dpr) as u32, js_round(self.vh * self.dpr) as u32)
+        (
+            js_round(self.vw * self.dpr) as u32,
+            js_round(self.vh * self.dpr) as u32,
+        )
     }
 
     /// `setView` without its side effects: clamp and store the view, and say whether it moved.
@@ -188,7 +223,10 @@ impl View {
         let pf = self.vw.min(self.vh / ASPECT) / self.bw;
         let (i, j) = self.page_at();
         if self.zoom == 1.0 && pf < 0.9 {
-            let (x, y) = (i + 0.5 - self.vis_w(pf) / 2.0, (j + 0.5) * ASPECT - self.vis_h(pf) / 2.0);
+            let (x, y) = (
+                i + 0.5 - self.vis_w(pf) / 2.0,
+                (j + 0.5) * ASPECT - self.vis_h(pf) / 2.0,
+            );
             self.set(pf, x, y)
         } else if self.zoom == 1.0 || (self.zoom < 1.0 && self.zoom > self.min_zoom() * 1.02) {
             self.set(self.min_zoom(), WX, WY)
@@ -200,8 +238,16 @@ impl View {
     /// `pageAt`: the page under the middle of the window, (column, row), each -1, 0 or 1.
     pub fn page_at(&self) -> (f64, f64) {
         (
-            clamp((self.pan_x + self.vis_w(self.zoom) / 2.0).floor(), -1.0, 1.0),
-            clamp(((self.pan_y + self.vis_h(self.zoom) / 2.0) / ASPECT).floor(), -1.0, 1.0),
+            clamp(
+                (self.pan_x + self.vis_w(self.zoom) / 2.0).floor(),
+                -1.0,
+                1.0,
+            ),
+            clamp(
+                ((self.pan_y + self.vis_h(self.zoom) / 2.0) / ASPECT).floor(),
+                -1.0,
+                1.0,
+            ),
         )
     }
 
@@ -209,7 +255,11 @@ impl View {
     pub fn go_page(&mut self, i: f64, j: f64) -> bool {
         let i = clamp(i, -1.0, 1.0);
         let j = clamp(j, -1.0, 1.0);
-        self.set(1.0, i + 0.5 - self.vis_w(1.0) / 2.0, (j + 0.5) * ASPECT - self.vis_h(1.0) / 2.0)
+        self.set(
+            1.0,
+            i + 0.5 - self.vis_w(1.0) / 2.0,
+            (j + 0.5) * ASPECT - self.vis_h(1.0) / 2.0,
+        )
     }
 
     /// `pageStep`: the arrows move a page at a time, or most of a screenful where a whole page
@@ -231,12 +281,20 @@ impl View {
     pub fn nav_to(&mut self, fx: f64, fy: f64) -> bool {
         let bx = WX + fx * WW;
         let by = WY + fy * WH;
-        self.set(self.zoom, bx - self.vis_w(self.zoom) / 2.0, by - self.vis_h(self.zoom) / 2.0)
+        self.set(
+            self.zoom,
+            bx - self.vis_w(self.zoom) / 2.0,
+            by - self.vis_h(self.zoom) / 2.0,
+        )
     }
 
     /// Centre the board point (cx, cy), at this zoom (`jumpToPing`).
     pub fn centre_on(&mut self, cx: f64, cy: f64) -> bool {
-        self.set(self.zoom, cx - self.vis_w(self.zoom) / 2.0, cy - self.vis_h(self.zoom) / 2.0)
+        self.set(
+            self.zoom,
+            cx - self.vis_w(self.zoom) / 2.0,
+            cy - self.vis_h(self.zoom) / 2.0,
+        )
     }
 
     /// `showZoom`: the zoom label, the arrows and the map.
@@ -268,21 +326,34 @@ impl View {
     /// `placePaper`: the paper element's box, CSS px.
     pub fn paper(&self) -> Rect {
         let k = self.bw * self.zoom;
-        Rect { left: (WX - self.pan_x) * k, top: (WY - self.pan_y) * k, width: WW * k, height: WH * k }
+        Rect {
+            left: (WX - self.pan_x) * k,
+            top: (WY - self.pan_y) * k,
+            width: WW * k,
+            height: WH * k,
+        }
     }
 
     /// The grid's step (board units) at this zoom: 1/40 of the board width, five times that
     /// when it would be under 6 CSS px on screen. Grid lines fall on whole multiples from 0.
     pub fn grid_step(&self) -> f64 {
         let s = GRID;
-        if s * self.bw * self.zoom < 6.0 { s * 5.0 } else { s }
+        if s * self.bw * self.zoom < 6.0 {
+            s * 5.0
+        } else {
+            s
+        }
     }
 
     /// The grid as CSS: (step px, x offset px, y offset px) inside the paper element.
     pub fn grid_css(&self) -> (f64, f64, f64) {
         let k = self.bw * self.zoom;
         let s = self.grid_step() * k;
-        ((s * 1000.0).round() / 1000.0, ((-WX * k) % s * 1000.0).round() / 1000.0, ((-WY * k) % s * 1000.0).round() / 1000.0)
+        (
+            (s * 1000.0).round() / 1000.0,
+            ((-WX * k) % s * 1000.0).round() / 1000.0,
+            ((-WY * k) % s * 1000.0).round() / 1000.0,
+        )
     }
 
     /// `setCtxView`: the canvas transform (a, b, c, d, e, f) that draws board px (board units
@@ -312,7 +383,10 @@ impl View {
     /// left, clamped to the surface.
     pub fn board_point(&self, dx: f64, dy: f64) -> (f64, f64) {
         let k = self.bw * self.zoom;
-        (clamp(self.pan_x + dx / k, WX, WX + WW), clamp(self.pan_y + dy / k, WY, WY + WH))
+        (
+            clamp(self.pan_x + dx / k, WX, WX + WW),
+            clamp(self.pan_y + dy / k, WY, WY + WH),
+        )
     }
 
     /// `offScreen`: the box [x0, y0, x1, y1] (board units) is wholly outside view `v`.
@@ -504,9 +578,23 @@ mod tests {
         let p = v.paper();
         assert_eq!((p.left, p.width), (-2000.0, 6000.0));
         v.dpr = 2.0;
-        assert_eq!(v.ctx_transform(V { z: 2.0, x: 0.1, y: 0.0 }), [4.0, 0.0, 0.0, 4.0, -400.0, -0.0]);
+        assert_eq!(
+            v.ctx_transform(V {
+                z: 2.0,
+                x: 0.1,
+                y: 0.0
+            }),
+            [4.0, 0.0, 0.0, 4.0, -400.0, -0.0]
+        );
         assert_eq!(v.stretch(v.cur()), "");
-        assert_eq!(v.stretch(V { z: 1.0, x: 0.1, y: 0.05 }), "translate(200px, 100px) scale(2)");
+        assert_eq!(
+            v.stretch(V {
+                z: 1.0,
+                x: 0.1,
+                y: 0.05
+            }),
+            "translate(200px, 100px) scale(2)"
+        );
     }
 
     #[test]
@@ -544,5 +632,4 @@ mod tests {
         assert_eq!(Grid::from_key("snap"), Some(Grid::Snap));
         assert_eq!(Grid::default().key(), "board");
     }
-
 }

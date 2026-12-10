@@ -14,8 +14,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wb_crumple::Sheet;
 use web_sys::{
-    CanvasRenderingContext2d, HtmlCanvasElement, WebGlBuffer, WebGlProgram, WebGlRenderingContext as Gl,
-    WebGlUniformLocation,
+    CanvasRenderingContext2d, HtmlCanvasElement, WebGlBuffer, WebGlProgram,
+    WebGlRenderingContext as Gl, WebGlUniformLocation,
 };
 
 const GRID_COLS: usize = 48;
@@ -27,7 +27,8 @@ const GUARD_MS: f64 = 1500.0;
 
 const VERTEX: &str = "attribute vec4 a; attribute vec2 uv; uniform float asp; varying vec2 v; varying float s;\
 void main(){ v = uv; s = a.w; gl_Position = vec4(a.x * 2.0 - 1.0, 1.0 - a.y / asp * 2.0, -a.z * 0.9, 1.0); }";
-const FRAGMENT: &str = "precision mediump float; uniform sampler2D tex; varying vec2 v; varying float s;\
+const FRAGMENT: &str =
+    "precision mediump float; uniform sampler2D tex; varying vec2 v; varying float s;\
 void main(){ gl_FragColor = vec4(texture2D(tex, v).rgb * s, 1.0); }";
 
 /// A picture of a sheet of paper to wrap round the mesh. Cheap to clone (a canvas handle).
@@ -39,17 +40,32 @@ pub struct Paper {
 /// The window, CSS px, as app.js keeps `vw` and `vh`.
 fn window_size() -> (f64, f64) {
     let w = web_sys::window().expect("a window");
-    let vw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
-    let vh = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+    let vw = w
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .max(1.0);
+    let vh = w
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .max(1.0);
     (vw, vh)
 }
 
 fn document() -> web_sys::Document {
-    web_sys::window().expect("a window").document().expect("a document")
+    web_sys::window()
+        .expect("a window")
+        .document()
+        .expect("a document")
 }
 
 fn now() -> f64 {
-    web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now())
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map_or(0.0, |p| p.now())
 }
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
@@ -60,12 +76,19 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
 /// window's shape.
 fn paper_canvas(base: &HtmlCanvasElement) -> (HtmlCanvasElement, CanvasRenderingContext2d) {
     let (vw, vh) = window_size();
-    let c: HtmlCanvasElement = document().create_element("canvas").expect("a canvas").unchecked_into();
+    let c: HtmlCanvasElement = document()
+        .create_element("canvas")
+        .expect("a canvas")
+        .unchecked_into();
     let w = base.width().min(MAX_W);
     c.set_width(w);
     c.set_height(((w as f64 * vh) / vw).round().max(1.0) as u32);
-    let ctx: CanvasRenderingContext2d =
-        c.get_context("2d").ok().flatten().expect("a 2D context").unchecked_into();
+    let ctx: CanvasRenderingContext2d = c
+        .get_context("2d")
+        .ok()
+        .flatten()
+        .expect("a 2D context")
+        .unchecked_into();
     ctx.set_fill_style_str("#fff");
     ctx.fill_rect(0.0, 0.0, c.width() as f64, c.height() as f64);
     (c, ctx)
@@ -99,7 +122,11 @@ fn gl_init(fx: &HtmlCanvasElement) -> Option<GlState> {
     for k in ["alpha", "antialias", "depth"] {
         js_sys::Reflect::set(&opts, &JsValue::from_str(k), &JsValue::TRUE).ok()?;
     }
-    let gl: Gl = fx.get_context_with_context_options("webgl", &opts).ok()??.dyn_into().ok()?;
+    let gl: Gl = fx
+        .get_context_with_context_options("webgl", &opts)
+        .ok()??
+        .dyn_into()
+        .ok()?;
     let sh = |ty: u32, src: &str| {
         let o = gl.create_shader(ty)?;
         gl.shader_source(&o, src);
@@ -110,7 +137,11 @@ fn gl_init(fx: &HtmlCanvasElement) -> Option<GlState> {
     gl.attach_shader(&prog, &sh(Gl::VERTEX_SHADER, VERTEX)?);
     gl.attach_shader(&prog, &sh(Gl::FRAGMENT_SHADER, FRAGMENT)?);
     gl.link_program(&prog);
-    if !gl.get_program_parameter(&prog, Gl::LINK_STATUS).as_bool().unwrap_or(false) {
+    if !gl
+        .get_program_parameter(&prog, Gl::LINK_STATUS)
+        .as_bool()
+        .unwrap_or(false)
+    {
         return None;
     }
     gl.use_program(Some(&prog));
@@ -159,7 +190,13 @@ fn gl_init(fx: &HtmlCanvasElement) -> Option<GlState> {
     gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
     gl.enable(Gl::DEPTH_TEST);
     gl.clear_color(0.0, 0.0, 0.0, 0.0);
-    Some(GlState { gl, pos, n, count: idx.len() as i32, asp })
+    Some(GlState {
+        gl,
+        pos,
+        n,
+        count: idx.len() as i32,
+        asp,
+    })
 }
 
 struct Play {
@@ -199,7 +236,11 @@ impl Fx {
     /// plays end at once.
     pub fn new(fx_canvas: HtmlCanvasElement) -> Fx {
         let calm = web_sys::window()
-            .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+            .and_then(|w| {
+                w.match_media("(prefers-reduced-motion: reduce)")
+                    .ok()
+                    .flatten()
+            })
             .is_some_and(|m| m.matches());
         Fx(Rc::new(RefCell::new(Inner {
             fx: fx_canvas,
@@ -217,7 +258,12 @@ impl Fx {
     /// The caller checks first, as app.js did, that the base is drawn at the current view and
     /// complete (`rv` is the view and `cursor == strokes.len()`), and otherwise calls
     /// [`Fx::paper_of_strokes`].
-    pub fn paper_of_screen(&self, base: &HtmlCanvasElement, ink: &HtmlCanvasElement, live: &HtmlCanvasElement) -> Paper {
+    pub fn paper_of_screen(
+        &self,
+        base: &HtmlCanvasElement,
+        ink: &HtmlCanvasElement,
+        live: &HtmlCanvasElement,
+    ) -> Paper {
         let (c, ctx) = paper_canvas(base);
         let (w, h) = (c.width() as f64, c.height() as f64);
         for cv in [base, ink, live] {
@@ -231,7 +277,11 @@ impl Fx {
     /// `k = width / vw * zoom`, then `setTransform(k, 0, 0, k, -panX * bw * k, -panY * bw * k)`,
     /// then `drawFull` for each item not on a hidden layer, and drew nothing for a board of more
     /// than 1500 items (plain paper). The edge is drawn after `draw`, with the transform reset.
-    pub fn paper_of_strokes(&self, base: &HtmlCanvasElement, draw: impl FnOnce(&CanvasRenderingContext2d, f64)) -> Paper {
+    pub fn paper_of_strokes(
+        &self,
+        base: &HtmlCanvasElement,
+        draw: impl FnOnce(&CanvasRenderingContext2d, f64),
+    ) -> Paper {
         let (c, ctx) = paper_canvas(base);
         draw(&ctx, c.width() as f64);
         edge(c, &ctx)
@@ -241,7 +291,12 @@ impl Fx {
     /// crumpling (reversed, unfolding) over `ms`. `done` runs when this play ends, at once if
     /// the animation cannot run here (no WebGL, reduced motion, a hidden page, an empty paper).
     pub fn play(&mut self, tex: Paper, reverse: bool, ms: f64, done: Option<Box<dyn FnOnce()>>) {
-        self.0.borrow_mut().queue.push_back(Play { tex, reverse, ms, done });
+        self.0.borrow_mut().queue.push_back(Play {
+            tex,
+            reverse,
+            ms,
+            done,
+        });
         if self.0.borrow().running.is_none() {
             self.next();
         }
@@ -268,9 +323,17 @@ impl Fx {
         let me = self.clone();
         let guard_cb = Closure::once_into_js(move || me.finish(id));
         let guard = w
-            .set_timeout_with_callback_and_timeout_and_arguments_0(guard_cb.unchecked_ref(), (play.ms + GUARD_MS) as i32)
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                guard_cb.unchecked_ref(),
+                (play.ms + GUARD_MS) as i32,
+            )
             .unwrap_or(0);
-        self.0.borrow_mut().running = Some(Running { id, done: play.done, guard, over: false });
+        self.0.borrow_mut().running = Some(Running {
+            id,
+            done: play.done,
+            guard,
+            over: false,
+        });
         if !self.begin(id, &play.tex, play.reverse, play.ms) {
             self.finish(id);
         }
@@ -294,7 +357,9 @@ impl Fx {
                 let g = gl_init(&s.fx);
                 s.gl = Some(g);
             }
-            let Some(Some(g)) = s.gl.as_ref() else { return false };
+            let Some(Some(g)) = s.gl.as_ref() else {
+                return false;
+            };
             let gl = g.gl.clone();
             let asp = g.asp.clone();
             let fx = s.fx.clone();
@@ -322,14 +387,20 @@ impl Fx {
                 Some(b) => {
                     let r = b.get_bounding_client_rect();
                     if r.width() != 0.0 {
-                        ((r.left() + r.width() / 2.0) / vw, (r.top() + r.height() / 2.0) / vw)
+                        (
+                            (r.left() + r.width() / 2.0) / vw,
+                            (r.top() + r.height() / 2.0) / vw,
+                        )
                     } else {
                         (0.06, 0.05)
                     }
                 }
                 None => (0.06, 0.05),
             };
-            sheet.set_target(clamp(tx, -0.05, 1.05) as f32, clamp(ty, -0.05, a + 0.05) as f32);
+            sheet.set_target(
+                clamp(tx, -0.05, 1.05) as f32,
+                clamp(ty, -0.05, a + 0.05) as f32,
+            );
             s.sheet = Some(sheet);
             fx.set_hidden(false);
         }

@@ -84,7 +84,10 @@ mod tests {
 
     #[test]
     fn no_relay_connection_until_share_is_confirmed() {
-        let mut p = Page { gate: ShareGate::default(), relay_calls: 0 };
+        let mut p = Page {
+            gate: ShareGate::default(),
+            relay_calls: 0,
+        };
         p.share_now();
         assert!(p.gate.is_open());
         assert_eq!(p.relay_calls, 0, "asking sends nothing");

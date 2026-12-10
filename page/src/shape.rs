@@ -117,12 +117,24 @@ pub struct Anchor {
 impl Anchor {
     fn from_value(v: &Value) -> Option<Anchor> {
         let s = v.get("s")?.as_u64().filter(|s| *s <= 3)? as u8;
-        let t = v.get("t")?.as_f64().filter(|t| t.is_finite())?.clamp(0.0, 1.0);
-        Some(Anchor { n: v.get("n")?.as_str()?.to_string(), s, t })
+        let t = v
+            .get("t")?
+            .as_f64()
+            .filter(|t| t.is_finite())?
+            .clamp(0.0, 1.0);
+        Some(Anchor {
+            n: v.get("n")?.as_str()?.to_string(),
+            s,
+            t,
+        })
     }
 
     fn to_json(&self) -> J {
-        J::obj([("n", J::str(&self.n)), ("s", J::Num(self.s as f64)), ("t", J::Num(self.t))])
+        J::obj([
+            ("n", J::str(&self.n)),
+            ("s", J::Num(self.s as f64)),
+            ("t", J::Num(self.t)),
+        ])
     }
 
     /// The same place on the shape, by value (sub-anchors are kept to 1/SUBS steps, so this
@@ -166,7 +178,9 @@ impl Dash {
         self.key().unwrap_or("solid")
     }
     pub fn from_menu_key(k: &str) -> Option<Dash> {
-        [Dash::Solid, Dash::Dash, Dash::Dot].into_iter().find(|d| d.menu_key() == k)
+        [Dash::Solid, Dash::Dash, Dash::Dot]
+            .into_iter()
+            .find(|d| d.menu_key() == k)
     }
 
     pub fn key(self) -> Option<&'static str> {
@@ -199,16 +213,31 @@ impl Style {
         let g: Vec<String> = v
             .get("g")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).take(MAX_GROUP_DEPTH).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .take(MAX_GROUP_DEPTH)
+                    .collect()
+            })
             .unwrap_or_default();
         let d = match v.get("d").and_then(Value::as_str) {
             Some("dash") => Dash::Dash,
             Some("dot") => Dash::Dot,
             _ => Dash::Solid,
         };
-        let fc = v.get("fc").and_then(Value::as_str).filter(|c| is_colour(c)).map(str::to_ascii_lowercase);
+        let fc = v
+            .get("fc")
+            .and_then(Value::as_str)
+            .filter(|c| is_colour(c))
+            .map(str::to_ascii_lowercase);
         let flag = |k| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-        Style { g, d, fc, b: flag("b"), i: flag("i") }
+        Style {
+            g,
+            d,
+            fc,
+            b: flag("b"),
+            i: flag("i"),
+        }
     }
 
     /// The outermost group, which a click selects.
@@ -229,7 +258,11 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
     let g = || ("g", J::Arr(st.g.iter().map(J::str).collect()));
     let mut f = match sh {
         Some(Shape::Box { kind, fill, n }) => {
-            let mut f = vec![("k", J::str(kind.key())), ("n", J::str(n)), ("f", J::Bool(*fill))];
+            let mut f = vec![
+                ("k", J::str(kind.key())),
+                ("n", J::str(n)),
+                ("f", J::Bool(*fill)),
+            ];
             if let Some(fc) = &st.fc {
                 f.push(("fc", J::str(fc)));
             }
@@ -279,8 +312,16 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
-    Box { kind: BoxKind, fill: bool, n: String },
-    Line { h: Heads, a: Option<Anchor>, b: Option<Anchor> },
+    Box {
+        kind: BoxKind,
+        fill: bool,
+        n: String,
+    },
+    Line {
+        h: Heads,
+        a: Option<Anchor>,
+        b: Option<Anchor>,
+    },
 }
 
 impl Shape {
@@ -297,7 +338,11 @@ impl Shape {
                     None => Some(None),
                     Some(e) => Anchor::from_value(e).map(Some),
                 };
-                Some(Shape::Line { h, a: end("a")?, b: end("b")? })
+                Some(Shape::Line {
+                    h,
+                    a: end("a")?,
+                    b: end("b")?,
+                })
             }
             k => Some(Shape::Box {
                 kind: BoxKind::from_key(k)?,
@@ -359,7 +404,10 @@ pub fn anchor_point(kind: BoxKind, bb: &[f64; 4], s: u8, t: f64) -> (f64, f64) {
         BoxKind::Ellipse => {
             // y grows downwards, so the top is at -pi/2 and clockwise is increasing angle
             let a = -FRAC_PI_2 + (s % 4) as f64 * FRAC_PI_2 + (t - 0.5) * FRAC_PI_2;
-            (cx + (x1 - x0) / 2.0 * a.cos(), cy + (y1 - y0) / 2.0 * a.sin())
+            (
+                cx + (x1 - x0) / 2.0 * a.cos(),
+                cy + (y1 - y0) / 2.0 * a.sin(),
+            )
         }
         BoxKind::Tri => {
             let (ap, br, bl) = ((cx, y0), (x1, y1), (x0, y1));
@@ -423,7 +471,10 @@ pub struct Scene {
 
 impl Scene {
     /// `hidden(item)` says whether the item is on a hidden layer.
-    pub fn build<'a>(items: impl IntoIterator<Item = &'a Item> + Clone, hidden: impl Fn(&Item) -> bool) -> Scene {
+    pub fn build<'a>(
+        items: impl IntoIterator<Item = &'a Item> + Clone,
+        hidden: impl Fn(&Item) -> bool,
+    ) -> Scene {
         let mut sc = Scene::default();
         // A name belongs to the layer that used it first (S1): another layer's box with the
         // same name is drawn but holds no arrows, so it cannot take over someone's lines.
@@ -466,7 +517,9 @@ impl Scene {
     /// [`Scene::resolve`], with the nodes `moved` gives standing where it says (a selection
     /// being dragged).
     pub fn resolve_in(&self, it: &Item, moved: impl Fn(&str) -> Option<Node>) -> Option<Seg> {
-        let Some(Shape::Line { h, a, b }) = &it.sh else { return None };
+        let Some(Shape::Line { h, a, b }) = &it.sh else {
+            return None;
+        };
         if it.pts.len() < 6 {
             return None;
         }
@@ -483,7 +536,13 @@ impl Scene {
         };
         let (ax, ay) = end(a, it.pts[0], it.pts[1])?;
         let (bx, by) = end(b, it.pts[3], it.pts[4])?;
-        Some(Seg { id: it.id.clone(), p: [ax, ay, bx, by], w: it.w, h: *h, ends: [a.clone(), b.clone()] })
+        Some(Seg {
+            id: it.id.clone(),
+            p: [ax, ay, bx, by],
+            w: it.w,
+            h: *h,
+            ends: [a.clone(), b.clone()],
+        })
     }
 
     pub fn seg(&self, id: &str) -> Option<&Seg> {
@@ -491,7 +550,13 @@ impl Scene {
     }
 
     /// The topmost shape within `near` (board units) of `(x, y)`, other than `except`.
-    pub fn top_node(&self, x: f64, y: f64, near: f64, except: Option<&str>) -> Option<(&str, &Node)> {
+    pub fn top_node(
+        &self,
+        x: f64,
+        y: f64,
+        near: f64,
+        except: Option<&str>,
+    ) -> Option<(&str, &Node)> {
         self.nodes
             .iter()
             .filter(|(n, _)| Some(n.as_str()) != except)
@@ -505,7 +570,9 @@ impl Scene {
 
     /// Whether any visible line is attached to node `n` (moving it means a full redraw).
     pub fn attached(&self, n: &str) -> bool {
-        self.segs.iter().any(|s| s.ends.iter().flatten().any(|e| e.n == n))
+        self.segs
+            .iter()
+            .any(|s| s.ends.iter().flatten().any(|e| e.n == n))
     }
 
     /// The crossings of line `id`: where it crosses a line below it, as distances (board
@@ -513,7 +580,9 @@ impl Scene {
     /// crossing is drawn once. This is where they are; [`Scene::hop`] says whether they are
     /// drawn.
     pub fn hops(&self, id: &str, bw: f64) -> Vec<f64> {
-        let Some(&i) = self.index.get(id) else { return vec![] };
+        let Some(&i) = self.index.get(id) else {
+            return vec![];
+        };
         let me = &self.segs[i];
         let [ax, ay, bx, by] = me.p;
         let len = (bx - ax).hypot(by - ay);
@@ -522,8 +591,16 @@ impl Scene {
         }
         let r = hop_r(me.w, bw) / bw;
         let (h0, h1) = (
-            if me.h.at_start() { head_len(me.w, bw) / bw } else { 0.0 },
-            if me.h.at_end() { head_len(me.w, bw) / bw } else { 0.0 },
+            if me.h.at_start() {
+                head_len(me.w, bw) / bw
+            } else {
+                0.0
+            },
+            if me.h.at_end() {
+                head_len(me.w, bw) / bw
+            } else {
+                0.0
+            },
         );
         let mut out: Vec<f64> = self.segs[..i]
             .iter()
@@ -548,13 +625,21 @@ impl Scene {
         let s = self.seg(id)?;
         let m = (head_len(s.w, bw).max(hop_r(s.w, bw)) + line_w(s.w, bw, 0.5)) / bw;
         let [ax, ay, bx, by] = s.p;
-        Some([ax.min(bx) - m, ay.min(by) - m, ax.max(bx) + m, ay.max(by) + m])
+        Some([
+            ax.min(bx) - m,
+            ay.min(by) - m,
+            ax.max(bx) + m,
+            ay.max(by) + m,
+        ])
     }
 }
 
 /// Two lines with an end on the same anchor meet there; that is not a crossing.
 fn shares_end(a: &Seg, b: &Seg) -> bool {
-    a.ends.iter().flatten().any(|x| b.ends.iter().flatten().any(|y| x.same(y)))
+    a.ends
+        .iter()
+        .flatten()
+        .any(|x| b.ends.iter().flatten().any(|y| x.same(y)))
 }
 
 /// Where segment `a` properly crosses segment `b`, as a fraction along `a`.
@@ -597,14 +682,38 @@ pub fn rgb(c: &str) -> Option<u32> {
 
 /// A shape: its outline, filled with its own colour when `fill`, or with `fc` (a bucket fill,
 /// which wins) under the outline.
-pub fn box_ops(kind: BoxKind, bb: &[f64; 4], fill: bool, fc: Option<&str>, d: Dash, w: f64, bw: f64) -> Vec<Op> {
+pub fn box_ops(
+    kind: BoxKind,
+    bb: &[f64; 4],
+    fill: bool,
+    fc: Option<&str>,
+    d: Dash,
+    w: f64,
+    bw: f64,
+) -> Vec<Op> {
     let [x0, y0, x1, y1] = bb.map(|v| v * bw);
     let lw = line_w(w, bw, 0.5);
     let mut o = vec![Op::LineWidth(lw), Op::Begin];
     match kind {
-        BoxKind::Rect => o.extend([Op::MoveTo(x0, y0), Op::LineTo(x1, y0), Op::LineTo(x1, y1), Op::LineTo(x0, y1), Op::Close]),
-        BoxKind::Ellipse => o.push(Op::Ellipse((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0)),
-        BoxKind::Tri => o.extend([Op::MoveTo((x0 + x1) / 2.0, y0), Op::LineTo(x1, y1), Op::LineTo(x0, y1), Op::Close]),
+        BoxKind::Rect => o.extend([
+            Op::MoveTo(x0, y0),
+            Op::LineTo(x1, y0),
+            Op::LineTo(x1, y1),
+            Op::LineTo(x0, y1),
+            Op::Close,
+        ]),
+        BoxKind::Ellipse => o.push(Op::Ellipse(
+            (x0 + x1) / 2.0,
+            (y0 + y1) / 2.0,
+            (x1 - x0) / 2.0,
+            (y1 - y0) / 2.0,
+        )),
+        BoxKind::Tri => o.extend([
+            Op::MoveTo((x0 + x1) / 2.0, y0),
+            Op::LineTo(x1, y1),
+            Op::LineTo(x0, y1),
+            Op::Close,
+        ]),
     }
     match fc.and_then(rgb) {
         Some(c) => o.push(Op::FillColor(c)),
@@ -637,7 +746,10 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
     let (dx, dy) = ((bx - ax) / len, (by - ay) / len);
     let hl = head_len(w, bw);
     // the stroke stops inside a head, so its round cap does not poke out of the tip
-    let (s0, s1) = (if h.at_start() { hl * 0.8 } else { 0.0 }, if h.at_end() { len - hl * 0.8 } else { len });
+    let (s0, s1) = (
+        if h.at_start() { hl * 0.8 } else { 0.0 },
+        if h.at_end() { len - hl * 0.8 } else { len },
+    );
     let at = |d: f64| (ax + dx * d, ay + dy * d);
     let (x, y) = at(s0);
     o.push(Op::MoveTo(x, y));
@@ -650,7 +762,8 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
         o.push(Op::LineTo(x, y));
         // up to the top and down again, level where it leaves the line, at the top and where
         // it comes back, so there is no corner anywhere
-        let ((ux, uy), (tx, ty), (vx, vy), (ex, ey)) = (at(d - r / 2.0), at(d), at(d + r / 2.0), at(d + r));
+        let ((ux, uy), (tx, ty), (vx, vy), (ex, ey)) =
+            (at(d - r / 2.0), at(d), at(d + r / 2.0), at(d + r));
         o.push(Op::Bezier(ux, uy, ux + px, uy + py, tx + px, ty + py));
         o.push(Op::Bezier(vx + px, vy + py, vx, vy, ex, ey));
     }
@@ -682,11 +795,29 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
 /// the scene does not show (an end on a hidden shape). `bb` is where it is, board units.
 pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f64; 4]>)> {
     match it.sh.as_ref()? {
-        Shape::Box { kind, fill, .. } => Some((box_ops(*kind, &norm_box(&it.pts)?, *fill, it.st.fc.as_deref(), it.st.d, it.w, bw), None)),
+        Shape::Box { kind, fill, .. } => Some((
+            box_ops(
+                *kind,
+                &norm_box(&it.pts)?,
+                *fill,
+                it.st.fc.as_deref(),
+                it.st.d,
+                it.w,
+                bw,
+            ),
+            None,
+        )),
         Shape::Line { .. } => {
             let s = scene.seg(&it.id)?;
-            let hops = if scene.hop { scene.hops(&it.id, bw) } else { vec![] };
-            Some((line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw), scene.bbox(&it.id, bw)))
+            let hops = if scene.hop {
+                scene.hops(&it.id, bw)
+            } else {
+                vec![]
+            };
+            Some((
+                line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw),
+                scene.bbox(&it.id, bw),
+            ))
         }
     }
 }
@@ -716,13 +847,25 @@ pub fn anchors(nd: &Node, expanded: Option<u8>) -> Vec<(u8, f64, (f64, f64))> {
 ///
 /// A-185: a corner snaps from the full distance on an expanded side as well. Only that side's
 /// sub-anchors, which sit closer together, use the shorter one.
-pub fn snap(nd: &Node, expanded: Option<u8>, x: f64, y: f64, snap: f64, sub_snap: f64, grab_inside: bool) -> Option<(u8, f64)> {
+pub fn snap(
+    nd: &Node,
+    expanded: Option<u8>,
+    x: f64,
+    y: f64,
+    snap: f64,
+    sub_snap: f64,
+    grab_inside: bool,
+) -> Option<(u8, f64)> {
     let [x0, y0, x1, y1] = nd.bb;
     let inside = grab_inside && x >= x0 && x <= x1 && y >= y0 && y <= y1;
     let mut best: Option<(f64, u8, f64)> = None;
     for (s, t, (ax, ay)) in anchors(nd, expanded) {
         let d = (ax - x).hypot(ay - y);
-        let lim = if expanded == Some(s) && t > 0.0 { sub_snap } else { snap };
+        let lim = if expanded == Some(s) && t > 0.0 {
+            sub_snap
+        } else {
+            snap
+        };
         if (inside || d <= lim) && best.is_none_or(|b| d < b.0) {
             best = Some((d, s, t));
         }
@@ -742,7 +885,10 @@ pub struct Hover {
 impl Hover {
     /// The expanded side of node `n`, if any.
     pub fn side_of(&self, n: &str) -> Option<u8> {
-        self.expanded.as_ref().filter(|(e, _)| e == n).map(|(_, s)| *s)
+        self.expanded
+            .as_ref()
+            .filter(|(e, _)| e == n)
+            .map(|(_, s)| *s)
     }
 
     /// The end moved to `(x, y)` at `now`; `on` is the anchor it is on now, if any. Rest on a
@@ -755,7 +901,9 @@ impl Hover {
         if self.expanded.as_ref().is_some_and(|(e, _)| e != n) {
             self.expanded = None;
         }
-        let mid = on.filter(|(s, t)| (t - 0.5).abs() < 1e-9 && self.side_of(n) != Some(*s)).map(|(s, _)| s);
+        let mid = on
+            .filter(|(s, t)| (t - 0.5).abs() < 1e-9 && self.side_of(n) != Some(*s))
+            .map(|(s, _)| s);
         match (&self.dwell, mid) {
             (Some((dn, ds, _)), Some(s)) if dn == n && *ds == s => {} // still resting
             (Some((dn, ds, since)), _) => {
@@ -776,7 +924,17 @@ mod tests {
     use serde_json::json;
 
     fn item(id: &str, pts: Vec<f64>, sh: Value) -> Item {
-        Item { id: id.into(), l: Some(1), q: None, c: "#111111".into(), w: 0.004, pts, txt: None, sh: Shape::from_value(&sh), st: Default::default() }
+        Item {
+            id: id.into(),
+            l: Some(1),
+            q: None,
+            c: "#111111".into(),
+            w: 0.004,
+            pts,
+            txt: None,
+            sh: Shape::from_value(&sh),
+            st: Default::default(),
+        }
     }
 
     #[test]
@@ -790,21 +948,47 @@ mod tests {
             json!({"k": "line", "h": "start", "b": {"n": "nB", "s": 0, "t": 0.0625}}),
         ] {
             let sh = Shape::from_value(&v).expect("reads");
-            assert_eq!(serde_json::from_str::<Value>(&sh.to_json().stringify()).unwrap(), v);
+            assert_eq!(
+                serde_json::from_str::<Value>(&sh.to_json().stringify()).unwrap(),
+                v
+            );
         }
         // defaults: an outline, a head at the end
-        assert_eq!(Shape::from_value(&json!({"k": "rect", "n": "a"})), Some(Shape::Box { kind: BoxKind::Rect, fill: false, n: "a".into() }));
-        assert_eq!(Shape::from_value(&json!({"k": "line"})), Some(Shape::Line { h: Heads::End, a: None, b: None }));
+        assert_eq!(
+            Shape::from_value(&json!({"k": "rect", "n": "a"})),
+            Some(Shape::Box {
+                kind: BoxKind::Rect,
+                fill: false,
+                n: "a".into()
+            })
+        );
+        assert_eq!(
+            Shape::from_value(&json!({"k": "line"})),
+            Some(Shape::Line {
+                h: Heads::End,
+                a: None,
+                b: None
+            })
+        );
         assert_eq!(Shape::from_value(&json!({"k": "star", "n": "a"})), None);
-        assert_eq!(Shape::from_value(&json!({"k": "line", "a": {"n": "a", "s": 9, "t": 0.5}})), None);
+        assert_eq!(
+            Shape::from_value(&json!({"k": "line", "a": {"n": "a", "s": 9, "t": 0.5}})),
+            None
+        );
     }
 
     #[test]
     fn styles_and_groups_round_trip_in_the_relays_canonical_form() {
         let st = |v: &Value| Style::from_value(Some(v));
         for (v, text) in [
-            (json!({"k": "rect", "n": "nA", "f": true, "fc": "#aabbcc", "d": "dot", "g": ["G1", "G2"]}), false),
-            (json!({"k": "line", "h": "end", "a": {"n": "nA", "s": 0, "t": 0}, "d": "dash"}), false),
+            (
+                json!({"k": "rect", "n": "nA", "f": true, "fc": "#aabbcc", "d": "dot", "g": ["G1", "G2"]}),
+                false,
+            ),
+            (
+                json!({"k": "line", "h": "end", "a": {"n": "nA", "s": 0, "t": 0}, "d": "dash"}),
+                false,
+            ),
             (json!({"k": "text", "b": true, "g": ["G1"]}), true),
             (json!({"k": "text", "i": true}), true),
             (json!({"k": "ink", "g": ["G1"]}), false),
@@ -816,24 +1000,59 @@ mod tests {
         assert!(sh_json(None, &Style::default(), true).is_none());
         assert!(sh_json(None, &Style::default(), false).is_none());
         // read leniently: a bad colour or dash is left at the default
-        assert_eq!(st(&json!({"k": "rect", "n": "a", "fc": "red", "d": "wavy"})), Style::default());
+        assert_eq!(
+            st(&json!({"k": "rect", "n": "a", "fc": "red", "d": "wavy"})),
+            Style::default()
+        );
         assert_eq!(st(&json!({"fc": "#ABCDEF"})).fc.as_deref(), Some("#abcdef"));
     }
 
     #[test]
     fn a_node_name_belongs_to_the_layer_that_used_it_first() {
         let on = |l, it: Item| Item { l: Some(l), ..it };
-        let a = on(1, item("a1", vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5], json!({"k": "rect", "n": "A"})));
+        let a = on(
+            1,
+            item(
+                "a1",
+                vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5],
+                json!({"k": "rect", "n": "A"}),
+            ),
+        );
         // another contributor's box with the same name, drawn later and elsewhere
-        let b = on(2, item("b1", vec![5.0, 5.0, 0.5, 6.0, 6.0, 0.5], json!({"k": "rect", "n": "A"})));
-        let l = on(2, item("l1", vec![0.0, 0.0, 0.5, 9.0, 9.0, 0.5], json!({"k": "line", "a": {"n": "A", "s": 1, "t": 0.5}})));
+        let b = on(
+            2,
+            item(
+                "b1",
+                vec![5.0, 5.0, 0.5, 6.0, 6.0, 0.5],
+                json!({"k": "rect", "n": "A"}),
+            ),
+        );
+        let l = on(
+            2,
+            item(
+                "l1",
+                vec![0.0, 0.0, 0.5, 9.0, 9.0, 0.5],
+                json!({"k": "line", "a": {"n": "A", "s": 1, "t": 0.5}}),
+            ),
+        );
         let sc = Scene::build([&a, &b, &l], |_| false);
-        assert_eq!(sc.seg("l1").unwrap().p[..2], [1.0, 0.5], "the line stays on the first layer's box");
+        assert_eq!(
+            sc.seg("l1").unwrap().p[..2],
+            [1.0, 0.5],
+            "the line stays on the first layer's box"
+        );
         // and while that layer is hidden, its name stays its own: the line hides with it
         let sc = Scene::build([&a, &b, &l], |it| it.l == Some(1));
         assert!(sc.seg("l1").is_none());
         // the owner moving its box (a later item, same layer, same name) is followed
-        let a2 = on(1, item("a2", vec![2.0, 0.0, 0.5, 3.0, 1.0, 0.5], json!({"k": "rect", "n": "A"})));
+        let a2 = on(
+            1,
+            item(
+                "a2",
+                vec![2.0, 0.0, 0.5, 3.0, 1.0, 0.5],
+                json!({"k": "rect", "n": "A"}),
+            ),
+        );
         let sc = Scene::build([&a, &b, &a2, &l], |_| false);
         assert_eq!(sc.seg("l1").unwrap().p[..2], [3.0, 0.5]);
     }
@@ -850,28 +1069,67 @@ mod tests {
         // moved and stretched, the same anchor is at the same relative place
         let moved = [1.0, 1.0, 5.0, 3.0];
         assert_eq!(anchor_point(BoxKind::Rect, &moved, 2, 0.25), (4.0, 3.0));
-        assert_eq!(anchors(&Node { kind: BoxKind::Tri, bb }, None).len(), 3 + 3);
-        assert_eq!(anchors(&Node { kind: BoxKind::Rect, bb }, Some(2)).len(), 4 + 3 + 15);
+        assert_eq!(
+            anchors(
+                &Node {
+                    kind: BoxKind::Tri,
+                    bb
+                },
+                None
+            )
+            .len(),
+            3 + 3
+        );
+        assert_eq!(
+            anchors(
+                &Node {
+                    kind: BoxKind::Rect,
+                    bb
+                },
+                Some(2)
+            )
+            .len(),
+            4 + 3 + 15
+        );
     }
 
     #[test]
     fn a_line_follows_its_shapes_and_a_free_end_stays_put() {
-        let a = item("a1", vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5], json!({"k": "rect", "n": "A"}));
-        let b = item("b1", vec![3.0, 0.0, 0.5, 4.0, 1.0, 0.5], json!({"k": "ellipse", "n": "B"}));
+        let a = item(
+            "a1",
+            vec![0.0, 0.0, 0.5, 1.0, 1.0, 0.5],
+            json!({"k": "rect", "n": "A"}),
+        );
+        let b = item(
+            "b1",
+            vec![3.0, 0.0, 0.5, 4.0, 1.0, 0.5],
+            json!({"k": "ellipse", "n": "B"}),
+        );
         let l = item(
             "l1",
             vec![1.0, 0.5, 0.5, 3.0, 0.5, 0.5],
             json!({"k": "line", "a": {"n": "A", "s": 1, "t": 0.5}, "b": {"n": "B", "s": 3, "t": 0.5}}),
         );
-        let free = item("l2", vec![9.0, 9.0, 0.5, 8.0, 8.0, 0.5], json!({"k": "line", "a": {"n": "A", "s": 2, "t": 0.5}}));
+        let free = item(
+            "l2",
+            vec![9.0, 9.0, 0.5, 8.0, 8.0, 0.5],
+            json!({"k": "line", "a": {"n": "A", "s": 2, "t": 0.5}}),
+        );
         let near = |p: [f64; 4], q: [f64; 4]| p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-9);
         let sc = Scene::build([&a, &b, &l, &free], |_| false);
         assert!(near(sc.seg("l1").unwrap().p, [1.0, 0.5, 3.0, 0.5]));
         // B moves (an undo and a new item with the same node): the line's end goes with it
-        let b2 = item("b2", vec![3.0, 2.0, 0.5, 4.0, 4.0, 0.5], json!({"k": "ellipse", "n": "B"}));
+        let b2 = item(
+            "b2",
+            vec![3.0, 2.0, 0.5, 4.0, 4.0, 0.5],
+            json!({"k": "ellipse", "n": "B"}),
+        );
         let sc = Scene::build([&a, &l, &free, &b2], |_| false);
         let p = sc.seg("l1").unwrap().p;
-        assert!((p[2] - 3.0).abs() < 1e-12 && (p[3] - 3.0).abs() < 1e-12, "{p:?}");
+        assert!(
+            (p[2] - 3.0).abs() < 1e-12 && (p[3] - 3.0).abs() < 1e-12,
+            "{p:?}"
+        );
         assert_eq!(sc.seg("l2").unwrap().p, [0.5, 1.0, 8.0, 8.0]);
         assert!(sc.attached("B") && sc.attached("A") && !sc.attached("C"));
         // a shape on a hidden layer hides its lines; an erased one leaves the drawn end
@@ -883,26 +1141,63 @@ mod tests {
 
     #[test]
     fn crossing_lines_ripple_once_on_the_upper_one_and_only_when_the_viewer_asks() {
-        let h = item("h", vec![0.0, 0.5, 0.5, 1.0, 0.5, 0.5], json!({"k": "line", "h": "none"}));
-        let v = item("v", vec![0.5, 0.0, 0.5, 0.5, 1.0, 0.5], json!({"k": "line", "h": "none"}));
+        let h = item(
+            "h",
+            vec![0.0, 0.5, 0.5, 1.0, 0.5, 0.5],
+            json!({"k": "line", "h": "none"}),
+        );
+        let v = item(
+            "v",
+            vec![0.5, 0.0, 0.5, 0.5, 1.0, 0.5],
+            json!({"k": "line", "h": "none"}),
+        );
         let mut sc = Scene::build([&h, &v], |_| false);
         let bw = 1000.0;
         assert!(sc.hops("h", bw).is_empty());
         assert_eq!(sc.hops("v", bw), vec![0.5]);
-        let curves = |sc: &Scene, it: &Item| item_ops(it, sc, bw).unwrap().0.iter().filter(|o| matches!(o, Op::Bezier(..))).count();
+        let curves = |sc: &Scene, it: &Item| {
+            item_ops(it, sc, bw)
+                .unwrap()
+                .0
+                .iter()
+                .filter(|o| matches!(o, Op::Bezier(..)))
+                .count()
+        };
         // off until the viewer turns it on (A-185): a crossing is two plain lines
         assert!(!sc.hop, "a fresh scene draws no ripple");
         assert_eq!((curves(&sc, &h), curves(&sc, &v)), (0, 0));
         let plain = item_ops(&v, &sc, bw).unwrap();
-        assert_eq!(plain.0, line_ops(&[0.5, 0.0, 0.5, 1.0], v.w, Heads::None, &[], Dash::Solid, bw));
+        assert_eq!(
+            plain.0,
+            line_ops(
+                &[0.5, 0.0, 0.5, 1.0],
+                v.w,
+                Heads::None,
+                &[],
+                Dash::Solid,
+                bw
+            )
+        );
         // on: the upper line alone ripples, with one rise and one fall, and its box is the same
         sc.hop = true;
         assert_eq!((curves(&sc, &h), curves(&sc, &v)), (0, 2));
         assert_eq!(item_ops(&v, &sc, bw).unwrap().1, plain.1);
         // lines that meet at a shared anchor do not ripple
-        let r = item("r", vec![0.4, 0.4, 0.5, 0.6, 0.6, 0.5], json!({"k": "rect", "n": "R"}));
-        let x = item("x", vec![0.0, 0.0, 0.5, 0.5, 0.4, 0.5], json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}));
-        let y = item("y", vec![1.0, 0.0, 0.5, 0.5, 0.4, 0.5], json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}));
+        let r = item(
+            "r",
+            vec![0.4, 0.4, 0.5, 0.6, 0.6, 0.5],
+            json!({"k": "rect", "n": "R"}),
+        );
+        let x = item(
+            "x",
+            vec![0.0, 0.0, 0.5, 0.5, 0.4, 0.5],
+            json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}),
+        );
+        let y = item(
+            "y",
+            vec![1.0, 0.0, 0.5, 0.5, 0.4, 0.5],
+            json!({"k": "line", "b": {"n": "R", "s": 0, "t": 0.5}}),
+        );
         let sc = Scene::build([&r, &x, &y], |_| false);
         assert!(sc.hops("y", bw).is_empty());
     }
@@ -917,13 +1212,26 @@ mod tests {
         // the bubble rose a whole `hop_r`; the ripple stays under half of that at any thickness
         for w in [0.0005, 0.002, 0.004, 0.02, 0.2] {
             assert!(ripple_h(w, bw) < hop_r(w, bw) / 2.0, "{w}");
-            assert!(ripple_h(w, bw) > line_w(w, bw, 0.5) / 2.0, "it clears the line's own edge, so it shows: {w}");
+            assert!(
+                ripple_h(w, bw) > line_w(w, bw, 0.5) / 2.0,
+                "it clears the line's own edge, so it shows: {w}"
+            );
         }
         // a line running left to right, crossed at its middle: the wave rises towards the top.
         // No corner anywhere: each control point is level with the end it belongs to, so the
         // wave leaves and rejoins along the line and is level at its top.
-        let o = line_ops(&[0.0, 0.5, 1.0, 0.5], w, Heads::None, &[0.5], Dash::Solid, bw);
-        let i = o.iter().position(|op| matches!(op, Op::Bezier(..))).expect("a ripple");
+        let o = line_ops(
+            &[0.0, 0.5, 1.0, 0.5],
+            w,
+            Heads::None,
+            &[0.5],
+            Dash::Solid,
+            bw,
+        );
+        let i = o
+            .iter()
+            .position(|op| matches!(op, Op::Bezier(..)))
+            .expect("a ripple");
         assert_eq!(
             o[i - 2..i + 3],
             [
@@ -934,13 +1242,29 @@ mod tests {
                 Op::LineTo(1000.0, 500.0),
             ]
         );
-        assert_eq!(o.iter().filter(|op| matches!(op, Op::Bezier(..))).count(), 2);
+        assert_eq!(
+            o.iter().filter(|op| matches!(op, Op::Bezier(..))).count(),
+            2
+        );
         // a line running down ripples to its right, and two crossings make two ripples
-        let o = line_ops(&[0.5, 0.0, 0.5, 1.0], w, Heads::None, &[0.25, 0.75], Dash::Solid, bw);
+        let o = line_ops(
+            &[0.5, 0.0, 0.5, 1.0],
+            w,
+            Heads::None,
+            &[0.25, 0.75],
+            Dash::Solid,
+            bw,
+        );
         let waves: Vec<&Op> = o.iter().filter(|op| matches!(op, Op::Bezier(..))).collect();
         assert_eq!(waves.len(), 4);
-        assert_eq!(*waves[0], Op::Bezier(500.0, 244.5, 504.5, 244.5, 504.5, 250.0));
-        assert_eq!(*waves[3], Op::Bezier(504.5, 755.5, 500.0, 755.5, 500.0, 761.0));
+        assert_eq!(
+            *waves[0],
+            Op::Bezier(500.0, 244.5, 504.5, 244.5, 504.5, 250.0)
+        );
+        assert_eq!(
+            *waves[3],
+            Op::Bezier(504.5, 755.5, 500.0, 755.5, 500.0, 761.0)
+        );
         // none without a crossing
         let o = line_ops(&[0.0, 0.5, 1.0, 0.5], w, Heads::None, &[], Dash::Solid, bw);
         assert!(!o.iter().any(|op| matches!(op, Op::Bezier(..))));
@@ -960,8 +1284,14 @@ mod tests {
         assert_eq!(h.expanded, Some(("A".into(), 1)));
         assert_eq!(h.side_of("A"), Some(1));
         // the sub-anchors snap; another shape resets it
-        let nd = Node { kind: BoxKind::Rect, bb: [0.0, 0.0, 1.0, 1.0] };
-        assert_eq!(snap(&nd, Some(1), 1.0, 0.25, 0.1, 0.05, false), Some((1, 0.25)));
+        let nd = Node {
+            kind: BoxKind::Rect,
+            bb: [0.0, 0.0, 1.0, 1.0],
+        };
+        assert_eq!(
+            snap(&nd, Some(1), 1.0, 0.25, 0.1, 0.05, false),
+            Some((1, 0.25))
+        );
         h.step(None, None, 2900.0);
         assert_eq!(h, Hover::default());
     }
@@ -969,13 +1299,29 @@ mod tests {
     fn dashes_and_dots_keep_the_same_gap_at_any_thickness() {
         let bw = 1000.0;
         let pat = |ops: &[Op]| {
-            let lw = ops.iter().find_map(|o| if let Op::LineWidth(w) = o { Some(*w) } else { None }).unwrap();
-            let d = ops.iter().find_map(|o| if let Op::Dash(a, g) = o { Some((*a, *g)) } else { None });
+            let lw = ops
+                .iter()
+                .find_map(|o| {
+                    if let Op::LineWidth(w) = o {
+                        Some(*w)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let d = ops.iter().find_map(|o| {
+                if let Op::Dash(a, g) = o {
+                    Some((*a, *g))
+                } else {
+                    None
+                }
+            });
             (lw, d)
         };
         let p = [0.1, 0.1, 0.5, 0.1];
         let mut gaps = vec![];
-        for w in [0.002, 0.009] { // the small and large pens
+        for w in [0.002, 0.009] {
+            // the small and large pens
             let (lw, d) = pat(&line_ops(&p, w, Heads::None, &[], Dash::Dash, bw));
             let (a, g) = d.unwrap();
             // a round cap adds lw/2 at each end: what shows is dash a + lw, gap g - lw
@@ -986,13 +1332,32 @@ mod tests {
             assert_eq!(a, 0.0, "a dot is a round cap");
             assert!((g - lw - DOT_GAP * bw).abs() < 1e-9);
             // a dashed box: dashed outline, solid again after it
-            let ops = box_ops(BoxKind::Rect, &[0.1, 0.1, 0.3, 0.3], false, None, Dash::Dash, w, bw);
+            let ops = box_ops(
+                BoxKind::Rect,
+                &[0.1, 0.1, 0.3, 0.3],
+                false,
+                None,
+                Dash::Dash,
+                w,
+                bw,
+            );
             let n = ops.len();
             let (a, g) = Dash::Dash.pattern(lw, bw).unwrap();
-            assert_eq!(&ops[n - 3..], &[Op::Dash(a, g), Op::Stroke, Op::Dash(0.0, 0.0)][..]);
+            assert_eq!(
+                &ops[n - 3..],
+                &[Op::Dash(a, g), Op::Stroke, Op::Dash(0.0, 0.0)][..]
+            );
         }
-        assert!((gaps[0] - gaps[1]).abs() < 1e-9 && (gaps[0] - DASH_GAP * bw).abs() < 1e-9, "{gaps:?}");
-        assert!(pat(&line_ops(&p, 0.004, Heads::End, &[], Dash::Solid, bw)).1.is_none(), "solid sets no dash");
+        assert!(
+            (gaps[0] - gaps[1]).abs() < 1e-9 && (gaps[0] - DASH_GAP * bw).abs() < 1e-9,
+            "{gaps:?}"
+        );
+        assert!(
+            pat(&line_ops(&p, 0.004, Heads::End, &[], Dash::Solid, bw))
+                .1
+                .is_none(),
+            "solid sets no dash"
+        );
         // the heads are drawn after the dash is cleared
         let ops = line_ops(&p, 0.004, Heads::End, &[], Dash::Dot, bw);
         let clear = ops.iter().position(|o| *o == Op::Dash(0.0, 0.0)).unwrap();
@@ -1002,7 +1367,12 @@ mod tests {
     #[test]
     fn corners_are_anchors_as_well_as_the_side_middles() {
         let bb = [0.0, 0.0, 2.0, 1.0];
-        let of = |kind| anchors(&Node { kind, bb }, None).into_iter().map(|(s, t, p)| ((s, t), p)).collect::<Vec<_>>();
+        let of = |kind| {
+            anchors(&Node { kind, bb }, None)
+                .into_iter()
+                .map(|(s, t, p)| ((s, t), p))
+                .collect::<Vec<_>>()
+        };
         // a square: each side's corner and then its middle, clockwise from the top left
         assert_eq!(
             of(BoxKind::Rect),
@@ -1020,26 +1390,50 @@ mod tests {
         // a triangle: its top, then the two ends of its base
         assert_eq!(
             of(BoxKind::Tri),
-            [((0, 0.0), (1.0, 0.0)), ((0, 0.5), (1.5, 0.5)), ((1, 0.0), (2.0, 1.0)), ((1, 0.5), (1.0, 1.0)), ((2, 0.0), (0.0, 1.0)), ((2, 0.5), (0.5, 0.5))]
+            [
+                ((0, 0.0), (1.0, 0.0)),
+                ((0, 0.5), (1.5, 0.5)),
+                ((1, 0.0), (2.0, 1.0)),
+                ((1, 0.5), (1.0, 1.0)),
+                ((2, 0.0), (0.0, 1.0)),
+                ((2, 0.5), (0.5, 0.5))
+            ]
         );
         // a circle has no corners: the four points on its diagonals stand in, between the middles
         let e = of(BoxKind::Ellipse);
         assert_eq!(e.len(), 8);
         let r = std::f64::consts::FRAC_1_SQRT_2;
-        for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+        for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
             let ((s, t), (x, y)) = e[2 * k];
             assert_eq!((s, t), (k as u8, 0.0));
-            assert!((x - (1.0 + dx * r)).abs() < 1e-12 && (y - (0.5 + dy * 0.5 * r)).abs() < 1e-12, "{k}: {x} {y}");
+            assert!(
+                (x - (1.0 + dx * r)).abs() < 1e-12 && (y - (0.5 + dy * 0.5 * r)).abs() < 1e-12,
+                "{k}: {x} {y}"
+            );
         }
         // no two anchors of a shape share a point: each corner is offered by one side only
         for kind in [BoxKind::Rect, BoxKind::Tri, BoxKind::Ellipse] {
             let a = of(kind);
             for (i, (_, p)) in a.iter().enumerate() {
-                assert!(a[..i].iter().all(|(_, q)| (p.0 - q.0).hypot(p.1 - q.1) > 1e-6), "{kind:?} {i}");
+                assert!(
+                    a[..i]
+                        .iter()
+                        .all(|(_, q)| (p.0 - q.0).hypot(p.1 - q.1) > 1e-6),
+                    "{kind:?} {i}"
+                );
             }
         }
         // an expanded side keeps its corner and adds the 15 in between; the other sides stay as they were
-        let open = anchors(&Node { kind: BoxKind::Rect, bb }, Some(1));
+        let open = anchors(
+            &Node {
+                kind: BoxKind::Rect,
+                bb,
+            },
+            Some(1),
+        );
         assert_eq!(open.len(), 4 + 3 + 15);
         assert_eq!(open.iter().filter(|(s, _, _)| *s == 1).count(), 16);
         assert_eq!(open[2], (1, 0.0, (2.0, 0.0)));
@@ -1047,7 +1441,10 @@ mod tests {
 
     #[test]
     fn a_corner_snaps_like_a_middle_and_keeps_its_reach_on_an_expanded_side() {
-        let nd = Node { kind: BoxKind::Rect, bb: [0.0, 0.0, 1.0, 1.0] };
+        let nd = Node {
+            kind: BoxKind::Rect,
+            bb: [0.0, 0.0, 1.0, 1.0],
+        };
         let at = |exp, x, y, inside| snap(&nd, exp, x, y, 0.1, 0.05, inside);
         // just outside the top right corner, and too far from it
         assert_eq!(at(None, 1.04, -0.03, false), Some((1, 0.0)));
@@ -1072,19 +1469,37 @@ mod tests {
 
     #[test]
     fn a_line_on_a_corner_stays_on_that_corner_when_its_shape_moves() {
-        let a = item("a1", vec![0.0, 0.0, 0.5, 2.0, 1.0, 0.5], json!({"k": "rect", "n": "A"}));
-        let t = item("t1", vec![4.0, 0.0, 0.5, 6.0, 2.0, 0.5], json!({"k": "tri", "n": "T"}));
+        let a = item(
+            "a1",
+            vec![0.0, 0.0, 0.5, 2.0, 1.0, 0.5],
+            json!({"k": "rect", "n": "A"}),
+        );
+        let t = item(
+            "t1",
+            vec![4.0, 0.0, 0.5, 6.0, 2.0, 0.5],
+            json!({"k": "tri", "n": "T"}),
+        );
         let v = json!({"k": "line", "h": "end", "a": {"n": "A", "s": 2, "t": 0}, "b": {"n": "T", "s": 0, "t": 0}});
         let l = item("l1", vec![2.0, 1.0, 0.5, 5.0, 0.0, 0.5], v.clone());
         // the wire keeps a corner as t 0, as it always could
-        assert_eq!(serde_json::from_str::<Value>(&l.sh.as_ref().unwrap().to_json().stringify()).unwrap(), v);
+        assert_eq!(
+            serde_json::from_str::<Value>(&l.sh.as_ref().unwrap().to_json().stringify()).unwrap(),
+            v
+        );
         let sc = Scene::build([&a, &t, &l], |_| false);
         assert_eq!(sc.seg("l1").unwrap().p, [2.0, 1.0, 5.0, 0.0]);
         // both shapes move and change size: the ends are on the same corners
-        let a2 = item("a2", vec![1.0, 1.0, 0.5, 2.0, 4.0, 0.5], json!({"k": "rect", "n": "A"}));
-        let t2 = item("t2", vec![4.0, 3.0, 0.5, 8.0, 4.0, 0.5], json!({"k": "tri", "n": "T"}));
+        let a2 = item(
+            "a2",
+            vec![1.0, 1.0, 0.5, 2.0, 4.0, 0.5],
+            json!({"k": "rect", "n": "A"}),
+        );
+        let t2 = item(
+            "t2",
+            vec![4.0, 3.0, 0.5, 8.0, 4.0, 0.5],
+            json!({"k": "tri", "n": "T"}),
+        );
         let sc = Scene::build([&l, &a2, &t2], |_| false);
         assert_eq!(sc.seg("l1").unwrap().p, [2.0, 4.0, 6.0, 3.0]);
     }
-
 }

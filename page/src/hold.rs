@@ -14,7 +14,11 @@ pub const HOLD_MS: i32 = 400;
 pub const SLOP: f64 = 10.0;
 
 /// The toolbar buttons that show options when held, and the menu each one opens.
-pub const HOLDS: [(&str, &str); 3] = [("eraser", "eraserMenu"), ("textBtn", "textMenu"), ("dashBtn", "dashMenu")];
+pub const HOLDS: [(&str, &str); 3] = [
+    ("eraser", "eraserMenu"),
+    ("textBtn", "textMenu"),
+    ("dashBtn", "dashMenu"),
+];
 
 /// Every menu of the toolbar, with the button it opens under: the ones a click opens and the
 /// ones a hold opens. One list, so that whatever opens a menu, the same things close it (a
@@ -60,19 +64,38 @@ impl Hold {
     /// A pointer went down on the toolbar: on `button`, or on none. `primary` is the main
     /// button of a mouse, a finger or a pen's tip. When the button has options, the answer is
     /// the ticket to hand to [`Hold::fire`] once [`HOLD_MS`] has passed.
-    pub fn press(&mut self, button: Option<&str>, pointer: i32, primary: bool, x: f64, y: f64) -> Option<u32> {
+    pub fn press(
+        &mut self,
+        button: Option<&str>,
+        pointer: i32,
+        primary: bool,
+        x: f64,
+        y: f64,
+    ) -> Option<u32> {
         self.fired = false;
         self.press = None;
-        let (button, menu) = HOLDS.iter().copied().find(|(b, _)| primary && Some(*b) == button)?;
+        let (button, menu) = HOLDS
+            .iter()
+            .copied()
+            .find(|(b, _)| primary && Some(*b) == button)?;
         self.tickets = self.tickets.wrapping_add(1);
-        self.press = Some(Press { button, menu, pointer, x, y, ticket: self.tickets });
+        self.press = Some(Press {
+            button,
+            menu,
+            pointer,
+            x,
+            y,
+            ticket: self.tickets,
+        });
         Some(self.tickets)
     }
 
     /// The pointer moved, and `over` is the button now under it. True when that gave the
     /// waiting press up: it rolled further than [`SLOP`], or it is over something else.
     pub fn moved(&mut self, pointer: i32, over: Option<&str>, x: f64, y: f64) -> bool {
-        let Some(p) = self.press.filter(|p| p.pointer == pointer) else { return false };
+        let Some(p) = self.press.filter(|p| p.pointer == pointer) else {
+            return false;
+        };
         let gone = over != Some(p.button) || (x - p.x).hypot(y - p.y) > SLOP;
         if gone {
             self.press = None;
@@ -124,28 +147,49 @@ mod tests {
         assert_eq!(menu_of("eraser"), Some("eraserMenu"));
         assert_eq!(menu_of("textBtn"), Some("textMenu"));
         assert_eq!(menu_of("dashBtn"), Some("dashMenu"));
-        assert_eq!(menu_of("colorBtn"), None, "the colour button opens on a tap, with no hold");
+        assert_eq!(
+            menu_of("colorBtn"),
+            None,
+            "the colour button opens on a tap, with no hold"
+        );
         assert_eq!(menu_of("penBtn"), None);
         for (i, (b, m)) in HOLDS.iter().enumerate() {
-            assert!(HOLDS.iter().skip(i + 1).all(|(b2, m2)| b != b2 && m != m2), "{b} and {m} are listed once");
+            assert!(
+                HOLDS.iter().skip(i + 1).all(|(b2, m2)| b != b2 && m != m2),
+                "{b} and {m} are listed once"
+            );
         }
         let mut h = Hold::default();
         assert_eq!(held(&mut h, "eraser"), Some(("eraser", "eraserMenu")));
         assert_eq!(held(&mut h, "textBtn"), Some(("textBtn", "textMenu")));
         assert_eq!(held(&mut h, "dashBtn"), Some(("dashBtn", "dashMenu")));
         for b in ["penBtn", "undo", "shapeBtn", "eraserMenu", ""] {
-            assert_eq!(h.press(Some(b), 1, true, 0.0, 0.0), None, "{b} has nothing to hold for");
+            assert_eq!(
+                h.press(Some(b), 1, true, 0.0, 0.0),
+                None,
+                "{b} has nothing to hold for"
+            );
         }
-        assert_eq!(h.press(None, 1, true, 0.0, 0.0), None, "a press on the bar itself");
+        assert_eq!(
+            h.press(None, 1, true, 0.0, 0.0),
+            None,
+            "a press on the bar itself"
+        );
     }
 
     #[test]
     fn a_menu_that_a_hold_opens_is_one_of_the_menus_that_close() {
         for pair in HOLDS {
-            assert!(MENUS.contains(&pair), "{pair:?} opens by a hold, so it must close like every menu");
+            assert!(
+                MENUS.contains(&pair),
+                "{pair:?} opens by a hold, so it must close like every menu"
+            );
         }
         for (i, (b, m)) in MENUS.iter().enumerate() {
-            assert!(MENUS.iter().skip(i + 1).all(|(b2, m2)| b != b2 && m != m2), "{b} and {m} are listed once");
+            assert!(
+                MENUS.iter().skip(i + 1).all(|(b2, m2)| b != b2 && m != m2),
+                "{b} and {m} are listed once"
+            );
         }
     }
 
@@ -164,13 +208,20 @@ mod tests {
         let t = h.press(Some("eraser"), 1, true, 100.0, 20.0).unwrap();
         assert!(h.release(1), "the timer is stopped");
         assert_eq!(h.fire(t), None, "a late timer opens nothing");
-        assert!(!h.swallow(true), "the tap's click toggles the tool as before");
+        assert!(
+            !h.swallow(true),
+            "the tap's click toggles the tool as before"
+        );
     }
 
     #[test]
     fn only_the_main_button_holds() {
         let mut h = Hold::default();
-        assert_eq!(h.press(Some("eraser"), 1, false, 100.0, 20.0), None, "a right or middle button");
+        assert_eq!(
+            h.press(Some("eraser"), 1, false, 100.0, 20.0),
+            None,
+            "a right or middle button"
+        );
         assert!(!h.release(1));
     }
 
@@ -212,23 +263,41 @@ mod tests {
     fn a_press_that_rolls_a_little_still_holds_and_one_that_wanders_does_not() {
         let mut h = Hold::default();
         let t = h.press(Some("eraser"), 1, true, 100.0, 20.0).unwrap();
-        assert!(!h.moved(1, Some("eraser"), 106.0, 26.0), "a finger rolls as it rests");
-        assert!(!h.moved(7, Some("penBtn"), 500.0, 500.0), "another pointer is not this press");
+        assert!(
+            !h.moved(1, Some("eraser"), 106.0, 26.0),
+            "a finger rolls as it rests"
+        );
+        assert!(
+            !h.moved(7, Some("penBtn"), 500.0, 500.0),
+            "another pointer is not this press"
+        );
         assert_eq!(h.fire(t), Some(("eraser", "eraserMenu")));
 
         let t = h.press(Some("eraser"), 1, true, 100.0, 20.0).unwrap();
-        assert!(h.moved(1, Some("eraser"), 100.0, 20.0 + SLOP + 0.5), "further than the slop");
+        assert!(
+            h.moved(1, Some("eraser"), 100.0, 20.0 + SLOP + 0.5),
+            "further than the slop"
+        );
         assert_eq!(h.fire(t), None);
-        assert!(!h.moved(1, Some("eraser"), 300.0, 20.0), "nothing is left to give up");
+        assert!(
+            !h.moved(1, Some("eraser"), 300.0, 20.0),
+            "nothing is left to give up"
+        );
 
         let t = h.press(Some("eraser"), 1, true, 100.0, 20.0).unwrap();
-        assert!(h.moved(1, Some("undo"), 104.0, 20.0), "onto the next button");
+        assert!(
+            h.moved(1, Some("undo"), 104.0, 20.0),
+            "onto the next button"
+        );
         assert_eq!(h.fire(t), None);
 
         let t = h.press(Some("eraser"), 1, true, 100.0, 20.0).unwrap();
         assert!(h.moved(1, None, 101.0, 20.0), "off the buttons");
         assert_eq!(h.fire(t), None);
-        assert!(!h.swallow(true), "a hold that was given up swallows nothing");
+        assert!(
+            !h.swallow(true),
+            "a hold that was given up swallows nothing"
+        );
     }
 
     #[test]

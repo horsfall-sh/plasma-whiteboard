@@ -7,23 +7,23 @@
 //! lag meter's bookkeeping. `web` (wasm only) is the glue that wires these to the DOM, the socket
 //! and storage; `fx` is the crumple animation's WebGL.
 
-pub mod json;
-pub mod proto;
-pub mod model;
-pub mod view;
-pub mod geom;
-pub mod local;
-pub mod render;
-pub mod input;
-pub mod net;
-pub mod names;
-pub mod shape;
-pub mod guides;
-pub mod colour;
 pub mod ask;
-pub mod hold;
-pub mod lag;
+pub mod colour;
 #[cfg(target_arch = "wasm32")]
 pub mod fx;
+pub mod geom;
+pub mod guides;
+pub mod hold;
+pub mod input;
+pub mod json;
+pub mod lag;
+pub mod local;
+pub mod model;
+pub mod names;
+pub mod net;
+pub mod proto;
+pub mod render;
+pub mod shape;
+pub mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

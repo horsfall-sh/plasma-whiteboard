@@ -25,25 +25,25 @@ use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    AddEventListenerOptions, Blob, BlobPropertyBag, CanvasRenderingContext2d, Document, Element, Event,
-    EventTarget, HtmlAnchorElement, HtmlButtonElement, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlTextAreaElement, KeyboardEvent, MessageEvent, PointerEvent, RequestInit, Response, Storage,
-    StorageEvent, Url, WebSocket, WheelEvent, Window,
+    AddEventListenerOptions, Blob, BlobPropertyBag, CanvasRenderingContext2d, Document, Element,
+    Event, EventTarget, HtmlAnchorElement, HtmlButtonElement, HtmlCanvasElement, HtmlElement,
+    HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, MessageEvent, PointerEvent, RequestInit,
+    Response, Storage, StorageEvent, Url, WebSocket, WheelEvent, Window,
 };
 
-use crate::fx::{Fx, Paper};
+use crate::ask::{ask_key, Answer, AskKey, ShareGate};
 use crate::colour;
+use crate::fx::{Fx, Paper};
 use crate::geom::{self, FONT, LINE_HEIGHT, PING_COLOR, PING_MS};
-use crate::input::{self, Editor, Input, Kind, Key, Net, Overlay, Pen, Ptr, Tool, Wheel};
-use crate::local::{self, Local, Route, Save, LOCAL_KEY, SHARING_KEY};
 use crate::hold::{self, Hold};
+use crate::input::{self, Editor, Input, Key, Kind, Net, Overlay, Pen, Ptr, Tool, Wheel};
 use crate::lag::{self, Meter};
+use crate::local::{self, Local, Route, Save, LOCAL_KEY, SHARING_KEY};
 use crate::model::{Board, Live};
 use crate::names;
 use crate::net::{self, Conn, Made, Then, Timer};
 use crate::proto::{In, Item, Layer, LayerInfo, Out, ShelfEntry};
 use crate::render::{self, Bounds, Redraw, Step, BUDGET_MS};
-use crate::ask::{ask_key, Answer, AskKey, ShareGate};
 use crate::shape::{BoxKind, Dash, Heads, Scene, Shape, Style};
 use crate::view::{Grid, View, V, WW, WX, WY};
 
@@ -79,7 +79,11 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// inside another handler when that handler hides a panel and blurs its input. When the app
 /// is busy it runs once the current handler has returned.
 fn with_soon(f: impl FnOnce(&mut App) + 'static) {
-    let busy = APP.with(|a| a.borrow().as_ref().is_some_and(|app| app.try_borrow_mut().is_err()));
+    let busy = APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|app| app.try_borrow_mut().is_err())
+    });
     if busy {
         timeout(0, move || {
             with(f);
@@ -138,8 +142,12 @@ fn css(e: &HtmlElement, prop: &str, value: &str) {
 /// The eraser's outline (`#eraserRing`): at the pointer, the eraser's size, while the eraser is
 /// the tool; hidden otherwise. `None` hides it.
 fn eraser_ring(page: &Page, p: Option<&Ptr>) {
-    let Some(r) = by_id::<HtmlElement>("eraserRing") else { return };
-    let d = p.and_then(|p| input::eraser_ring(&input::Host::pen(page), &page.view, p).map(|d| (p.x, p.y, d)));
+    let Some(r) = by_id::<HtmlElement>("eraserRing") else {
+        return;
+    };
+    let d = p.and_then(|p| {
+        input::eraser_ring(&input::Host::pen(page), &page.view, p).map(|d| (p.x, p.y, d))
+    });
     match d {
         Some((x, y, d)) => {
             let st = r.style();
@@ -168,7 +176,10 @@ fn attr(e: &Element, name: &str, value: &str) {
 
 /// `el(tag, cls, text)`.
 fn el(tag: &str, class: Option<&str>, text: Option<&str>) -> HtmlElement {
-    let e: HtmlElement = doc().create_element(tag).expect("an element").unchecked_into();
+    let e: HtmlElement = doc()
+        .create_element(tag)
+        .expect("an element")
+        .unchecked_into();
     if let Some(c) = class {
         e.set_class_name(c);
     }
@@ -203,7 +214,10 @@ fn random() -> f64 {
 
 /// A number field of a JavaScript object (`clientX` is fractional, unlike web-sys's `i32`).
 fn num(o: &JsValue, k: &str) -> f64 {
-    Reflect::get(o, &JsValue::from_str(k)).ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+    Reflect::get(o, &JsValue::from_str(k))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
 }
 
 /// `Number(s)`.
@@ -213,7 +227,9 @@ fn js_number(s: &str) -> f64 {
 
 fn timeout(ms: i32, f: impl FnOnce() + 'static) -> i32 {
     let cb = Closure::once_into_js(f);
-    win().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms).unwrap_or(0)
+    win()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms)
+        .unwrap_or(0)
 }
 
 fn clear_timeout(id: i32) {
@@ -229,8 +245,12 @@ fn raf(f: impl FnOnce() + 'static) {
 
 /// `p.then(ok, err)`. The callback that never runs is leaked with its closure.
 fn then(p: &JsValue, ok: impl FnOnce(JsValue) + 'static, err: impl FnOnce(JsValue) + 'static) {
-    let Ok(t) = Reflect::get(p, &JsValue::from_str("then")) else { return };
-    let Some(t) = t.dyn_ref::<Function>() else { return };
+    let Ok(t) = Reflect::get(p, &JsValue::from_str("then")) else {
+        return;
+    };
+    let Some(t) = t.dyn_ref::<Function>() else {
+        return;
+    };
     let _ = t.call2(p, &Closure::once_into_js(ok), &Closure::once_into_js(err));
 }
 
@@ -245,7 +265,11 @@ fn listen_active(t: &EventTarget, ev: &str, f: impl FnMut(Event) + 'static) {
     let c = Closure::<dyn FnMut(Event)>::new(f);
     let o = AddEventListenerOptions::new();
     o.set_passive(false);
-    let _ = t.add_event_listener_with_callback_and_add_event_listener_options(ev, c.as_ref().unchecked_ref(), &o);
+    let _ = t.add_event_listener_with_callback_and_add_event_listener_options(
+        ev,
+        c.as_ref().unchecked_ref(),
+        &o,
+    );
     c.forget();
 }
 
@@ -265,7 +289,10 @@ fn ctx2d(c: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d> {
 }
 
 fn canvas() -> HtmlCanvasElement {
-    doc().create_element("canvas").expect("a canvas").unchecked_into()
+    doc()
+        .create_element("canvas")
+        .expect("a canvas")
+        .unchecked_into()
 }
 
 fn storage() -> Option<Storage> {
@@ -298,8 +325,14 @@ fn replace_path(path: &str) {
 
 /// `random().toString(36).slice(2, 12) + Date.now().toString(36)`.
 fn new_id() -> String {
-    let r: String = js_sys::Number::from(random()).to_string(36).map(String::from).unwrap_or_default();
-    let t: String = js_sys::Number::from(js_sys::Date::now()).to_string(36).map(String::from).unwrap_or_default();
+    let r: String = js_sys::Number::from(random())
+        .to_string(36)
+        .map(String::from)
+        .unwrap_or_default();
+    let t: String = js_sys::Number::from(js_sys::Date::now())
+        .to_string(36)
+        .map(String::from)
+        .unwrap_or_default();
     let head: String = r.chars().skip(2).take(10).collect();
     head + &t
 }
@@ -324,11 +357,20 @@ fn ptr_of(e: &PointerEvent) -> Ptr {
 
 /// `e.getCoalescedEvents()`, where the browser has it.
 fn coalesced(e: &PointerEvent) -> Vec<Ptr> {
-    let Ok(f) = Reflect::get(e, &JsValue::from_str("getCoalescedEvents")) else { return vec![] };
-    let Some(f) = f.dyn_ref::<Function>() else { return vec![] };
+    let Ok(f) = Reflect::get(e, &JsValue::from_str("getCoalescedEvents")) else {
+        return vec![];
+    };
+    let Some(f) = f.dyn_ref::<Function>() else {
+        return vec![];
+    };
     let Ok(a) = f.call0(e) else { return vec![] };
-    let Ok(a) = a.dyn_into::<Array>() else { return vec![] };
-    a.iter().filter_map(|v| v.dyn_into::<PointerEvent>().ok()).map(|p| ptr_of(&p)).collect()
+    let Ok(a) = a.dyn_into::<Array>() else {
+        return vec![];
+    };
+    a.iter()
+        .filter_map(|v| v.dyn_into::<PointerEvent>().ok())
+        .map(|p| ptr_of(&p))
+        .collect()
 }
 
 // ---- the page -----------------------------------------------------------------
@@ -497,7 +539,10 @@ impl Page {
             who: html("who")?,
             on_open: sock_handler(|a, n, _| a.sock_open(n)),
             on_message: sock_handler(|a, n, e| {
-                if let Some(text) = e.dyn_ref::<MessageEvent>().and_then(|m| m.data().as_string()) {
+                if let Some(text) = e
+                    .dyn_ref::<MessageEvent>()
+                    .and_then(|m| m.data().as_string())
+                {
                     let App { conn, inp, page } = a;
                     conn.frame(page, inp, n, &text);
                     inp.sel_check(page);
@@ -510,7 +555,11 @@ impl Page {
         };
         let fx = Fx::new(by_id("fx")?);
         let my_name = names::clean_name(&recall("wb.name").unwrap_or_default());
-        let my_name = if my_name.is_empty() { names::roll_name(random(), random()) } else { my_name };
+        let my_name = if my_name.is_empty() {
+            names::roll_name(random(), random())
+        } else {
+            my_name
+        };
         let my_hue = recall("wb.hue").map(|v| hue_of(&v));
         Some(Page {
             board: Board::default(),
@@ -585,7 +634,9 @@ impl Page {
 
     /// `lsGet`: localStorage, else what was kept here when it refused.
     fn ls_get(&self, k: &str) -> Option<String> {
-        storage().and_then(|s| s.get_item(k).ok().flatten()).or_else(|| self.mem.get(k).cloned())
+        storage()
+            .and_then(|s| s.get_item(k).ok().flatten())
+            .or_else(|| self.mem.get(k).cloned())
     }
 
     /// `lsSet`.
@@ -616,10 +667,18 @@ impl Page {
 
     fn open_socket(&mut self, n: u64) {
         let loc = win().location();
-        let proto = if loc.protocol().as_deref() == Ok("https:") { "wss:" } else { "ws:" };
+        let proto = if loc.protocol().as_deref() == Ok("https:") {
+            "wss:"
+        } else {
+            "ws:"
+        };
         let url = format!("{}//{}/ws", proto, loc.host().unwrap_or_default());
         let Ok(ws) = WebSocket::new(&url) else { return };
-        let _ = Reflect::set(&ws, &JsValue::from_str("wbSock"), &JsValue::from_f64(n as f64));
+        let _ = Reflect::set(
+            &ws,
+            &JsValue::from_str("wbSock"),
+            &JsValue::from_f64(n as f64),
+        );
         ws.set_onopen(Some(&self.d.on_open));
         ws.set_onmessage(Some(&self.d.on_message));
         ws.set_onclose(Some(&self.d.on_close));
@@ -630,7 +689,10 @@ impl Page {
 
     /// `nameOf`.
     fn name_of(&self, l: Option<Layer>) -> String {
-        let n = l.and_then(|l| self.board.layers.get(&l)).and_then(|x| x.n.clone()).filter(|n| !n.is_empty());
+        let n = l
+            .and_then(|l| self.board.layers.get(&l))
+            .and_then(|x| x.n.clone())
+            .filter(|n| !n.is_empty());
         match (n, l) {
             (Some(n), _) => n,
             (None, Some(l)) => format!("Guest {l}"),
@@ -639,7 +701,9 @@ impl Page {
     }
 
     fn layer_c(&self, l: Option<Layer>) -> Option<String> {
-        l.and_then(|l| self.board.layers.get(&l)).map(|x| x.c.clone()).filter(|c| !c.is_empty())
+        l.and_then(|l| self.board.layers.get(&l))
+            .map(|x| x.c.clone())
+            .filter(|c| !c.is_empty())
     }
 
     fn is_hidden_layer(&self, l: Option<Layer>) -> bool {
@@ -655,9 +719,15 @@ impl Page {
         let gen = self.redraw.start(direct, self.view.cur());
         // the diagram and the handwriting are redrawn together, each on its own canvas
         let (m, ctxs) = if direct {
-            (self.view.ctx_transform(self.redraw.rv), [&self.d.bctx, &self.d.ictx])
+            (
+                self.view.ctx_transform(self.redraw.rv),
+                [&self.d.bctx, &self.d.ictx],
+            )
         } else {
-            (self.view.ctx_transform(self.redraw.target), [&self.d.sctx, &self.d.sictx])
+            (
+                self.view.ctx_transform(self.redraw.target),
+                [&self.d.sctx, &self.d.sictx],
+            )
         };
         for ctx in ctxs {
             let _ = ctx.set_transform_m(m);
@@ -675,14 +745,26 @@ impl Page {
         let (mut sctx, mut sictx) = (self.d.sctx.clone(), self.d.sictx.clone());
         let target = self.redraw.target;
         self.fresh_scene();
-        let Page { redraw, board, view, bounds, hidden, scene, .. } = self;
+        let Page {
+            redraw,
+            board,
+            view,
+            bounds,
+            hidden,
+            scene,
+            ..
+        } = self;
         let strokes = &board.strokes;
         let r = redraw.step(gen, strokes.len(), BUDGET_MS, now, |i, buf| {
             let s = &strokes[i];
             if s.l.is_some_and(|l| hidden.contains(&l)) {
                 return;
             }
-            let (diagram, ink) = if buf { (&mut sctx, &mut sictx) } else { (&mut bctx, &mut ictx) };
+            let (diagram, ink) = if buf {
+                (&mut sctx, &mut sictx)
+            } else {
+                (&mut bctx, &mut ictx)
+            };
             render::draw_item(diagram, ink, s, view, Some(target), bounds, scene);
         });
         match r {
@@ -691,7 +773,10 @@ impl Page {
             }),
             Step::Swap => {
                 let m = self.view.ctx_transform(self.redraw.rv);
-                for (ctx, spare) in [(&self.d.bctx, &self.d.spare), (&self.d.ictx, &self.d.spare_ink)] {
+                for (ctx, spare) in [
+                    (&self.d.bctx, &self.d.spare),
+                    (&self.d.ictx, &self.d.spare_ink),
+                ] {
                     render::blit(ctx, spare);
                     let _ = ctx.set_transform_m(m);
                 }
@@ -708,7 +793,12 @@ impl Page {
     fn erase_live_again(&mut self) {
         let (mut bctx, mut ictx) = (self.d.bctx.clone(), self.d.ictx.clone());
         let bw = self.view.bw;
-        let Page { board, hidden, erasing, .. } = self;
+        let Page {
+            board,
+            hidden,
+            erasing,
+            ..
+        } = self;
         let is_hidden = |s: &Live| s.l.is_some_and(|l| hidden.contains(&l));
         for s in board.live.values() {
             if geom::eraser(&s.c).is_some() && !is_hidden(s) {
@@ -733,7 +823,11 @@ impl Page {
         // A box with lines on it moves them; a line drawn under others may hop under theirs:
         // either repaints more than the one item, so the whole base redraws.
         let wide = match &s.sh {
-            Some(Shape::Box { n, .. }) => self.board.strokes.iter().any(|o| o.sh.as_ref().is_some_and(|x| x.is_line() && x.touches(n))),
+            Some(Shape::Box { n, .. }) => self
+                .board
+                .strokes
+                .iter()
+                .any(|o| o.sh.as_ref().is_some_and(|x| x.is_line() && x.touches(n))),
             Some(Shape::Line { .. }) => true,
             None => false,
         };
@@ -743,7 +837,9 @@ impl Page {
         if let Some(placed) = self.board.insert(s) {
             // an eraser stroke in progress has become this item: what it erased stays erased
             self.erasing.remove(&id);
-            let plan = self.board.plan(placed, self.redraw.cursor, self.redraw.buffered, defer);
+            let plan = self
+                .board
+                .plan(placed, self.redraw.cursor, self.redraw.buffered, defer);
             if wide && !hidden {
                 self.base_redraw(false);
                 self.changed_layers();
@@ -754,7 +850,15 @@ impl Page {
                     let rv = self.redraw.rv;
                     self.fresh_scene();
                     let (mut bctx, mut ictx) = (self.d.bctx.clone(), self.d.ictx.clone());
-                    render::draw_item(&mut bctx, &mut ictx, &item, &self.view, Some(rv), &mut self.bounds, &self.scene);
+                    render::draw_item(
+                        &mut bctx,
+                        &mut ictx,
+                        &item,
+                        &self.view,
+                        Some(rv),
+                        &mut self.bounds,
+                        &self.scene,
+                    );
                 }
             }
             if plan.advance {
@@ -787,7 +891,9 @@ impl Page {
             return;
         }
         let hidden = &self.hidden;
-        self.scene = Scene::build(self.board.strokes.iter(), |s| s.l.is_some_and(|l| hidden.contains(&l)));
+        self.scene = Scene::build(self.board.strokes.iter(), |s| {
+            s.l.is_some_and(|l| hidden.contains(&l))
+        });
         self.scene.hop = self.hop;
         self.scene_dirty = false;
     }
@@ -868,9 +974,19 @@ impl Page {
     fn layout(&mut self) {
         let w = win();
         let iw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-        let ih = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let ih = w
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
         let (cw, ch) = self.view.layout(iw, ih, w.device_pixel_ratio());
-        for c in [&self.d.base, &self.d.ink, &self.d.live, &self.d.spare, &self.d.spare_ink] {
+        for c in [
+            &self.d.base,
+            &self.d.ink,
+            &self.d.live,
+            &self.d.spare,
+            &self.d.spare_ink,
+        ] {
             c.set_width(cw);
             c.set_height(ch);
         }
@@ -942,7 +1058,12 @@ impl Page {
             ctx.stroke_rect(bx, by, bw2, bh2);
             let k = 4.0 * u;
             ctx.set_fill_style_str("#2b7cff");
-            for (cx, cy) in [(bx, by), (bx + bw2, by), (bx, by + bh2), (bx + bw2, by + bh2)] {
+            for (cx, cy) in [
+                (bx, by),
+                (bx + bw2, by),
+                (bx, by + bh2),
+                (bx + bw2, by + bh2),
+            ] {
                 ctx.fill_rect(cx - k, cy - k, 2.0 * k, 2.0 * k);
             }
         }
@@ -957,7 +1078,13 @@ impl Page {
         }
         for &(x, y, hot) in &o.dots {
             ctx.begin_path();
-            let _ = ctx.arc(x * bw, y * bw, if hot { 6.0 } else { 4.0 } * u, 0.0, std::f64::consts::TAU);
+            let _ = ctx.arc(
+                x * bw,
+                y * bw,
+                if hot { 6.0 } else { 4.0 } * u,
+                0.0,
+                std::f64::consts::TAU,
+            );
             ctx.set_fill_style_str(if hot { "#2b7cff" } else { "#fff" });
             ctx.fill();
             ctx.set_line_width(1.5 * u);
@@ -968,9 +1095,18 @@ impl Page {
     }
 
     fn new_draw(&mut self, id: &str) {
-        let (mut lctx, mut bctx, mut ictx) = (self.d.lctx.clone(), self.d.bctx.clone(), self.d.ictx.clone());
+        let (mut lctx, mut bctx, mut ictx) = (
+            self.d.lctx.clone(),
+            self.d.bctx.clone(),
+            self.d.ictx.clone(),
+        );
         let bw = self.view.bw;
-        let Page { board, hidden, erasing, .. } = self;
+        let Page {
+            board,
+            hidden,
+            erasing,
+            ..
+        } = self;
         if let Some(s) = board.live.get_mut(id) {
             let h = s.l.is_some_and(|l| hidden.contains(&l));
             // ink in progress is on the live canvas; an eraser erases from the finished ones
@@ -1044,10 +1180,20 @@ impl Page {
     fn add_ping(&mut self, l: Option<Layer>, k: String, pts: Vec<f64>) {
         let k: String = {
             let first: String = k.chars().take(1).collect();
-            if first.is_empty() { "?".into() } else { first }
+            if first.is_empty() {
+                "?".into()
+            } else {
+                first
+            }
         };
         let bb = geom::ping_box(&pts);
-        let p = Rc::new(Ping { l, k, pts, t0: Cell::new(now()), bb });
+        let p = Rc::new(Ping {
+            l,
+            k,
+            pts,
+            t0: Cell::new(now()),
+            bb,
+        });
         self.pings.push(p.clone());
         if self.pings.len() > 8 {
             self.pings.remove(0);
@@ -1117,7 +1263,10 @@ impl Page {
         if !self.is_local || !self.writer {
             return;
         }
-        match self.local.save(&self.board, self.ls_get(LOCAL_KEY).as_deref()) {
+        match self
+            .local
+            .save(&self.board, self.ls_get(LOCAL_KEY).as_deref())
+        {
             Save::Unchanged => {}
             Save::Write { sig, text } => {
                 let ok = storage().is_some_and(|s| s.set_item(LOCAL_KEY, &text).is_ok());
@@ -1165,7 +1314,11 @@ impl Page {
         self.damaged_shown = true;
         let m = &self.d.msg;
         clear(m);
-        let _ = m.append_child(&el("p", None, Some("This private board could not be read.")));
+        let _ = m.append_child(&el(
+            "p",
+            None,
+            Some("This private board could not be read."),
+        ));
         let a = el("a", None, Some("Download it"));
         if let Some(text) = self.ls_get(LOCAL_KEY) {
             let parts = Array::of1(&JsValue::from_str(&text));
@@ -1244,10 +1397,26 @@ impl Page {
         for id in ["layersPanel", "sharePanel", "shelfPanel", "whoPanel"] {
             set_hidden(id, p != Some(id));
         }
-        attr(&self.d.who, "aria-expanded", if p == Some("whoPanel") { "true" } else { "false" });
-        for (btn, panel) in [("shelfBtn", "shelfPanel"), ("layersBtn", "layersPanel"), ("shareBtn", "sharePanel")] {
+        attr(
+            &self.d.who,
+            "aria-expanded",
+            if p == Some("whoPanel") {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        for (btn, panel) in [
+            ("shelfBtn", "shelfPanel"),
+            ("layersBtn", "layersPanel"),
+            ("shareBtn", "sharePanel"),
+        ] {
             if let Some(b) = html(btn) {
-                attr(&b, "aria-expanded", if p == Some(panel) { "true" } else { "false" });
+                attr(
+                    &b,
+                    "aria-expanded",
+                    if p == Some(panel) { "true" } else { "false" },
+                );
             }
         }
         match p {
@@ -1275,7 +1444,11 @@ impl Page {
                 if let (true, Some(el)) = (on, html(menu)) {
                     el.set_hidden(false);
                     let r = b.get_bounding_client_rect();
-                    let vw = win().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(r.right());
+                    let vw = win()
+                        .inner_width()
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(r.right());
                     let left = r.left().min(vw - el.offset_width() as f64 - 8.0).max(8.0);
                     css(&el, "left", &format!("{left}px"));
                     css(&el, "top", &format!("{}px", r.bottom() + 6.0));
@@ -1332,7 +1505,9 @@ impl Page {
         if is_hidden("layersPanel") {
             return;
         }
-        let Some(list) = html("layerList") else { return };
+        let Some(list) = html("layerList") else {
+            return;
+        };
         let me = self.me;
         let mut rows: Vec<&LayerInfo> = self.board.layers.values().collect();
         rows.sort_by(|a, b| {
@@ -1363,19 +1538,38 @@ impl Page {
             if Some(l) == me {
                 let _ = who.append_with_str_1(" (you)");
             }
-            let items = format!("{n} item{}{}", if n == 1 { "" } else { "s" }, if li_of.del { " · deleted" } else { "" });
+            let items = format!(
+                "{n} item{}{}",
+                if n == 1 { "" } else { "s" },
+                if li_of.del { " · deleted" } else { "" }
+            );
             let _ = who.append_child(&el("small", None, Some(&items)));
             let _ = li.append_child(&d);
             let _ = li.append_child(&who);
             let name = net::Host::layer_name(self, l);
             let show = if off { "Show" } else { "Hide" };
-            let _ = li.append_child(&layer_button(show, "eye", l, &format!("{show} {name} layer (only for me)")));
+            let _ = li.append_child(&layer_button(
+                show,
+                "eye",
+                l,
+                &format!("{show} {name} layer (only for me)"),
+            ));
             if self.edit {
                 if li_of.del {
-                    let _ = li.append_child(&layer_button("Restore", "lr", l, &format!("Restore {name} layer for everyone")));
+                    let _ = li.append_child(&layer_button(
+                        "Restore",
+                        "lr",
+                        l,
+                        &format!("Restore {name} layer for everyone"),
+                    ));
                 }
                 if n > 0 {
-                    let b = layer_button("Delete", "ld", l, &format!("Delete {name} layer for everyone"));
+                    let b = layer_button(
+                        "Delete",
+                        "ld",
+                        l,
+                        &format!("Delete {name} layer for everyone"),
+                    );
                     toggle(&b, "danger", true);
                     let _ = li.append_child(&b);
                 }
@@ -1410,10 +1604,13 @@ impl Page {
                     if len >= 5 { " Crumpling another throws the oldest away." } else { "" }
                 )
             } else {
-                "No crumpled boards yet. Crumple wipes the board for everyone and keeps it here.".into()
+                "No crumpled boards yet. Crumple wipes the board for everyone and keeps it here."
+                    .into()
             },
         );
-        let Some(list) = html("shelfList") else { return };
+        let Some(list) = html("shelfList") else {
+            return;
+        };
         clear(&list);
         let mut asks = vec![];
         for i in (0..len).rev() {
@@ -1431,12 +1628,24 @@ impl Page {
                     c
                 }
             };
-            let label = if i == len - 1 { "Latest".to_string() } else { format!("{} before", len - 1 - i) };
+            let label = if i == len - 1 {
+                "Latest".to_string()
+            } else {
+                format!("{} before", len - 1 - i)
+            };
             let who = el("span", Some("who"), Some(&label));
-            let _ = who.append_child(&el("small", None, Some(&format!("{n} item{}", if n == 1 { "" } else { "s" }))));
+            let _ = who.append_child(&el(
+                "small",
+                None,
+                Some(&format!("{n} item{}", if n == 1 { "" } else { "s" })),
+            ));
             let b = button("Bring back");
             attr(&b, "data-k", &k.to_string());
-            attr(&b, "aria-label", &format!("Bring back crumpled board with {n} items"));
+            attr(
+                &b,
+                "aria-label",
+                &format!("Bring back crumpled board with {n} items"),
+            );
             let _ = li.append_child(&pv);
             let _ = li.append_child(&who);
             let _ = li.append_child(&b);
@@ -1460,7 +1669,14 @@ impl Page {
         let k2 = PV_W as f64 / (WW * bw);
         let mut sc = Scene::build(a.iter(), |_| false);
         sc.hop = self.hop;
-        Page::draw_flat(&ctx, [k2, 0.0, 0.0, k2, -WX * bw * k2, -WY * bw * k2], a.iter(), &self.view, None, &sc);
+        Page::draw_flat(
+            &ctx,
+            [k2, 0.0, 0.0, k2, -WX * bw * k2, -WY * bw * k2],
+            a.iter(),
+            &self.view,
+            None,
+            &sc,
+        );
         self.previews.insert(k, c);
         self.shelf_dirty = true;
     }
@@ -1486,7 +1702,9 @@ impl Page {
             let _ = ctx.set_transform_m(m);
             Some((c, ctx))
         };
-        let (Some((dc, mut dctx)), Some((ic, mut ictx))) = (layer(), layer()) else { return };
+        let (Some((dc, mut dctx)), Some((ic, mut ictx))) = (layer(), layer()) else {
+            return;
+        };
         let mut scratch = Bounds::default();
         for s in items {
             render::draw_item(&mut dctx, &mut ictx, s, view, cull, &mut scratch, scene);
@@ -1507,7 +1725,10 @@ impl Page {
         let local = self.is_local;
         set_hidden("privRow", !local);
         set_hidden("viewRow", local);
-        if let Some(p) = html("newBoard").and_then(|e| e.parent_element()).and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+        if let Some(p) = html("newBoard")
+            .and_then(|e| e.parent_element())
+            .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        {
             p.set_hidden(local);
         }
         if local {
@@ -1529,7 +1750,11 @@ impl Page {
     fn render_who(&self) {
         let who = &self.d.who;
         toggle(who, "ping", self.nudge.is_some());
-        let dot = who.query_selector(".dot").ok().flatten().and_then(|d| d.dyn_into::<HtmlElement>().ok());
+        let dot = who
+            .query_selector(".dot")
+            .ok()
+            .flatten()
+            .and_then(|d| d.dyn_into::<HtmlElement>().ok());
         let text = html("whoText");
         if let Some(n) = &self.nudge {
             let c = self.layer_c(n.l).unwrap_or_else(|| "#e67e22".into());
@@ -1581,19 +1806,24 @@ impl Page {
             .board
             .layers
             .values()
-            .filter(|x| self.on.contains(&x.l) || self.last_ping.contains_key(&Some(x.l)) || Some(x.l) == me)
+            .filter(|x| {
+                self.on.contains(&x.l) || self.last_ping.contains_key(&Some(x.l)) || Some(x.l) == me
+            })
             .collect();
         let when = |x: &LayerInfo| self.last_ping.get(&Some(x.l)).map_or(0.0, |p| p.t0.get());
         rows.sort_by(|a, b| {
-            when(b).partial_cmp(&when(a)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                if Some(a.l) == me {
-                    std::cmp::Ordering::Less
-                } else if Some(b.l) == me {
-                    std::cmp::Ordering::Greater
-                } else {
-                    a.l.cmp(&b.l)
-                }
-            })
+            when(b)
+                .partial_cmp(&when(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    if Some(a.l) == me {
+                        std::cmp::Ordering::Less
+                    } else if Some(b.l) == me {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        a.l.cmp(&b.l)
+                    }
+                })
         });
         let Some(list) = html("whoList") else { return };
         clear(&list);
@@ -1615,7 +1845,11 @@ impl Page {
             let _ = li.append_child(&w);
             if let Some(p) = self.last_ping.get(&Some(x.l)) {
                 let b = button(&format!("Go to {}", p.k));
-                attr(&b, "aria-label", &format!("Go to ping {} from {}", p.k, name));
+                attr(
+                    &b,
+                    "aria-label",
+                    &format!("Go to ping {} from {}", p.k, name),
+                );
                 attr(&b, "data-l", &x.l.to_string());
                 let _ = li.append_child(&b);
             }
@@ -1636,7 +1870,9 @@ impl Page {
     fn build_swatches(&mut self) {
         let Some(sw) = html("swatches") else { return };
         clear(&sw);
-        let Some(mine) = self.my_color.clone() else { return };
+        let Some(mine) = self.my_color.clone() else {
+            return;
+        };
         // the colours used, the latest first; my own colour sits below them until it is used
         let mut list: Vec<String> = self.recent.clone();
         if !list.contains(&mine) {
@@ -1646,7 +1882,11 @@ impl Page {
             let b = el("button", Some("sw"), None);
             attr(&b, "type", "button");
             attr(&b, "data-c", c);
-            let label = if *c == mine { "My colour".to_string() } else { colour::name(c).map_or_else(|| format!("Recent colour {c}"), str::to_string) };
+            let label = if *c == mine {
+                "My colour".to_string()
+            } else {
+                colour::name(c).map_or_else(|| format!("Recent colour {c}"), str::to_string)
+            };
             attr(&b, "aria-label", &label);
             attr(&b, "title", &label);
             let dot = el("span", Some("dot"), None);
@@ -1682,9 +1922,21 @@ impl Page {
     fn pick_at(&mut self, id: &str, x: f64, y: f64) {
         let Some(a) = html(id) else { return };
         let r = a.get_bounding_client_rect();
-        let fx = if r.width() > 0.0 { (x - r.left()) / r.width() } else { 0.0 };
-        let fy = if r.height() > 0.0 { (y - r.top()) / r.height() } else { 0.0 };
-        let c = if id == "hueStrip" { self.picker.hue_at(fx) } else { self.picker.shade_at(fx, fy) };
+        let fx = if r.width() > 0.0 {
+            (x - r.left()) / r.width()
+        } else {
+            0.0
+        };
+        let fy = if r.height() > 0.0 {
+            (y - r.top()) / r.height()
+        } else {
+            0.0
+        };
+        let c = if id == "hueStrip" {
+            self.picker.hue_at(fx)
+        } else {
+            self.picker.shade_at(fx, fy)
+        };
         self.color = Some(c);
         if !matches!(self.tool, Tool::Text | Tool::Bucket) {
             self.tool = Tool::Pen;
@@ -1718,7 +1970,9 @@ impl Page {
         if let Ok(all) = doc().query_selector_all("#swatches [data-c]") {
             for i in 0..all.length() {
                 if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                    let on = b.get_attribute("data-c").is_some_and(|c| Some(&c) == self.color.as_ref());
+                    let on = b
+                        .get_attribute("data-c")
+                        .is_some_and(|c| Some(&c) == self.color.as_ref());
                     pressed(&b, on);
                 }
             }
@@ -1740,16 +1994,29 @@ impl Page {
         if let Some(b) = html("shapeBtn") {
             pressed(&b, on_shape);
             let pick = shape_key(if on_shape { self.tool } else { self.shape_pick });
-            if let Some(svg) = doc().query_selector(&format!("#shapeMenu [data-shape={pick}] svg")).ok().flatten() {
+            if let Some(svg) = doc()
+                .query_selector(&format!("#shapeMenu [data-shape={pick}] svg"))
+                .ok()
+                .flatten()
+            {
                 b.set_inner_html(&svg.outer_html());
             }
         }
-        let checked = |b: &Element, on: bool| attr(b, "aria-checked", if on { "true" } else { "false" });
+        let checked =
+            |b: &Element, on: bool| attr(b, "aria-checked", if on { "true" } else { "false" });
         for (sel, key, cur) in [
-            ("#shapeMenu [data-shape]", "data-shape", if on_shape { shape_key(self.tool) } else { "" }),
+            (
+                "#shapeMenu [data-shape]",
+                "data-shape",
+                if on_shape { shape_key(self.tool) } else { "" },
+            ),
             ("#headMenu [data-head]", "data-head", self.heads.key()),
             ("#gridMenu [data-grid]", "data-grid", self.grid.key()),
-            ("#dashMenu [data-dash]", "data-dash", self.style.d.menu_key()),
+            (
+                "#dashMenu [data-dash]",
+                "data-dash",
+                self.style.d.menu_key(),
+            ),
         ] {
             if let Ok(all) = doc().query_selector_all(sel) {
                 for i in 0..all.length() {
@@ -1764,8 +2031,17 @@ impl Page {
         }
         // the switches behind a held tool: the open text box's bold/italic, else the next new
         // text's; whether the eraser also rubs out shapes; whether crossing lines ripple
-        let (tb, ti) = self.editor.as_ref().map_or((self.style.b, self.style.i), |e| (e.b, e.i));
-        for (id, on) in [("boldBtn", tb), ("italicBtn", ti), ("eraseAllBtn", self.erase_all), ("hopBtn", self.hop), ("autoSelBtn", self.auto_select)] {
+        let (tb, ti) = self
+            .editor
+            .as_ref()
+            .map_or((self.style.b, self.style.i), |e| (e.b, e.i));
+        for (id, on) in [
+            ("boldBtn", tb),
+            ("italicBtn", ti),
+            ("eraseAllBtn", self.erase_all),
+            ("hopBtn", self.hop),
+            ("autoSelBtn", self.auto_select),
+        ] {
             if let Some(b) = html(id) {
                 checked(&b, on);
             }
@@ -1775,13 +2051,19 @@ impl Page {
         }
         if let (Some(b), Some(svg)) = (
             html("headBtn"),
-            doc().query_selector(&format!("#headMenu [data-head={}] svg", self.heads.key())).ok().flatten(),
+            doc()
+                .query_selector(&format!("#headMenu [data-head={}] svg", self.heads.key()))
+                .ok()
+                .flatten(),
         ) {
             b.set_inner_html(&svg.outer_html());
         }
         if let (Some(b), Some(svg)) = (
             html("gridBtn"),
-            doc().query_selector(&format!("#gridMenu [data-grid={}] svg", self.grid.key())).ok().flatten(),
+            doc()
+                .query_selector(&format!("#gridMenu [data-grid={}] svg", self.grid.key()))
+                .ok()
+                .flatten(),
         ) {
             b.set_inner_html(&svg.outer_html());
         }
@@ -1801,7 +2083,9 @@ impl Page {
         if let Ok(all) = doc().query_selector_all("#widthMenu [data-w]") {
             for i in 0..all.length() {
                 if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                    let on = b.get_attribute("data-w").is_some_and(|w: String| js_number(&w) == self.width);
+                    let on = b
+                        .get_attribute("data-w")
+                        .is_some_and(|w: String| js_number(&w) == self.width);
                     checked(&b, on);
                 }
             }
@@ -1828,8 +2112,17 @@ impl Page {
                 return;
             }
             let k = w / view.vw * view.zoom;
-            let m = [k, 0.0, 0.0, k, -view.pan_x * view.bw * k, -view.pan_y * view.bw * k];
-            let shown = strokes.iter().filter(|s| !s.l.is_some_and(|l| hidden.contains(&l)));
+            let m = [
+                k,
+                0.0,
+                0.0,
+                k,
+                -view.pan_x * view.bw * k,
+                -view.pan_y * view.bw * k,
+            ];
+            let shown = strokes
+                .iter()
+                .filter(|s| !s.l.is_some_and(|l| hidden.contains(&l)));
             Page::draw_flat(ctx, m, shown, view, Some(view.cur()), scene);
         })
     }
@@ -2017,7 +2310,10 @@ impl net::Host for Page {
             b.insert(i.clone());
         }
         // through the save guards (H3): never over a damaged board or another tab's newer one
-        if let Some(text) = self.local.after_share(&b, self.ls_get(LOCAL_KEY).as_deref()) {
+        if let Some(text) = self
+            .local
+            .after_share(&b, self.ls_get(LOCAL_KEY).as_deref())
+        {
             self.ls_set(LOCAL_KEY, &text);
         }
         self.ls_remove(SHARING_KEY);
@@ -2054,7 +2350,8 @@ impl net::Host for Page {
 
     fn paper_of_screen(&mut self) -> Paper {
         if self.redraw.rv == self.view.cur() && self.redraw.cursor >= self.board.strokes.len() {
-            self.fx.paper_of_screen(&self.d.base, &self.d.ink, &self.d.live)
+            self.fx
+                .paper_of_screen(&self.d.base, &self.d.ink, &self.d.live)
         } else {
             self.paper_of_strokes()
         }
@@ -2077,7 +2374,14 @@ impl net::Host for Page {
         let paper = self.paper_of_strokes();
         // may run at once, inside this call: it must not borrow the app
         let shown = [self.d.base.clone(), self.d.ink.clone()];
-        self.fx.play(paper, true, 800.0, Some(Box::new(move || shown.iter().for_each(|c| css(c, "visibility", "")))));
+        self.fx.play(
+            paper,
+            true,
+            800.0,
+            Some(Box::new(move || {
+                shown.iter().for_each(|c| css(c, "visibility", ""))
+            })),
+        );
     }
 }
 
@@ -2120,7 +2424,11 @@ impl input::Host for Page {
         (self.can_group, self.can_ungroup) = (can_group, can_ungroup);
         // a tablet has no Delete key, so the toolbar has one for the selection (A-185)
         if let Some(b) = html("delBtn") {
-            let t = if any { "Delete the selection (Delete key)" } else { "Delete: select something first" };
+            let t = if any {
+                "Delete the selection (Delete key)"
+            } else {
+                "Delete: select something first"
+            };
             attr(&b, "title", t);
             attr(&b, "aria-label", t);
             attr(&b, "aria-disabled", if any { "false" } else { "true" });
@@ -2134,7 +2442,15 @@ impl input::Host for Page {
             attr(&b, "title", t);
             attr(&b, "aria-label", t);
             attr(&b, "aria-disabled", if on { "false" } else { "true" });
-            attr(&b, "aria-pressed", if !can_group && can_ungroup { "true" } else { "false" });
+            attr(
+                &b,
+                "aria-pressed",
+                if !can_group && can_ungroup {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
         }
     }
 
@@ -2147,7 +2463,11 @@ impl input::Host for Page {
     }
 
     fn net(&self) -> Net {
-        Net { online: self.online, ready: self.ready, local: self.is_local }
+        Net {
+            online: self.online,
+            ready: self.ready,
+            local: self.is_local,
+        }
     }
 
     fn hidden(&self, l: Option<Layer>) -> bool {
@@ -2373,17 +2693,31 @@ impl App {
     /// `sendLabel`.
     fn send_label(&mut self) {
         let App { conn, inp, page } = self;
-        let Some(me) = page.me.filter(|_| page.edit) else { return };
+        let Some(me) = page.me.filter(|_| page.edit) else {
+            return;
+        };
         let c = match page.my_hue {
             Some(h) => Some(geom::hue_hex(h)),
-            None => page.board.layers.get(&me).map(|x| x.c.clone()).filter(|c| !c.is_empty()),
+            None => page
+                .board
+                .layers
+                .get(&me)
+                .map(|x| x.c.clone())
+                .filter(|c| !c.is_empty()),
         };
         let Some(c) = c else { return };
         if page.is_local {
-            let m = In::Name { l: me, n: Some(page.my_name.clone()), c: Some(c) };
+            let m = In::Name {
+                l: me,
+                n: Some(page.my_name.clone()),
+                c: Some(c),
+            };
             conn.handle(page, inp, m);
         } else {
-            page.out(Out::Name { n: page.my_name.clone(), c });
+            page.out(Out::Name {
+                n: page.my_name.clone(),
+                c,
+            });
         }
     }
 
@@ -2439,9 +2773,20 @@ impl App {
         self.conn.start_local();
         self.sync();
         let page = &mut self.page;
-        let c = page.my_hue.map(geom::hue_hex).unwrap_or_else(|| "#111111".into());
+        let c = page
+            .my_hue
+            .map(geom::hue_hex)
+            .unwrap_or_else(|| "#111111".into());
         if layer1 {
-            page.board.layers.insert(1, LayerInfo { l: 1, c: c.clone(), del: false, n: Some(page.my_name.clone()) });
+            page.board.layers.insert(
+                1,
+                LayerInfo {
+                    l: 1,
+                    c: c.clone(),
+                    del: false,
+                    n: Some(page.my_name.clone()),
+                },
+            );
             page.my_color = Some(c.clone());
             page.color = Some(c);
         }
@@ -2483,7 +2828,9 @@ impl App {
             with(|a| a.page.save_now());
         });
         listen(&win(), "storage", |e| {
-            let Some(e) = e.dyn_ref::<StorageEvent>() else { return };
+            let Some(e) = e.dyn_ref::<StorageEvent>() else {
+                return;
+            };
             if e.key().as_deref() != Some(LOCAL_KEY) {
                 return;
             }
@@ -2504,7 +2851,8 @@ impl App {
         match local::route(&path) {
             Route::Board(k) => self.start(&k),
             Route::Local => {
-                let target = local::sharing_target(self.page.ls_get(SHARING_KEY).as_deref()).map(str::to_string);
+                let target = local::sharing_target(self.page.ls_get(SHARING_KEY).as_deref())
+                    .map(str::to_string);
                 match target {
                     Some(k) => {
                         // a share was cut short: finish it
@@ -2516,7 +2864,9 @@ impl App {
                     None => self.start_local(),
                 }
             }
-            Route::Missing => self.page.show_message("This board doesn't exist or has expired.", Then::NewBoard),
+            Route::Missing => self
+                .page
+                .show_message("This board doesn't exist or has expired.", Then::NewBoard),
         }
     }
 
@@ -2702,7 +3052,9 @@ impl App {
 fn request_lock(page: &mut Page) {
     let nav = win().navigator();
     let locks = Reflect::get(&nav, &JsValue::from_str("locks")).unwrap_or(JsValue::UNDEFINED);
-    let request = Reflect::get(&locks, &JsValue::from_str("request")).ok().and_then(|f| f.dyn_into::<Function>().ok());
+    let request = Reflect::get(&locks, &JsValue::from_str("request"))
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok());
     let Some(request) = request.filter(|_| locks.is_object()) else {
         page.writer = true;
         return;
@@ -2743,7 +3095,8 @@ fn hold_lock(waited: bool) -> JsValue {
             a.page.reload_local();
             a.conn.edit = true;
             net::Host::set_edit(&mut a.page, true);
-            a.page.show_toast("This tab can edit the private board now.", None, 0);
+            a.page
+                .show_toast("This tab can edit the private board now.", None, 0);
         }
     });
     p.into()
@@ -2767,7 +3120,11 @@ fn share_now() {
                 if a.page.local.damaged() {
                     a.page.show_damaged();
                 } else if !a.page.writer {
-                    a.page.show_toast("This board is open in another tab. Share it from there.", None, 6000);
+                    a.page.show_toast(
+                        "This board is open in another tab. Share it from there.",
+                        None,
+                        6000,
+                    );
                 }
             }
             return false;
@@ -2851,9 +3208,13 @@ fn post_board(done: impl FnOnce(Made) + 'static) {
     then(
         &p,
         move |res: JsValue| {
-            let Ok(res) = res.dyn_into::<Response>() else { return f1(Made::of(None, None)) };
+            let Ok(res) = res.dyn_into::<Response>() else {
+                return f1(Made::of(None, None));
+            };
             let status = res.status();
-            let Ok(text) = res.text() else { return f1(Made::of(Some(status), None)) };
+            let Ok(text) = res.text() else {
+                return f1(Made::of(Some(status), None));
+            };
             let f3 = f1.clone();
             then(
                 &text,
@@ -2937,7 +3298,9 @@ fn wire(page: &Page) {
     // pointers on the live canvas
     listen(live, "pointerdown", |e| {
         let clock = lag_clock(&e);
-        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
         let ptr = ptr_of(p);
         if let Some((at, age)) = clock {
             meter(|m| m.down(at, age, &ptr));
@@ -2959,7 +3322,9 @@ fn wire(page: &Page) {
     });
     listen(live, "pointermove", |e| {
         let clock = lag_clock(&e);
-        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
         let (ptr, co) = (ptr_of(p), coalesced(p));
         if let Some((at, age)) = clock {
             meter(|m| m.moved(at, age, &ptr, co.len()));
@@ -2971,21 +3336,38 @@ fn wire(page: &Page) {
         });
     });
     listen(live, "pointerleave", |e| {
-        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
         if p.buttons() == 0 {
             with(|a| eraser_ring(&a.page, None));
         }
     });
-    for (ev, up) in [("pointerup", true), ("pointercancel", false), ("lostpointercapture", false)] {
+    for (ev, up) in [
+        ("pointerup", true),
+        ("pointercancel", false),
+        ("lostpointercapture", false),
+    ] {
         listen(live, ev, move |e| {
-            let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+            let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                return;
+            };
             let ptr = ptr_of(p);
             with(|a| {
                 let App { inp, page, .. } = a;
                 inp.end(page, &ptr, up);
                 mark_pan(inp, page);
                 // a lifted finger leaves no outline; a Pencil or mouse still hovers
-                eraser_ring(page, Some(&ptr).filter(|p| up && p.kind != Kind::Touch).map(|p| Ptr { buttons: 0, ..p.clone() }).as_ref());
+                eraser_ring(
+                    page,
+                    Some(&ptr)
+                        .filter(|p| up && p.kind != Kind::Touch)
+                        .map(|p| Ptr {
+                            buttons: 0,
+                            ..p.clone()
+                        })
+                        .as_ref(),
+                );
             });
         });
     }
@@ -2996,7 +3378,9 @@ fn wire(page: &Page) {
         if closest(&e, ".panel").is_some() {
             return;
         }
-        let Some(we) = e.dyn_ref::<WheelEvent>() else { return };
+        let Some(we) = e.dyn_ref::<WheelEvent>() else {
+            return;
+        };
         e.prevent_default();
         let wh = Wheel {
             dx: we.delta_x(),
@@ -3030,15 +3414,34 @@ fn wire(page: &Page) {
 
     // the keyboard
     listen(&w, "keydown", |e| {
-        let Some(k) = e.dyn_ref::<KeyboardEvent>() else { return };
-        let in_input = e.target().is_some_and(|t| t.dyn_ref::<HtmlInputElement>().is_some());
-        let key = input::key(&k.key(), k.ctrl_key(), k.meta_key(), k.shift_key(), k.alt_key(), in_input);
+        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
+        let in_input = e
+            .target()
+            .is_some_and(|t| t.dyn_ref::<HtmlInputElement>().is_some());
+        let key = input::key(
+            &k.key(),
+            k.ctrl_key(),
+            k.meta_key(),
+            k.shift_key(),
+            k.alt_key(),
+            in_input,
+        );
         if key.prevents() {
             e.prevent_default();
         }
         with(|a| match key {
             Key::None => {}
-            Key::Undo | Key::Space | Key::Delete | Key::Group | Key::Ungroup | Key::Bold | Key::Italic | Key::Copy | Key::Paste => {
+            Key::Undo
+            | Key::Space
+            | Key::Delete
+            | Key::Group
+            | Key::Ungroup
+            | Key::Bold
+            | Key::Italic
+            | Key::Copy
+            | Key::Paste => {
                 let App { inp, page, .. } = a;
                 inp.key(page, key);
                 mark_pan(inp, page);
@@ -3095,9 +3498,18 @@ fn wire(page: &Page) {
     });
     listen(ta, "keydown", |e| {
         e.stop_propagation();
-        let Some(k) = e.dyn_ref::<KeyboardEvent>() else { return };
+        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
         // Ctrl/Cmd+B/I style the text being typed
-        if let Key::Bold | Key::Italic = input::key(&k.key(), k.ctrl_key(), k.meta_key(), k.shift_key(), k.alt_key(), false) {
+        if let Key::Bold | Key::Italic = input::key(
+            &k.key(),
+            k.ctrl_key(),
+            k.meta_key(),
+            k.shift_key(),
+            k.alt_key(),
+            false,
+        ) {
             e.prevent_default();
             with(|a| {
                 let App { inp, page, .. } = a;
@@ -3131,9 +3543,16 @@ fn wire(page: &Page) {
     // or a pen stays with the button it went down on, so its moves and its lift come here
     // wherever it goes; a mouse that wanders off leaves the bar.
     listen_id("bar", "pointerdown", |e| {
-        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
         let button = closest(&e, "button").map(|b| b.id());
-        let (id, primary, x, y) = (p.pointer_id(), p.button() == 0, num(&e, "clientX"), num(&e, "clientY"));
+        let (id, primary, x, y) = (
+            p.pointer_id(),
+            p.button() == 0,
+            num(&e, "clientX"),
+            num(&e, "clientY"),
+        );
         with(|a| {
             let page = &mut a.page;
             clear_timeout(page.hold_timer);
@@ -3146,7 +3565,9 @@ fn wire(page: &Page) {
         });
     });
     listen_id("bar", "pointermove", |e| {
-        let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
         let (id, x, y) = (p.pointer_id(), num(&e, "clientX"), num(&e, "clientY"));
         with(|a| {
             let page = &mut a.page;
@@ -3154,7 +3575,10 @@ fn wire(page: &Page) {
             if page.hold_timer == 0 {
                 return;
             }
-            let over = doc().element_from_point(x as f32, y as f32).and_then(|el| el.closest("button").ok().flatten()).map(|b| b.id());
+            let over = doc()
+                .element_from_point(x as f32, y as f32)
+                .and_then(|el| el.closest("button").ok().flatten())
+                .map(|b| b.id());
             if page.hold.moved(id, over.as_deref(), x, y) {
                 clear_timeout(page.hold_timer);
                 page.hold_timer = 0;
@@ -3163,7 +3587,9 @@ fn wire(page: &Page) {
     });
     for ev in ["pointerup", "pointercancel", "pointerleave"] {
         listen_id("bar", ev, |e| {
-            let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+            let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                return;
+            };
             let id = p.pointer_id();
             with(|a| {
                 let page = &mut a.page;
@@ -3176,8 +3602,12 @@ fn wire(page: &Page) {
     }
     // a right click, the menu key and a browser's own long press ask for the same options
     listen_id("bar", "contextmenu", |e| {
-        let Some(id) = closest(&e, "button").map(|b| b.id()) else { return };
-        let Some(menu) = hold::menu_of(&id) else { return };
+        let Some(id) = closest(&e, "button").map(|b| b.id()) else {
+            return;
+        };
+        let Some(menu) = hold::menu_of(&id) else {
+            return;
+        };
         e.prevent_default();
         with(|a| a.hold_open(&id, menu));
     });
@@ -3203,7 +3633,12 @@ fn wire(page: &Page) {
             }
         });
     });
-    for (id, di, dj) in [("pgL", -1.0, 0.0), ("pgR", 1.0, 0.0), ("pgU", 0.0, -1.0), ("pgD", 0.0, 1.0)] {
+    for (id, di, dj) in [
+        ("pgL", -1.0, 0.0),
+        ("pgR", 1.0, 0.0),
+        ("pgU", 0.0, -1.0),
+        ("pgD", 0.0, 1.0),
+    ] {
         listen_id(id, "click", move |_| {
             with(|a| a.page_step(di, dj));
         });
@@ -3267,9 +3702,16 @@ fn wire(page: &Page) {
         }
     }
     listen_id("layerList", "click", |e| {
-        let Some(b) = closest(&e, "button[data-act]") else { return };
+        let Some(b) = closest(&e, "button[data-act]") else {
+            return;
+        };
         let act = b.get_attribute("data-act").unwrap_or_default();
-        let Some(l) = b.get_attribute("data-l").and_then(|l| l.parse::<Layer>().ok()) else { return };
+        let Some(l) = b
+            .get_attribute("data-l")
+            .and_then(|l| l.parse::<Layer>().ok())
+        else {
+            return;
+        };
         with(|a| {
             let p = &mut a.page;
             match act.as_str() {
@@ -3298,8 +3740,15 @@ fn wire(page: &Page) {
         });
     });
     listen_id("shelfList", "click", |e| {
-        let Some(b) = closest(&e, "button[data-k]") else { return };
-        let Some(k) = b.get_attribute("data-k").and_then(|k| k.parse::<i64>().ok()) else { return };
+        let Some(b) = closest(&e, "button[data-k]") else {
+            return;
+        };
+        let Some(k) = b
+            .get_attribute("data-k")
+            .and_then(|k| k.parse::<i64>().ok())
+        else {
+            return;
+        };
         with(|a| {
             let App { inp, page, .. } = a;
             if page.not_connected() {
@@ -3313,8 +3762,15 @@ fn wire(page: &Page) {
         });
     });
     listen_id("sharePanel", "click", |e| {
-        let Some(b) = closest(&e, "button[data-copy]") else { return };
-        let Some(input) = b.get_attribute("data-copy").and_then(|id| by_id::<HtmlInputElement>(&id)) else { return };
+        let Some(b) = closest(&e, "button[data-copy]") else {
+            return;
+        };
+        let Some(input) = b
+            .get_attribute("data-copy")
+            .and_then(|id| by_id::<HtmlInputElement>(&id))
+        else {
+            return;
+        };
         let text = input.value();
         if text.is_empty() {
             return;
@@ -3339,8 +3795,11 @@ fn wire(page: &Page) {
                 }
             }
         };
-        let clip = Reflect::get(&win().navigator(), &JsValue::from_str("clipboard")).unwrap_or(JsValue::UNDEFINED);
-        let write = Reflect::get(&clip, &JsValue::from_str("writeText")).ok().and_then(|f| f.dyn_into::<Function>().ok());
+        let clip = Reflect::get(&win().navigator(), &JsValue::from_str("clipboard"))
+            .unwrap_or(JsValue::UNDEFINED);
+        let write = Reflect::get(&clip, &JsValue::from_str("writeText"))
+            .ok()
+            .and_then(|f| f.dyn_into::<Function>().ok());
         match write.filter(|_| clip.is_object()) {
             Some(f) => match f.call1(&clip, &JsValue::from_str(&text)) {
                 Ok(p) => then(&p, move |_| done(), move |_| fallback()),
@@ -3362,12 +3821,17 @@ fn wire(page: &Page) {
     });
     // a click on the dimmed backdrop, outside the box, is a Cancel
     listen_id("shareAsk", "click", |e| {
-        if e.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.id() == "shareAsk") {
+        if e.target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .is_some_and(|t| t.id() == "shareAsk")
+        {
             with(|a| a.page.answer_share(Answer::Cancel));
         }
     });
     listen_id("shareAsk", "keydown", |e| {
-        let Some(k) = e.dyn_ref::<KeyboardEvent>() else { return };
+        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
         // the window's handler (Esc closes panels, Space pans) never sees the dialog's keys
         e.stop_propagation();
         let btns = ["shareCancel", "shareGo"];
@@ -3389,7 +3853,9 @@ fn wire(page: &Page) {
     });
     // the colour dropdown sits beside the bar, not in it: its buttons go the same way
     listen_id("colorMenu", "click", |e| {
-        let Some(b) = closest(&e, "button") else { return };
+        let Some(b) = closest(&e, "button") else {
+            return;
+        };
         with(|a| a.bar(&b));
     });
     listen_id("shapeMenu", "click", |e| {
@@ -3404,7 +3870,9 @@ fn wire(page: &Page) {
                 page.mark_tools();
                 return;
             }
-            let Some(b) = closest(&e, "button[data-shape]") else { return };
+            let Some(b) = closest(&e, "button[data-shape]") else {
+                return;
+            };
             let t = match b.get_attribute("data-shape").as_deref() {
                 Some("rect") => Tool::Shape(BoxKind::Rect),
                 Some("ellipse") => Tool::Shape(BoxKind::Ellipse),
@@ -3429,7 +3897,9 @@ fn wire(page: &Page) {
         });
     });
     listen_id("textMenu", "click", |e| {
-        let Some(b) = closest(&e, "#boldBtn, #italicBtn") else { return };
+        let Some(b) = closest(&e, "#boldBtn, #italicBtn") else {
+            return;
+        };
         with(|a| {
             let App { inp, page, .. } = a;
             inp.text_style(page, b.id() == "boldBtn");
@@ -3447,8 +3917,16 @@ fn wire(page: &Page) {
             });
             return;
         }
-        let Some(b) = closest(&e, "button[data-dash]") else { return };
-        let Some(d) = b.get_attribute("data-dash").as_deref().and_then(Dash::from_menu_key) else { return };
+        let Some(b) = closest(&e, "button[data-dash]") else {
+            return;
+        };
+        let Some(d) = b
+            .get_attribute("data-dash")
+            .as_deref()
+            .and_then(Dash::from_menu_key)
+        else {
+            return;
+        };
         with(|a| {
             a.page.style.d = d;
             a.page.open_menu(None);
@@ -3458,7 +3936,9 @@ fn wire(page: &Page) {
     // the colour menu: drag on the shade area or hue strip; letting go keeps a recent colour
     for id in ["shadeArea", "hueStrip"] {
         listen_id(id, "pointerdown", move |e| {
-            let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+            let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                return;
+            };
             e.prevent_default();
             if let Some(t) = html(id) {
                 let _ = t.set_pointer_capture(p.pointer_id());
@@ -3467,7 +3947,9 @@ fn wire(page: &Page) {
             with(|a| a.page.pick_at(id, x, y));
         });
         listen_id(id, "pointermove", move |e| {
-            let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+            let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                return;
+            };
             if !html(id).is_some_and(|t| t.has_pointer_capture(p.pointer_id())) {
                 return;
             }
@@ -3476,7 +3958,9 @@ fn wire(page: &Page) {
         });
         for ev in ["pointerup", "pointercancel"] {
             listen_id(id, ev, move |e| {
-                let Some(p) = e.dyn_ref::<PointerEvent>() else { return };
+                let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                    return;
+                };
                 if html(id).is_some_and(|t| t.has_pointer_capture(p.pointer_id())) {
                     with(|a| a.page.pick_done());
                 }
@@ -3493,8 +3977,16 @@ fn wire(page: &Page) {
             });
             return;
         }
-        let Some(b) = closest(&e, "button[data-grid]") else { return };
-        let Some(g) = b.get_attribute("data-grid").as_deref().and_then(Grid::from_key) else { return };
+        let Some(b) = closest(&e, "button[data-grid]") else {
+            return;
+        };
+        let Some(g) = b
+            .get_attribute("data-grid")
+            .as_deref()
+            .and_then(Grid::from_key)
+        else {
+            return;
+        };
         with(|a| {
             a.page.grid = g;
             a.page.open_menu(None);
@@ -3503,8 +3995,12 @@ fn wire(page: &Page) {
         });
     });
     listen_id("widthMenu", "click", |e| {
-        let Some(b) = closest(&e, "button[data-w]") else { return };
-        let Some(w) = b.get_attribute("data-w").filter(|w| !w.is_empty()) else { return };
+        let Some(b) = closest(&e, "button[data-w]") else {
+            return;
+        };
+        let Some(w) = b.get_attribute("data-w").filter(|w| !w.is_empty()) else {
+            return;
+        };
         with(|a| {
             a.page.width = js_number(&w);
             a.page.open_menu(None);
@@ -3512,8 +4008,16 @@ fn wire(page: &Page) {
         });
     });
     listen_id("headMenu", "click", |e| {
-        let Some(b) = closest(&e, "button[data-head]") else { return };
-        let Some(h) = b.get_attribute("data-head").as_deref().and_then(Heads::from_key) else { return };
+        let Some(b) = closest(&e, "button[data-head]") else {
+            return;
+        };
+        let Some(h) = b
+            .get_attribute("data-head")
+            .as_deref()
+            .and_then(Heads::from_key)
+        else {
+            return;
+        };
         with(|a| {
             a.page.heads = h;
             a.page.open_menu(None);
@@ -3535,19 +4039,37 @@ fn wire(page: &Page) {
         });
     });
     listen_id("whoList", "click", |e| {
-        let Some(b) = closest(&e, "button[data-l]") else { return };
-        let Some(l) = b.get_attribute("data-l").and_then(|l| l.parse::<Layer>().ok()) else { return };
+        let Some(b) = closest(&e, "button[data-l]") else {
+            return;
+        };
+        let Some(l) = b
+            .get_attribute("data-l")
+            .and_then(|l| l.parse::<Layer>().ok())
+        else {
+            return;
+        };
         with(|a| {
             let p = &mut a.page;
-            let Some(ping) = p.last_ping.get(&Some(l)).cloned() else { return };
+            let Some(ping) = p.last_ping.get(&Some(l)).cloned() else {
+                return;
+            };
             p.open_panel(None);
             p.jump_to_ping(ping);
         });
     });
     listen_id("nameIn", "change", |e| {
-        let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+        let Some(i) = e
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
         let n = names::clean_name(&i.value());
-        let n = if n.is_empty() { names::roll_name(random(), random()) } else { n };
+        let n = if n.is_empty() {
+            names::roll_name(random(), random())
+        } else {
+            n
+        };
         with_soon(move |a| a.set_name(n));
     });
     listen_id("reroll", "click", |_| {
@@ -3555,7 +4077,12 @@ fn wire(page: &Page) {
         with(|a| a.set_name(n));
     });
     listen_id("hueIn", "change", |e| {
-        let Some(i) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+        let Some(i) = e
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
         let h = hue_of(&i.value());
         with_soon(move |a| {
             a.page.my_hue = Some(h);
@@ -3566,14 +4093,22 @@ fn wire(page: &Page) {
 
     // the pen lag meter's Copy button: the readout it belongs to shows only with `?lag=1`
     listen_id("lagCopy", "click", |_| {
-        let Some(text) = meter(|m| m.copy()) else { return };
+        let Some(text) = meter(|m| m.copy()) else {
+            return;
+        };
         let say = |t: &'static str| {
             set_text("lagCopy", t);
             timeout(1500, || set_text("lagCopy", "Copy"));
         };
-        let clip = Reflect::get(&win().navigator(), &JsValue::from_str("clipboard")).unwrap_or(JsValue::UNDEFINED);
-        let write = Reflect::get(&clip, &JsValue::from_str("writeText")).ok().and_then(|f| f.dyn_into::<Function>().ok());
-        match write.filter(|_| clip.is_object()).map(|f| f.call1(&clip, &JsValue::from_str(&text))) {
+        let clip = Reflect::get(&win().navigator(), &JsValue::from_str("clipboard"))
+            .unwrap_or(JsValue::UNDEFINED);
+        let write = Reflect::get(&clip, &JsValue::from_str("writeText"))
+            .ok()
+            .and_then(|f| f.dyn_into::<Function>().ok());
+        match write
+            .filter(|_| clip.is_object())
+            .map(|f| f.call1(&clip, &JsValue::from_str(&text)))
+        {
             Some(Ok(p)) => then(&p, move |_| say("Copied"), move |_| say("Not copied")),
             _ => say("Not copied"),
         }
@@ -3585,7 +4120,10 @@ fn wire(page: &Page) {
 /// borrows nothing and cannot panic itself.
 fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     web_sys::console::error_1(&JsValue::from_str(&format!("the page stopped: {info}")));
-    let Some(card) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("broke")) else {
+    let Some(card) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("broke"))
+    else {
         return;
     };
     let _ = card.remove_attribute("hidden");
@@ -3599,7 +4137,11 @@ pub fn start() {
     wire(&page);
     let mut conn = Conn::default();
     conn.engine = "wasm".into();
-    let app = Rc::new(RefCell::new(App { conn, inp: Input::default(), page }));
+    let app = Rc::new(RefCell::new(App {
+        conn,
+        inp: Input::default(),
+        page,
+    }));
     APP.with(|a| *a.borrow_mut() = Some(app));
     lag_start();
     with(|a| a.boot());

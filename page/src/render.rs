@@ -18,8 +18,8 @@
 use crate::geom::{self, Erase, Op};
 use crate::model::Live;
 use crate::proto::Item;
-use crate::view::{View, V};
 use crate::shape::{self, Scene};
+use crate::view::{View, V};
 use std::collections::HashMap;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -66,7 +66,9 @@ impl Bounds {
             return *b;
         }
         let font = geom::measure_font(s.st.b, s.st.i);
-        let b = geom::bbox(&s.pts, s.w, s.txt.as_deref(), |line| ctx.measure(&font, line));
+        let b = geom::bbox(&s.pts, s.w, s.txt.as_deref(), |line| {
+            ctx.measure(&font, line)
+        });
         self.0.insert(s.id.clone(), b);
         b
     }
@@ -97,9 +99,18 @@ impl Bounds {
 ///
 /// A shape or line (A-166) is drawn from `scene`: a line's ends follow the shapes they are
 /// attached to, and it hops over the lines below it.
-pub fn draw_full(ctx: &mut impl Surface, s: &Item, view: &View, cull: Option<V>, bounds: &mut Bounds, scene: &Scene) {
+pub fn draw_full(
+    ctx: &mut impl Surface,
+    s: &Item,
+    view: &View,
+    cull: Option<V>,
+    bounds: &mut Bounds,
+    scene: &Scene,
+) {
     if s.sh.is_some() {
-        let Some((ops, bb)) = shape::item_ops(s, scene, view.bw) else { return };
+        let Some((ops, bb)) = shape::item_ops(s, scene, view.bw) else {
+            return;
+        };
         if let Some(v) = cull {
             // a line moves with its shapes, so its box is the scene's, never cached
             let bb = match bb {
@@ -199,7 +210,14 @@ pub fn draw_new(ctx: &mut impl Surface, s: &mut Live, bw: f64, hidden: bool) {
 /// The points of a live eraser stroke added since the last call, erased from the finished
 /// canvases as [`draw_item`] will erase the whole stroke once it is finished: an eraser in
 /// progress removes what is under the pen at once and is never drawn on the live canvas.
-pub fn erase_new(diagram: &mut impl Surface, ink: &mut impl Surface, s: &mut Live, kind: Erase, bw: f64, hidden: bool) {
+pub fn erase_new(
+    diagram: &mut impl Surface,
+    ink: &mut impl Surface,
+    s: &mut Live,
+    kind: Erase,
+    bw: f64,
+    hidden: bool,
+) {
     if !hidden {
         let ops = new_ops(s, bw);
         if !ops.is_empty() {
@@ -315,8 +333,19 @@ pub struct Redraw {
 
 impl Default for Redraw {
     fn default() -> Redraw {
-        let v = V { z: 1.0, x: 0.0, y: 0.0 };
-        Redraw { gen: 0, cursor: 0, buffered: false, scheduled: false, target: v, rv: v }
+        let v = V {
+            z: 1.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        Redraw {
+            gen: 0,
+            cursor: 0,
+            buffered: false,
+            scheduled: false,
+            target: v,
+            rv: v,
+        }
     }
 }
 
@@ -462,7 +491,8 @@ impl Surface for CanvasRenderingContext2d {
     fn erase(&mut self, on: bool) {
         // Every clone of a context is the one context, so this is never left on: whoever
         // draws next (a stamped item, a blit) must find it drawing.
-        let _ = self.set_global_composite_operation(if on { "destination-out" } else { "source-over" });
+        let _ =
+            self.set_global_composite_operation(if on { "destination-out" } else { "source-over" });
     }
 }
 
@@ -506,7 +536,8 @@ mod tests {
             line.chars().count() as f64 * 50.0 // 0.5 of the size per character
         }
         fn erase(&mut self, on: bool) {
-            self.0.push(format!("erase {}", if on { "on" } else { "off" }));
+            self.0
+                .push(format!("erase {}", if on { "on" } else { "off" }));
         }
     }
 
@@ -517,7 +548,17 @@ mod tests {
     }
 
     fn stroke(id: &str, pts: Vec<f64>) -> Item {
-        Item { id: id.into(), l: Some(1), q: None, c: "#d63031".into(), w: 0.002, pts, txt: None, sh: None, st: Default::default() }
+        Item {
+            id: id.into(),
+            l: Some(1),
+            q: None,
+            c: "#d63031".into(),
+            w: 0.002,
+            pts,
+            txt: None,
+            sh: None,
+            st: Default::default(),
+        }
     }
 
     #[test]
@@ -525,9 +566,19 @@ mod tests {
         let v = view();
         let s = stroke("a", vec![0.1, 0.1, 0.5, 0.2, 0.15, 0.5, 0.3, 0.1, 0.5]);
         let mut r = Rec::default();
-        draw_full(&mut r, &s, &v, None, &mut Bounds::default(), &Scene::default());
+        draw_full(
+            &mut r,
+            &s,
+            &v,
+            None,
+            &mut Bounds::default(),
+            &Scene::default(),
+        );
         assert_eq!(r.0[0], "prep #d63031");
-        let want: Vec<String> = geom::full(&s.pts, s.w, v.bw).iter().map(|o| format!("{o:?}")).collect();
+        let want: Vec<String> = geom::full(&s.pts, s.w, v.bw)
+            .iter()
+            .map(|o| format!("{o:?}"))
+            .collect();
         assert_eq!(r.0[1..], want[..]);
     }
 
@@ -535,7 +586,14 @@ mod tests {
     fn short_point_lists_draw_nothing() {
         let mut r = Rec::default();
         for pts in [vec![], vec![0.1, 0.2]] {
-            draw_full(&mut r, &stroke("a", pts), &view(), None, &mut Bounds::default(), &Scene::default());
+            draw_full(
+                &mut r,
+                &stroke("a", pts),
+                &view(),
+                None,
+                &mut Bounds::default(),
+                &Scene::default(),
+            );
         }
         assert!(r.0.is_empty());
     }
@@ -552,7 +610,12 @@ mod tests {
         draw_full(&mut r, &far, &v, None, &mut b, &Scene::default());
         assert_eq!(r.0.len(), 2, "no view, no cull: prep and the dot");
 
-        let t = Item { txt: Some("ab\nc".into()), w: 0.02, pts: vec![0.1, 0.1, 0.5], ..stroke("t", vec![]) };
+        let t = Item {
+            txt: Some("ab\nc".into()),
+            w: 0.02,
+            pts: vec![0.1, 0.1, 0.5],
+            ..stroke("t", vec![])
+        };
         let mut r = Rec::default();
         draw_full(&mut r, &t, &v, Some(cur), &mut b, &Scene::default());
         draw_full(&mut r, &t, &v, Some(cur), &mut b, &Scene::default());
@@ -568,7 +631,10 @@ mod tests {
         assert_eq!(b.len(), 1, "forget drops one box; an unknown id is a no-op");
         let mut r = Rec::default();
         draw_full(&mut r, &t, &v, Some(cur), &mut b, &Scene::default());
-        assert!(!r.0.iter().any(|c| c.starts_with("measure")), "t kept its box");
+        assert!(
+            !r.0.iter().any(|c| c.starts_with("measure")),
+            "t kept its box"
+        );
         b.clear();
         assert!(b.is_empty());
     }
@@ -577,14 +643,41 @@ mod tests {
     fn two_crossing_connectors_ripple_once_and_only_when_the_viewer_asks() {
         use crate::shape::Shape;
         let sh = |v: serde_json::Value| Shape::from_value(&v);
-        let mk = |id: &str, pts: Vec<f64>, v| Item { sh: sh(v), ..stroke(id, pts) };
-        let a = mk("A", vec![0.1, 0.1, 0.5, 0.2, 0.2, 0.5], serde_json::json!({"k": "rect", "n": "nA"}));
-        let b = mk("B", vec![0.8, 0.1, 0.5, 0.9, 0.2, 0.5], serde_json::json!({"k": "ellipse", "n": "nB"}));
-        let c = mk("C", vec![0.1, 0.4, 0.5, 0.2, 0.5, 0.5], serde_json::json!({"k": "tri", "n": "nC"}));
-        let d = mk("D", vec![0.8, 0.4, 0.5, 0.9, 0.5, 0.5], serde_json::json!({"k": "rect", "n": "nD", "f": true}));
+        let mk = |id: &str, pts: Vec<f64>, v| Item {
+            sh: sh(v),
+            ..stroke(id, pts)
+        };
+        let a = mk(
+            "A",
+            vec![0.1, 0.1, 0.5, 0.2, 0.2, 0.5],
+            serde_json::json!({"k": "rect", "n": "nA"}),
+        );
+        let b = mk(
+            "B",
+            vec![0.8, 0.1, 0.5, 0.9, 0.2, 0.5],
+            serde_json::json!({"k": "ellipse", "n": "nB"}),
+        );
+        let c = mk(
+            "C",
+            vec![0.1, 0.4, 0.5, 0.2, 0.5, 0.5],
+            serde_json::json!({"k": "tri", "n": "nC"}),
+        );
+        let d = mk(
+            "D",
+            vec![0.8, 0.4, 0.5, 0.9, 0.5, 0.5],
+            serde_json::json!({"k": "rect", "n": "nD", "f": true}),
+        );
         // A's right to D's left, and C's right to B's left: an X between the four shapes
-        let ad = mk("ad", vec![0.0; 6], serde_json::json!({"k": "line", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nD", "s": 3, "t": 0.5}}));
-        let cb = mk("cb", vec![0.0; 6], serde_json::json!({"k": "line", "a": {"n": "nC", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.5}}));
+        let ad = mk(
+            "ad",
+            vec![0.0; 6],
+            serde_json::json!({"k": "line", "a": {"n": "nA", "s": 1, "t": 0.5}, "b": {"n": "nD", "s": 3, "t": 0.5}}),
+        );
+        let cb = mk(
+            "cb",
+            vec![0.0; 6],
+            serde_json::json!({"k": "line", "a": {"n": "nC", "s": 1, "t": 0.5}, "b": {"n": "nB", "s": 3, "t": 0.5}}),
+        );
         let items = [a, b, c, d, ad, cb];
         let v = view();
         let drawn = |scene: &Scene| {
@@ -603,24 +696,47 @@ mod tests {
         scene.hop = true;
         let rippled = drawn(&scene);
         assert_eq!(curves(&rippled), 2, "{rippled:#?}");
-        assert_eq!(rippled.len(), plain.len() + 3, "a line to the ripple, up and down: nothing else changes");
+        assert_eq!(
+            rippled.len(),
+            plain.len() + 3,
+            "a line to the ripple, up and down: nothing else changes"
+        );
         for log in [&plain, &rippled] {
             assert_eq!(log.iter().filter(|c| c.starts_with("Ellipse")).count(), 1);
-            assert_eq!(log.iter().filter(|c| *c == "Fill").count(), 1 + 2, "the filled box and two heads");
+            assert_eq!(
+                log.iter().filter(|c| *c == "Fill").count(),
+                1 + 2,
+                "the filled box and two heads"
+            );
         }
     }
 
     #[test]
     fn a_live_stroke_draws_only_what_is_new() {
-        let mut s = Live { id: "x".into(), l: Some(1), c: "#111111".into(), w: 0.002, pts: vec![0.1, 0.1, 0.5], drawn: 0 };
+        let mut s = Live {
+            id: "x".into(),
+            l: Some(1),
+            c: "#111111".into(),
+            w: 0.002,
+            pts: vec![0.1, 0.1, 0.5],
+            drawn: 0,
+        };
         let mut r = Rec::default();
         draw_new(&mut r, &mut s, 1000.0, false);
-        assert_eq!(r.0, ["prep #111111".to_string(), format!("{:?}", geom::dot(&s.pts, s.w, 1000.0))]);
+        assert_eq!(
+            r.0,
+            [
+                "prep #111111".to_string(),
+                format!("{:?}", geom::dot(&s.pts, s.w, 1000.0))
+            ]
+        );
         s.pts.extend([0.2, 0.1, 0.5, 0.3, 0.2, 0.5]);
         let mut r = Rec::default();
         draw_new(&mut r, &mut s, 1000.0, false);
-        let segs: Vec<String> =
-            (1..3).flat_map(|i| geom::seg(&s.pts, s.w, 1000.0, i)).map(|o| format!("{o:?}")).collect();
+        let segs: Vec<String> = (1..3)
+            .flat_map(|i| geom::seg(&s.pts, s.w, 1000.0, i))
+            .map(|o| format!("{o:?}"))
+            .collect();
         assert_eq!(r.0[1..], segs[..], "no dot again, the two new pieces");
         assert_eq!(s.drawn, 3);
         s.pts.extend([0.4, 0.2, 0.5]);
@@ -633,11 +749,27 @@ mod tests {
     #[test]
     fn redraw_live_starts_over_at_the_view() {
         let v = view();
-        let mut a = Live { id: "a".into(), l: Some(1), c: "#111111".into(), w: 0.002, pts: vec![0.1, 0.1, 0.5], drawn: 1 };
-        let mut b = Live { l: Some(2), ..a.clone() };
+        let mut a = Live {
+            id: "a".into(),
+            l: Some(1),
+            c: "#111111".into(),
+            w: 0.002,
+            pts: vec![0.1, 0.1, 0.5],
+            drawn: 1,
+        };
+        let mut b = Live {
+            l: Some(2),
+            ..a.clone()
+        };
         let mut r = Rec::default();
         redraw_live(&mut r, &v, [&mut a, &mut b], |s| s.l == Some(2));
-        assert_eq!(r.0[..2], [format!("T{:?}", v.ctx_transform(v.cur())), "wipe".to_string()]);
+        assert_eq!(
+            r.0[..2],
+            [
+                format!("T{:?}", v.ctx_transform(v.cur())),
+                "wipe".to_string()
+            ]
+        );
         assert_eq!(r.0.len(), 4, "a's prep and dot; b hidden");
         assert_eq!((a.drawn, b.drawn), (1, 1));
     }
@@ -646,13 +778,24 @@ mod tests {
 
     /// An eraser stroke of colour `c` over [`WAVE`], as wide as the eraser is.
     fn rubber(id: &str, c: &str) -> Item {
-        Item { c: c.into(), w: 0.002 * geom::ERASER_SCALE, ..stroke(id, WAVE.to_vec()) }
+        Item {
+            c: c.into(),
+            w: 0.002 * geom::ERASER_SCALE,
+            ..stroke(id, WAVE.to_vec())
+        }
     }
 
     /// What `draw_full` alone calls for one item, with no culling.
     fn full(s: &Item) -> Vec<String> {
         let mut r = Rec::default();
-        draw_full(&mut r, s, &view(), None, &mut Bounds::default(), &Scene::default());
+        draw_full(
+            &mut r,
+            s,
+            &view(),
+            None,
+            &mut Bounds::default(),
+            &Scene::default(),
+        );
         r.0
     }
 
@@ -679,7 +822,15 @@ mod tests {
         let (mut diagram, mut ink) = (Rec::default(), Rec::default());
         let mut b = Bounds::default();
         for it in items {
-            draw_item(&mut diagram, &mut ink, it, &v, Some(v.cur()), &mut b, &scene);
+            draw_item(
+                &mut diagram,
+                &mut ink,
+                it,
+                &v,
+                Some(v.cur()),
+                &mut b,
+                &scene,
+            );
         }
         (diagram.0, ink.0)
     }
@@ -698,7 +849,12 @@ mod tests {
             sh: sh(serde_json::json!({"k": "line", "h": "end"})),
             ..stroke("arrow", vec![0.4, 0.1, 0.5, 0.6, 0.3, 0.5])
         };
-        let text = Item { c: c.into(), txt: Some("hi".into()), w: 0.02, ..stroke("text", vec![0.1, 0.5, 0.5]) };
+        let text = Item {
+            c: c.into(),
+            txt: Some("hi".into()),
+            w: 0.02,
+            ..stroke("text", vec![0.1, 0.5, 0.5])
+        };
         assert!(boxed.sh.is_some() && arrow.sh.is_some());
         [boxed, arrow, text]
     }
@@ -707,7 +863,10 @@ mod tests {
     fn handwriting_goes_on_the_ink_canvas_and_shapes_arrows_and_text_on_the_diagram() {
         let pen = stroke("pen", WAVE.to_vec());
         let (diagram, ink) = route(&[pen.clone()]);
-        assert!(diagram.is_empty(), "handwriting makes no call on the diagram");
+        assert!(
+            diagram.is_empty(),
+            "handwriting makes no call on the diagram"
+        );
         assert_eq!(ink, full(&pen));
         // the diagram is the diagram whatever its colour: a white box is a box, never an eraser
         for c in ["#d63031", geom::ERASER_COLOR, geom::ERASER_INK] {
@@ -715,7 +874,12 @@ mod tests {
                 let (diagram, ink) = route(&[it.clone()]);
                 assert!(ink.is_empty(), "{} {c}", it.id);
                 assert!(!diagram.is_empty(), "{} {c}", it.id);
-                assert_eq!(painted(&diagram).len(), diagram.len(), "{} {c}: drawn, nothing erased", it.id);
+                assert_eq!(
+                    painted(&diagram).len(),
+                    diagram.len(),
+                    "{} {c}: drawn, nothing erased",
+                    it.id
+                );
             }
         }
     }
@@ -730,11 +894,21 @@ mod tests {
         let rub = rubber("rub", geom::ERASER_INK);
         let after = stroke("after", vec![0.1, 0.2, 0.5, 0.3, 0.2, 0.5]);
         let [boxed, arrow, text] = diagram_items("#0984e3");
-        let board = [boxed.clone(), before.clone(), arrow.clone(), rub.clone(), text.clone(), after.clone()];
+        let board = [
+            boxed.clone(),
+            before.clone(),
+            arrow.clone(),
+            rub.clone(),
+            text.clone(),
+            after.clone(),
+        ];
         let (diagram, ink) = route(&board);
         let (untouched, none) = route(&[boxed, arrow, text]);
         assert!(none.is_empty());
-        assert_eq!(diagram, untouched, "the diagram is drawn as if the eraser was never there");
+        assert_eq!(
+            diagram, untouched,
+            "the diagram is drawn as if the eraser was never there"
+        );
         // the ink canvas: what was written before, the eraser between its two switches, what came after
         let mut want = full(&before);
         want.push("erase on".into());
@@ -742,7 +916,11 @@ mod tests {
         want.push("erase off".into());
         want.extend(full(&after));
         assert_eq!(ink, want);
-        assert_eq!(painted(&ink).len(), full(&before).len() + full(&after).len(), "the eraser paints nothing");
+        assert_eq!(
+            painted(&ink).len(),
+            full(&before).len() + full(&after).len(),
+            "the eraser paints nothing"
+        );
         // upper case on the wire is the same eraser
         let (diagram, ink) = route(&[rubber("rub", "#FFFFFE")]);
         assert!(diagram.is_empty());
@@ -760,11 +938,20 @@ mod tests {
             let (diagram, ink) = route(&[rub]);
             assert_eq!(ink, want, "{c}");
             assert_eq!(diagram, want, "{c}");
-            assert!(painted(&ink).is_empty() && painted(&diagram).is_empty(), "{c}");
+            assert!(
+                painted(&ink).is_empty() && painted(&diagram).is_empty(),
+                "{c}"
+            );
         }
         // an eraser that draws nothing (off the screen, or too short) still leaves both drawing
-        let far = Item { pts: vec![1.9, 1.0, 0.5], ..rubber("far", geom::ERASER_COLOR) };
-        let short = Item { pts: vec![0.1, 0.2], ..rubber("short", geom::ERASER_COLOR) };
+        let far = Item {
+            pts: vec![1.9, 1.0, 0.5],
+            ..rubber("far", geom::ERASER_COLOR)
+        };
+        let short = Item {
+            pts: vec![0.1, 0.2],
+            ..rubber("short", geom::ERASER_COLOR)
+        };
         for it in [far, short] {
             let (diagram, ink) = route(&[it]);
             assert_eq!(ink, ["erase on", "erase off"]);
@@ -773,7 +960,14 @@ mod tests {
     }
 
     fn live(id: &str, c: &str, pts: &[f64]) -> Live {
-        Live { id: id.into(), l: Some(1), c: c.into(), w: 0.012, pts: pts.to_vec(), drawn: 0 }
+        Live {
+            id: id.into(),
+            l: Some(1),
+            c: c.into(),
+            w: 0.012,
+            pts: pts.to_vec(),
+            drawn: 0,
+        }
     }
 
     /// `ops` between the two switches, as one canvas is erased.
@@ -787,10 +981,17 @@ mod tests {
     #[test]
     fn a_live_eraser_erases_as_it_goes_and_is_never_drawn_on_the_live_canvas() {
         let bw = 1000.0;
-        for (c, reaches) in [(geom::ERASER_INK, false), (geom::ERASER_COLOR, true), ("#FFFFFE", false)] {
+        for (c, reaches) in [
+            (geom::ERASER_INK, false),
+            (geom::ERASER_COLOR, true),
+            ("#FFFFFE", false),
+        ] {
             let mut s = live("e", c, &WAVE[..3]);
             let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
-            assert!(draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false), "{c}: it erased");
+            assert!(
+                draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false),
+                "{c}: it erased"
+            );
             let dot = rubbed(c, vec![geom::dot(&s.pts, s.w, bw)]);
             assert!(top.0.is_empty(), "{c}: nothing on the live canvas");
             assert_eq!(ink.0, dot, "{c}");
@@ -799,8 +1000,18 @@ mod tests {
 
             s.pts.extend(&WAVE[3..]);
             let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
-            assert!(draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false));
-            let segs = rubbed(c, (1..3).flat_map(|i| geom::seg(&s.pts, s.w, bw, i)).collect());
+            assert!(draw_live(
+                &mut top,
+                &mut diagram,
+                &mut ink,
+                &mut s,
+                bw,
+                false
+            ));
+            let segs = rubbed(
+                c,
+                (1..3).flat_map(|i| geom::seg(&s.pts, s.w, bw, i)).collect(),
+            );
             assert!(top.0.is_empty());
             assert_eq!(ink.0, segs, "{c}: the two new pieces, no dot again");
             assert_eq!(diagram.0, if reaches { segs } else { vec![] }, "{c}");
@@ -813,15 +1024,35 @@ mod tests {
 
             // a hidden layer's eraser erases nothing, and says so
             s.pts.extend([0.4, 0.2, 0.5]);
-            assert!(!draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, true));
+            assert!(!draw_live(
+                &mut top,
+                &mut diagram,
+                &mut ink,
+                &mut s,
+                bw,
+                true
+            ));
             assert!(top.0.is_empty() && diagram.0.is_empty() && ink.0.is_empty());
             assert_eq!(s.drawn, 4, "hidden still counts as drawn");
         }
         // an ordinary stroke is drawn on the live canvas and touches neither finished canvas
         let mut s = live("p", "#111111", &WAVE[..3]);
         let (mut top, mut diagram, mut ink) = (Rec::default(), Rec::default(), Rec::default());
-        assert!(!draw_live(&mut top, &mut diagram, &mut ink, &mut s, bw, false));
-        assert_eq!(top.0, ["prep #111111".to_string(), format!("{:?}", geom::dot(&s.pts, s.w, bw))]);
+        assert!(!draw_live(
+            &mut top,
+            &mut diagram,
+            &mut ink,
+            &mut s,
+            bw,
+            false
+        ));
+        assert_eq!(
+            top.0,
+            [
+                "prep #111111".to_string(),
+                format!("{:?}", geom::dot(&s.pts, s.w, bw))
+            ]
+        );
         assert!(diagram.0.is_empty() && ink.0.is_empty());
     }
 
@@ -829,23 +1060,51 @@ mod tests {
     fn redraw_live_passes_over_an_eraser_in_progress() {
         let v = view();
         let mut pen = live("p", "#111111", &WAVE[..3]);
-        let mut rub = Live { drawn: 2, ..live("e", geom::ERASER_INK, &WAVE) };
-        let mut all = Live { drawn: 3, ..live("f", geom::ERASER_COLOR, &WAVE) };
+        let mut rub = Live {
+            drawn: 2,
+            ..live("e", geom::ERASER_INK, &WAVE)
+        };
+        let mut all = Live {
+            drawn: 3,
+            ..live("f", geom::ERASER_COLOR, &WAVE)
+        };
         let mut r = Rec::default();
         redraw_live(&mut r, &v, [&mut rub, &mut pen, &mut all], |_| false);
-        assert_eq!(r.0.len(), 4, "the matrix, the wipe, the pen's prep and dot: {:?}", r.0);
+        assert_eq!(
+            r.0.len(),
+            4,
+            "the matrix, the wipe, the pen's prep and dot: {:?}",
+            r.0
+        );
         assert_eq!(r.0[2], "prep #111111");
         assert!(painted(&r.0).len() == 4, "no erasing on the live canvas");
-        assert_eq!((pen.drawn, rub.drawn, all.drawn), (1, 2, 3), "an eraser keeps its place");
+        assert_eq!(
+            (pen.drawn, rub.drawn, all.drawn),
+            (1, 2, 3),
+            "an eraser keeps its place"
+        );
     }
 
     #[test]
     fn erasers_in_progress_erase_again_from_their_first_point_after_a_redraw() {
         let bw = 1000.0;
-        let mut pen = Live { drawn: 1, ..live("p", "#111111", &WAVE) };
-        let mut rub = Live { drawn: 3, ..live("e", geom::ERASER_INK, &WAVE) };
-        let mut all = Live { drawn: 3, ..live("f", geom::ERASER_COLOR, &WAVE[..6]) };
-        let mut gone = Live { l: Some(2), drawn: 1, ..live("g", geom::ERASER_COLOR, &WAVE) };
+        let mut pen = Live {
+            drawn: 1,
+            ..live("p", "#111111", &WAVE)
+        };
+        let mut rub = Live {
+            drawn: 3,
+            ..live("e", geom::ERASER_INK, &WAVE)
+        };
+        let mut all = Live {
+            drawn: 3,
+            ..live("f", geom::ERASER_COLOR, &WAVE[..6])
+        };
+        let mut gone = Live {
+            l: Some(2),
+            drawn: 1,
+            ..live("g", geom::ERASER_COLOR, &WAVE)
+        };
         let whole = |s: &Live| {
             let n = s.pts.len() / 3;
             let mut ops = vec![geom::dot(&s.pts, s.w, bw)];
@@ -854,10 +1113,24 @@ mod tests {
         };
         let (want_rub, want_all) = (whole(&rub), whole(&all));
         let (mut diagram, mut ink) = (Rec::default(), Rec::default());
-        erase_live_again(&mut diagram, &mut ink, [&mut pen, &mut rub, &mut all, &mut gone], bw, |s| s.l == Some(2));
-        assert_eq!(ink.0, [want_rub, want_all.clone()].concat(), "both erasers, whole, in order");
+        erase_live_again(
+            &mut diagram,
+            &mut ink,
+            [&mut pen, &mut rub, &mut all, &mut gone],
+            bw,
+            |s| s.l == Some(2),
+        );
+        assert_eq!(
+            ink.0,
+            [want_rub, want_all.clone()].concat(),
+            "both erasers, whole, in order"
+        );
         assert_eq!(diagram.0, want_all, "only the one that reaches into shapes");
-        assert_eq!((pen.drawn, rub.drawn, all.drawn, gone.drawn), (1, 3, 2, 3), "the pen is not touched; hidden counts");
+        assert_eq!(
+            (pen.drawn, rub.drawn, all.drawn, gone.drawn),
+            (1, 3, 2, 3),
+            "the pen is not touched; hidden counts"
+        );
     }
 
     /// A clock that moves `per` ms each time it is read.
@@ -872,16 +1145,29 @@ mod tests {
     #[test]
     fn a_direct_redraw_fills_the_base_in_slices() {
         let mut r = Redraw::default();
-        let cur = V { z: 2.0, x: 0.1, y: 0.2 };
+        let cur = V {
+            z: 2.0,
+            x: 0.1,
+            y: 0.2,
+        };
         let g = r.start(true, cur);
         assert_eq!((r.rv, r.target, r.buffered), (cur, cur, false));
         let mut drawn = vec![];
         // 2.5 ms per item: the budget (more than 6) is passed after the third
-        assert_eq!(r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))), Step::More);
+        assert_eq!(
+            r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))),
+            Step::More
+        );
         assert_eq!((r.cursor, r.scheduled), (3, true));
         assert_eq!(r.kick(), None, "a frame is already asked for");
-        assert_eq!(r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))), Step::More);
-        assert_eq!(r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))), Step::Done);
+        assert_eq!(
+            r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))),
+            Step::More
+        );
+        assert_eq!(
+            r.step(g, 7, BUDGET_MS, clock(2.5), |i, b| drawn.push((i, b))),
+            Step::Done
+        );
         assert_eq!(drawn, (0..7).map(|i| (i, false)).collect::<Vec<_>>());
         assert!(!r.scheduled);
         assert_eq!(r.kick(), Some(g));
@@ -891,17 +1177,40 @@ mod tests {
     fn a_buffered_redraw_swaps_at_the_end_and_a_newer_one_wins() {
         let mut r = Redraw::default();
         let old = r.rv;
-        let cur = V { z: 1.5, x: 0.0, y: 0.0 };
+        let cur = V {
+            z: 1.5,
+            x: 0.0,
+            y: 0.0,
+        };
         let g1 = r.start(false, cur);
         assert_eq!(r.rv, old, "the base keeps its view until the swap");
-        assert_eq!(r.step(g1, 4, BUDGET_MS, clock(4.0), |_, b| assert!(b)), Step::More);
+        assert_eq!(
+            r.step(g1, 4, BUDGET_MS, clock(4.0), |_, b| assert!(b)),
+            Step::More
+        );
         let g2 = r.start(false, cur);
-        assert_eq!(r.step(g1, 4, BUDGET_MS, clock(0.0), |_, _| panic!("stale")), Step::Stale);
+        assert_eq!(
+            r.step(g1, 4, BUDGET_MS, clock(0.0), |_, _| panic!("stale")),
+            Step::Stale
+        );
         assert_eq!(r.cursor, 0);
-        assert_eq!(r.step(g2, 4, BUDGET_MS, clock(0.0), |_, b| assert!(b)), Step::Swap);
+        assert_eq!(
+            r.step(g2, 4, BUDGET_MS, clock(0.0), |_, b| assert!(b)),
+            Step::Swap
+        );
         assert_eq!((r.rv, r.buffered), (cur, false));
         // an empty board swaps at once
-        let g3 = r.start(false, V { z: 1.0, x: 0.0, y: 0.0 });
-        assert_eq!(r.step(g3, 0, BUDGET_MS, clock(0.0), |_, _| unreachable!()), Step::Swap);
+        let g3 = r.start(
+            false,
+            V {
+                z: 1.0,
+                x: 0.0,
+                y: 0.0,
+            },
+        );
+        assert_eq!(
+            r.step(g3, 0, BUDGET_MS, clock(0.0), |_, _| unreachable!()),
+            Step::Swap
+        );
     }
 }

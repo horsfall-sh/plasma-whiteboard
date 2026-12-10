@@ -13,8 +13,12 @@ const CSS: &str = include_str!("../../web/app.css");
 
 /// The text of the element that opens with `open` (up to its matching `close`).
 fn block<'a>(open: &str, close: &str) -> &'a str {
-    let i = HTML.find(open).unwrap_or_else(|| panic!("{open} is missing"));
-    let j = HTML[i..].find(close).unwrap_or_else(|| panic!("{open} has no {close}"));
+    let i = HTML
+        .find(open)
+        .unwrap_or_else(|| panic!("{open} is missing"));
+    let j = HTML[i..]
+        .find(close)
+        .unwrap_or_else(|| panic!("{open} has no {close}"));
     &HTML[i..i + j + close.len()]
 }
 
@@ -34,24 +38,35 @@ fn bar() -> &'static str {
 
 /// The ids of the toolbar's buttons, in the order they are shown.
 fn bar_ids() -> Vec<&'static str> {
-    buttons(bar()).into_iter().filter_map(|b| attr(b, "id")).collect()
+    buttons(bar())
+        .into_iter()
+        .filter_map(|b| attr(b, "id"))
+        .collect()
 }
 
 /// The toolbar button with this id.
 fn bar_button(id: &str) -> &'static str {
-    buttons(bar()).into_iter().find(|b| attr(b, "id") == Some(id)).unwrap_or_else(|| panic!("{id} is not on the bar"))
+    buttons(bar())
+        .into_iter()
+        .find(|b| attr(b, "id") == Some(id))
+        .unwrap_or_else(|| panic!("{id} is not on the bar"))
 }
 
 /// The body of the CSS rule that opens with exactly this selector at the start of a line.
 fn rule(selector: &str) -> &'static str {
     let open = format!("\n{selector} {{");
-    let i = CSS.find(&open).unwrap_or_else(|| panic!("no rule for {selector}")) + open.len();
+    let i = CSS
+        .find(&open)
+        .unwrap_or_else(|| panic!("no rule for {selector}"))
+        + open.len();
     &CSS[i..i + CSS[i..].find('}').unwrap()]
 }
 
 /// Each `<button ...>...</button>` in `s`.
 fn buttons(s: &str) -> Vec<&str> {
-    s.match_indices("<button").map(|(i, _)| &s[i..i + s[i..].find("</button>").unwrap() + 9]).collect()
+    s.match_indices("<button")
+        .map(|(i, _)| &s[i..i + s[i..].find("</button>").unwrap() + 9])
+        .collect()
 }
 
 fn attr<'a>(b: &'a str, name: &str) -> Option<&'a str> {
@@ -74,16 +89,33 @@ fn svg(b: &str) -> &str {
 fn line_section_is_three_menu_buttons_side_by_side() {
     let bar = block("<div id=\"bar\"", "</div>");
     let ids: Vec<_> = buttons(bar).iter().filter_map(|b| attr(b, "id")).collect();
-    let at = ids.iter().position(|&i| i == "dashBtn").expect("dashBtn in the bar");
+    let at = ids
+        .iter()
+        .position(|&i| i == "dashBtn")
+        .expect("dashBtn in the bar");
     assert_eq!(&ids[at..at + 3], ["dashBtn", "widthBtn", "headBtn"]);
-    for (btn, m) in [("widthBtn", "widthMenu"), ("headBtn", "headMenu"), ("dashBtn", "dashMenu")] {
-        let b = buttons(bar).into_iter().find(|b| attr(b, "id") == Some(btn)).unwrap();
+    for (btn, m) in [
+        ("widthBtn", "widthMenu"),
+        ("headBtn", "headMenu"),
+        ("dashBtn", "dashMenu"),
+    ] {
+        let b = buttons(bar)
+            .into_iter()
+            .find(|b| attr(b, "id") == Some(btn))
+            .unwrap();
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
         assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
-        assert_eq!(attr(b, "class"), Some("tools"), "{btn} keeps the toolbar style");
+        assert_eq!(
+            attr(b, "class"),
+            Some("tools"),
+            "{btn} keeps the toolbar style"
+        );
     }
     // the old S/M/L buttons are gone: thickness lives only in its menu
-    assert!(!bar.contains("data-w="), "no thickness buttons left in the bar");
+    assert!(
+        !bar.contains("data-w="),
+        "no thickness buttons left in the bar"
+    );
 }
 
 /// A-185: line style and thickness were a separator and four buttons away from the shape
@@ -93,36 +125,84 @@ fn line_section_is_three_menu_buttons_side_by_side() {
 #[test]
 fn line_style_and_thickness_sit_right_after_the_shape_picker() {
     let ids = bar_ids();
-    let at = ids.iter().position(|&i| i == "shapeBtn").expect("the shape picker is on the bar");
-    assert_eq!(&ids[at..at + 5], ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "selectBtn"], "{ids:?}");
+    let at = ids
+        .iter()
+        .position(|&i| i == "shapeBtn")
+        .expect("the shape picker is on the bar");
+    assert_eq!(
+        &ids[at..at + 5],
+        ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "selectBtn"],
+        "{ids:?}"
+    );
     // not even a separator comes between the picker and its options
     let bar = bar();
-    let (from, to) = (bar.find(" id=\"shapeBtn\"").unwrap(), bar.find(" id=\"selectBtn\"").unwrap());
-    assert!(!bar[from..to].contains("class=\"sep"), "a separator sits between the shape picker and the line options");
+    let (from, to) = (
+        bar.find(" id=\"shapeBtn\"").unwrap(),
+        bar.find(" id=\"selectBtn\"").unwrap(),
+    );
+    assert!(
+        !bar[from..to].contains("class=\"sep"),
+        "a separator sits between the shape picker and the line options"
+    );
     // the tools that act on what is drawn come next, and one separator closes the run before the eraser
-    assert_eq!(&ids[at + 4..at + 9], ["selectBtn", "bucketBtn", "groupBtn", "delBtn", "eraser"], "{ids:?}");
-    let (from, to) = (bar.find(" id=\"selectBtn\"").unwrap(), bar.find(" id=\"eraser\"").unwrap());
-    assert_eq!(bar[from..to].matches("class=\"sep").count(), 1, "one separator before the eraser");
-    assert!(bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"), "and it is after Delete");
+    assert_eq!(
+        &ids[at + 4..at + 9],
+        ["selectBtn", "bucketBtn", "groupBtn", "delBtn", "eraser"],
+        "{ids:?}"
+    );
+    let (from, to) = (
+        bar.find(" id=\"selectBtn\"").unwrap(),
+        bar.find(" id=\"eraser\"").unwrap(),
+    );
+    assert_eq!(
+        bar[from..to].matches("class=\"sep").count(),
+        1,
+        "one separator before the eraser"
+    );
+    assert!(
+        bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"),
+        "and it is after Delete"
+    );
 }
 
 #[test]
 fn thickness_menu_is_small_medium_large_each_drawn_at_its_width() {
     let items = buttons(menu("widthMenu"));
-    let got: Vec<_> = items.iter().map(|b| (attr(b, "data-w").unwrap(), label(b))).collect();
-    assert_eq!(got, [("0.002", "Small"), ("0.004", "Medium"), ("0.009", "Large")]);
-    let sw: Vec<f64> = items.iter().map(|b| attr(svg(b), "stroke-width").unwrap().parse().unwrap()).collect();
-    assert!(sw.windows(2).all(|w| w[0] < w[1]), "items get thicker: {sw:?}");
-    assert!(items.iter().all(|b| attr(b, "role") == Some("menuitemradio")));
+    let got: Vec<_> = items
+        .iter()
+        .map(|b| (attr(b, "data-w").unwrap(), label(b)))
+        .collect();
+    assert_eq!(
+        got,
+        [("0.002", "Small"), ("0.004", "Medium"), ("0.009", "Large")]
+    );
+    let sw: Vec<f64> = items
+        .iter()
+        .map(|b| attr(svg(b), "stroke-width").unwrap().parse().unwrap())
+        .collect();
+    assert!(
+        sw.windows(2).all(|w| w[0] < w[1]),
+        "items get thicker: {sw:?}"
+    );
+    assert!(items
+        .iter()
+        .all(|b| attr(b, "role") == Some("menuitemradio")));
     // Medium is the default pen and is the one marked before the page script runs
-    let on: Vec<_> = items.iter().filter(|b| attr(b, "aria-checked") == Some("true")).map(|b| label(b)).collect();
+    let on: Vec<_> = items
+        .iter()
+        .filter(|b| attr(b, "aria-checked") == Some("true"))
+        .map(|b| label(b))
+        .collect();
     assert_eq!(on, ["Medium"]);
 }
 
 #[test]
 fn thickness_icon_is_three_lines_thin_to_thick() {
     let b = block("<button type=\"button\" id=\"widthBtn\"", "</button>");
-    let sw: Vec<f64> = svg(b).match_indices("<path").map(|(i, _)| attr(&svg(b)[i..], "stroke-width").unwrap().parse().unwrap()).collect();
+    let sw: Vec<f64> = svg(b)
+        .match_indices("<path")
+        .map(|(i, _)| attr(&svg(b)[i..], "stroke-width").unwrap().parse().unwrap())
+        .collect();
     assert_eq!(sw.len(), 3);
     assert!(sw.windows(2).all(|w| w[0] < w[1]), "{sw:?}");
 }
@@ -131,64 +211,141 @@ fn thickness_icon_is_three_lines_thin_to_thick() {
 fn arrowheads_default_to_end_and_the_icon_starts_on_it() {
     assert_eq!(Heads::default(), Heads::End);
     let items = buttons(menu("headMenu"));
-    let keys: Vec<_> = items.iter().map(|b| (attr(b, "data-head").unwrap(), label(b))).collect();
-    assert_eq!(keys, [("none", "None"), ("end", "End"), ("start", "Start"), ("both", "Both")]);
+    let keys: Vec<_> = items
+        .iter()
+        .map(|b| (attr(b, "data-head").unwrap(), label(b)))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("none", "None"),
+            ("end", "End"),
+            ("start", "Start"),
+            ("both", "Both")
+        ]
+    );
     assert!(keys.iter().all(|(k, _)| Heads::from_key(k).is_some()));
-    let end = items.iter().find(|b| attr(b, "data-head") == Some(Heads::default().key())).unwrap();
+    let end = items
+        .iter()
+        .find(|b| attr(b, "data-head") == Some(Heads::default().key()))
+        .unwrap();
     let btn = block("<button type=\"button\" id=\"headBtn\"", "</button>");
-    assert_eq!(svg(btn), svg(end), "before the page script runs, the button shows End (a chevron)");
+    assert_eq!(
+        svg(btn),
+        svg(end),
+        "before the page script runs, the button shows End (a chevron)"
+    );
 }
 
 #[test]
 fn line_style_menu_and_its_icon_show_solid_dashed_dotted() {
     // the styles are the menu's radio items; the switch that follows them is not a style
-    let items: Vec<_> = buttons(menu("dashMenu")).into_iter().filter(|b| attr(b, "role") == Some("menuitemradio")).collect();
+    let items: Vec<_> = buttons(menu("dashMenu"))
+        .into_iter()
+        .filter(|b| attr(b, "role") == Some("menuitemradio"))
+        .collect();
     let got: Vec<_> = items.iter().map(|b| label(b)).collect();
     assert_eq!(got, ["Solid", "Dashed", "Dotted"]);
     for b in &items {
         let k = attr(b, "data-dash").unwrap();
-        assert_eq!(Dash::from_menu_key(k).map(|d| d.menu_key()), Some(k), "{k} round-trips");
+        assert_eq!(
+            Dash::from_menu_key(k).map(|d| d.menu_key()),
+            Some(k),
+            "{k} round-trips"
+        );
     }
     let btn = svg(block("<button type=\"button\" id=\"dashBtn\"", "</button>"));
-    let dashes: Vec<_> = btn.match_indices("<path").map(|(i, _)| attr(&btn[i..i + btn[i..].find("/>").unwrap()], "stroke-dasharray")).collect();
+    let dashes: Vec<_> = btn
+        .match_indices("<path")
+        .map(|(i, _)| {
+            attr(
+                &btn[i..i + btn[i..].find("/>").unwrap()],
+                "stroke-dasharray",
+            )
+        })
+        .collect();
     assert_eq!(dashes, [None, Some("4 4"), Some("0 4")]);
 }
 
 #[test]
 fn the_eraser_sits_right_beside_undo() {
     let ids = bar_ids();
-    let at = ids.iter().position(|&i| i == "eraser").expect("the eraser is on the bar");
-    assert_eq!(ids.get(at + 1), Some(&"undo"), "Undo comes straight after the eraser: {ids:?}");
+    let at = ids
+        .iter()
+        .position(|&i| i == "eraser")
+        .expect("the eraser is on the bar");
+    assert_eq!(
+        ids.get(at + 1),
+        Some(&"undo"),
+        "Undo comes straight after the eraser: {ids:?}"
+    );
     // and nothing is between the two, not even a separator
     let bar = bar();
     let end = bar.find(" id=\"eraser\"").unwrap();
     let end = end + bar[end..].find("</button>").unwrap() + 9;
-    assert!(bar[end..].trim_start().starts_with("<button type=\"button\" id=\"undo\""), "something sits between the eraser and Undo");
+    assert!(
+        bar[end..]
+            .trim_start()
+            .starts_with("<button type=\"button\" id=\"undo\""),
+        "something sits between the eraser and Undo"
+    );
 }
 
 #[test]
 fn the_eraser_has_one_option_behind_a_hold_and_it_starts_off() {
-    assert_eq!(menu_of("eraser"), Some("eraserMenu"), "holding the eraser opens its options");
+    assert_eq!(
+        menu_of("eraser"),
+        Some("eraserMenu"),
+        "holding the eraser opens its options"
+    );
     let items = buttons(menu("eraserMenu"));
-    let got: Vec<_> = items.iter().map(|b| (attr(b, "id").unwrap(), label(b))).collect();
+    let got: Vec<_> = items
+        .iter()
+        .map(|b| (attr(b, "id").unwrap(), label(b)))
+        .collect();
     assert_eq!(got, [("eraseAllBtn", "Also erase into shapes")]);
     assert_eq!(attr(items[0], "role"), Some("menuitemcheckbox"), "a switch");
-    assert_eq!(attr(items[0], "aria-checked"), Some("false"), "off, so the eraser rubs out handwriting only");
-    assert!(!bar_ids().contains(&"eraseAllBtn"), "the switch is not on the bar");
+    assert_eq!(
+        attr(items[0], "aria-checked"),
+        Some("false"),
+        "off, so the eraser rubs out handwriting only"
+    );
+    assert!(
+        !bar_ids().contains(&"eraseAllBtn"),
+        "the switch is not on the bar"
+    );
 }
 
 #[test]
 fn text_styles_are_behind_a_hold_on_the_text_button_and_off_the_bar() {
     let ids = bar_ids();
     assert!(ids.contains(&"textBtn"));
-    assert!(!ids.contains(&"boldBtn") && !ids.contains(&"italicBtn"), "no style button is left on the bar: {ids:?}");
-    assert_eq!(menu_of("textBtn"), Some("textMenu"), "holding the text button opens the styles");
+    assert!(
+        !ids.contains(&"boldBtn") && !ids.contains(&"italicBtn"),
+        "no style button is left on the bar: {ids:?}"
+    );
+    assert_eq!(
+        menu_of("textBtn"),
+        Some("textMenu"),
+        "holding the text button opens the styles"
+    );
     let items = buttons(menu("textMenu"));
-    let got: Vec<_> = items.iter().map(|b| (attr(b, "id").unwrap(), label(b))).collect();
+    let got: Vec<_> = items
+        .iter()
+        .map(|b| (attr(b, "id").unwrap(), label(b)))
+        .collect();
     assert_eq!(got, [("boldBtn", "Bold"), ("italicBtn", "Italic")]);
     for b in &items {
-        assert_eq!(attr(b, "role"), Some("menuitemcheckbox"), "a style is a switch");
-        assert_eq!(attr(b, "aria-checked"), Some("false"), "new text starts plain");
+        assert_eq!(
+            attr(b, "role"),
+            Some("menuitemcheckbox"),
+            "a style is a switch"
+        );
+        assert_eq!(
+            attr(b, "aria-checked"),
+            Some("false"),
+            "new text starts plain"
+        );
     }
     // the buttons moved; they were not copied
     for id in ["boldBtn", "italicBtn"] {
@@ -198,16 +355,27 @@ fn text_styles_are_behind_a_hold_on_the_text_button_and_off_the_bar() {
 
 #[test]
 fn the_ripple_where_lines_cross_is_a_switch_in_the_line_options_and_starts_off() {
-    assert_eq!(menu_of("dashBtn"), Some("dashMenu"), "holding the line style button opens the line options");
+    assert_eq!(
+        menu_of("dashBtn"),
+        Some("dashMenu"),
+        "holding the line style button opens the line options"
+    );
     let items = buttons(menu("dashMenu"));
     assert_eq!(items.len(), 4, "three styles and the switch");
     let hop = items[3];
     assert_eq!(attr(hop, "id"), Some("hopBtn"), "after the styles");
     assert_eq!(label(hop), "Ripple where lines cross");
     assert_eq!(attr(hop, "role"), Some("menuitemcheckbox"));
-    assert_eq!(attr(hop, "aria-checked"), Some("false"), "lines cross plainly until the viewer asks");
+    assert_eq!(
+        attr(hop, "aria-checked"),
+        Some("false"),
+        "lines cross plainly until the viewer asks"
+    );
     assert_eq!(attr(hop, "data-dash"), None, "it is not a line style");
-    assert!(!bar_ids().contains(&"hopBtn"), "the switch is not on the bar");
+    assert!(
+        !bar_ids().contains(&"hopBtn"),
+        "the switch is not on the bar"
+    );
 }
 
 #[test]
@@ -216,7 +384,11 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
         let b = bar_button(btn);
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
         assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
-        assert_eq!(attr(b, "aria-expanded"), Some("false"), "{btn} starts with its options closed");
+        assert_eq!(
+            attr(b, "aria-expanded"),
+            Some("false"),
+            "{btn} starts with its options closed"
+        );
         // the drawing tools are hidden from a viewer, who therefore has nothing to hold
         assert_eq!(attr(b, "class"), Some("tools"), "{btn}");
         // the colour menu holds a picker and a row of buttons, so it is a dialog
@@ -225,15 +397,31 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
     }
     // a tap on these is the tool itself, so the tooltip is what says there is more
     for btn in ["eraser", "textBtn"] {
-        assert!(attr(bar_button(btn), "title").unwrap().contains("Hold for"), "{btn}");
+        assert!(
+            attr(bar_button(btn), "title").unwrap().contains("Hold for"),
+            "{btn}"
+        );
     }
     // the colour button opens on a tap: no hold in its words, none in its code
-    assert!(!attr(bar_button("colorBtn"), "title").unwrap().contains("Hold"), "colorBtn opens on a tap");
+    assert!(
+        !attr(bar_button("colorBtn"), "title")
+            .unwrap()
+            .contains("Hold"),
+        "colorBtn opens on a tap"
+    );
     let web = include_str!("../src/web.rs");
     let arm = &web[web.find("\"colorBtn\" => {").unwrap()..];
     let arm = &arm[..arm.find("_ => {}").unwrap()];
-    let code: String = arm.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
-    assert!(code.contains("toggle_menu(\"colorMenu\")") && !code.contains("timeout") && !code.contains("hold"), "{code}");
+    let code: String = arm
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        code.contains("toggle_menu(\"colorMenu\")")
+            && !code.contains("timeout")
+            && !code.contains("hold"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -247,7 +435,12 @@ fn every_menu_of_the_page_is_in_the_one_list_that_closes_them() {
         assert!(tag.ends_with(" hidden>"), "{m} starts closed");
     }
     // and none is missing from the list: a menu left out would stay open under the pen
-    let mut found: Vec<_> = HTML.match_indices("<div").map(|(i, _)| &HTML[i..i + HTML[i..].find('>').unwrap()]).filter(|t| attr(t, "class") == Some("menu")).map(|t| attr(t, "id").expect("a menu has an id")).collect();
+    let mut found: Vec<_> = HTML
+        .match_indices("<div")
+        .map(|(i, _)| &HTML[i..i + HTML[i..].find('>').unwrap()])
+        .filter(|t| attr(t, "class") == Some("menu"))
+        .map(|t| attr(t, "id").expect("a menu has an id"))
+        .collect();
     let mut listed: Vec<_> = MENUS.iter().map(|(_, m)| *m).collect();
     found.sort_unstable();
     listed.sort_unstable();
@@ -256,37 +449,76 @@ fn every_menu_of_the_page_is_in_the_one_list_that_closes_them() {
 
 #[test]
 fn handwriting_has_a_canvas_of_its_own_between_the_diagram_and_the_live_strokes() {
-    let ids: Vec<_> = HTML.match_indices("<canvas").map(|(i, _)| attr(&HTML[i..i + HTML[i..].find('>').unwrap()], "id").unwrap()).collect();
-    assert_eq!(ids, ["base", "ink", "live", "fx"], "a later canvas lies over an earlier one");
+    let ids: Vec<_> = HTML
+        .match_indices("<canvas")
+        .map(|(i, _)| attr(&HTML[i..i + HTML[i..].find('>').unwrap()], "id").unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["base", "ink", "live", "fx"],
+        "a later canvas lies over an earlier one"
+    );
 }
 
 #[test]
 fn the_grid_is_the_papers_own_background_under_canvases_that_have_none() {
     // what the eraser can reach is a canvas; the grid is not on one, so no stroke can rub it out
     let paper = HTML.find("<div id=\"paper\"").expect("the paper");
-    assert!(paper < HTML.find("<canvas").unwrap(), "the paper lies under every canvas");
+    assert!(
+        paper < HTML.find("<canvas").unwrap(),
+        "the paper lies under every canvas"
+    );
     let grid = rule("body.grid #paper");
-    assert!(grid.contains("var(--gs") && grid.trim_end().ends_with("#fff;"), "the grid lines are drawn by the paper, on white: {grid}");
-    assert!(!rule("canvas").contains("background"), "a canvas is clear where nothing is drawn");
-    assert!(!CSS.contains("#base {") && !CSS.contains("#ink {"), "neither layer is styled on its own");
+    assert!(
+        grid.contains("var(--gs") && grid.trim_end().ends_with("#fff;"),
+        "the grid lines are drawn by the paper, on white: {grid}"
+    );
+    assert!(
+        !rule("canvas").contains("background"),
+        "a canvas is clear where nothing is drawn"
+    );
+    assert!(
+        !CSS.contains("#base {") && !CSS.contains("#ink {"),
+        "neither layer is styled on its own"
+    );
 }
 
 #[test]
 fn the_pen_lag_readout_is_served_hidden_off_the_toolbar_and_lets_the_pen_through() {
     // only the page's `?lag=1` shows it (`lag::flag`): as served, it is not there to see
     let tag = block("<div id=\"lag\"", ">");
-    assert!(tag.ends_with(" hidden>"), "the readout starts hidden: {tag}");
+    assert!(
+        tag.ends_with(" hidden>"),
+        "the readout starts hidden: {tag}"
+    );
     let all = block("<div id=\"lag\"", "</div>");
-    assert!(all.contains("<pre id=\"lagText\"></pre>"), "its text is written by the page, as text: {all}");
-    assert_eq!(buttons(all).iter().filter_map(|b| attr(b, "id")).collect::<Vec<_>>(), ["lagCopy"]);
+    assert!(
+        all.contains("<pre id=\"lagText\"></pre>"),
+        "its text is written by the page, as text: {all}"
+    );
+    assert_eq!(
+        buttons(all)
+            .iter()
+            .filter_map(|b| attr(b, "id"))
+            .collect::<Vec<_>>(),
+        ["lagCopy"]
+    );
     assert!(!bar().contains("lag"), "the toolbar gains nothing from it");
     // the pen draws through it, and only its one button takes a tap
     let lag = rule("#lag");
     assert!(lag.contains("pointer-events: none"), "{lag}");
     assert!(rule("#lag button").contains("pointer-events: auto"));
     // showing it must not change what it times: it does not fade or move while a stroke is drawn
-    assert!(!lag.contains("transition") && !lag.contains("filter"), "{lag}");
-    assert!(CSS.lines().filter(|l| l.contains("body.drawing")).all(|l| !l.contains("#lag")), "it is no part of the fade");
+    assert!(
+        !lag.contains("transition") && !lag.contains("filter"),
+        "{lag}"
+    );
+    assert!(
+        CSS.lines()
+            .filter(|l| l.contains("body.drawing"))
+            .all(|l| !l.contains("#lag")),
+        "it is no part of the fade"
+    );
 }
 
 /// A-185: a tablet has no Delete key, so the select tool has a Delete button. It sits with
@@ -295,54 +527,124 @@ fn the_pen_lag_readout_is_served_hidden_off_the_toolbar_and_lets_the_pen_through
 #[test]
 fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
     let ids = bar_ids();
-    let at = ids.iter().position(|&i| i == "groupBtn").expect("Group is on the bar");
-    assert_eq!(ids.get(at + 1), Some(&"delBtn"), "Delete comes straight after Group: {ids:?}");
+    let at = ids
+        .iter()
+        .position(|&i| i == "groupBtn")
+        .expect("Group is on the bar");
+    assert_eq!(
+        ids.get(at + 1),
+        Some(&"delBtn"),
+        "Delete comes straight after Group: {ids:?}"
+    );
     let (group, del) = (bar_button("groupBtn"), bar_button("delBtn"));
     for b in [group, del] {
         let tag = &b[..b.find('>').unwrap() + 1];
-        assert!(tag.ends_with(" hidden>"), "the page shows it with the select tool: {tag}");
-        assert_eq!(attr(b, "aria-disabled"), Some("true"), "nothing is selected yet: {tag}");
-        assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");
+        assert!(
+            tag.ends_with(" hidden>"),
+            "the page shows it with the select tool: {tag}"
+        );
+        assert_eq!(
+            attr(b, "aria-disabled"),
+            Some("true"),
+            "nothing is selected yet: {tag}"
+        );
+        assert_eq!(
+            attr(b, "class"),
+            Some("tools"),
+            "it fades with the other tools while drawing"
+        );
         // the page rewrites the title as the selection changes, and this is one of its own
         let title = attr(b, "title").unwrap();
         assert_eq!(attr(b, "aria-label"), Some(title));
-        assert!(include_str!("../src/web.rs").contains(&format!("\"{title}\"")), "the page never writes {title:?}");
+        assert!(
+            include_str!("../src/web.rs").contains(&format!("\"{title}\"")),
+            "the page never writes {title:?}"
+        );
     }
     assert_eq!(attr(del, "title"), Some("Delete: select something first"));
-    assert!(rule("#groupBtn[aria-disabled=\"true\"], #delBtn[aria-disabled=\"true\"]").contains("opacity: .4"), "a disabled one is dimmed");
+    assert!(
+        rule("#groupBtn[aria-disabled=\"true\"], #delBtn[aria-disabled=\"true\"]")
+            .contains("opacity: .4"),
+        "a disabled one is dimmed"
+    );
     // Crumple's bin throws the whole board away: Delete must not look like it, or like anything else
-    let same = buttons(bar()).into_iter().filter(|b| b.contains("<svg") && svg(b) == svg(del)).count();
+    let same = buttons(bar())
+        .into_iter()
+        .filter(|b| b.contains("<svg") && svg(b) == svg(del))
+        .count();
     assert_eq!(same, 1, "Delete's icon is its own");
-    assert!(!svg(del).contains("M4 7h16"), "and it is not the bin: {}", svg(del));
-    assert!(svg(bar_button("crumpleBtn")).contains("M4 7h16"), "which is Crumple's");
+    assert!(
+        !svg(del).contains("M4 7h16"),
+        "and it is not the bin: {}",
+        svg(del)
+    );
+    assert!(
+        svg(bar_button("crumpleBtn")).contains("M4 7h16"),
+        "which is Crumple's"
+    );
 }
 
 /// A-185 2c: one colour button, not a row of swatches. It shows the colour in use; the recent
 /// colours live inside the menu a hold on it opens.
 #[test]
 fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
-    assert!(!bar().contains("id=\"swatches\""), "no swatch row on the bar");
-    assert!(block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"").contains("id=\"swatches\""), "the recents are in the colour menu");
+    assert!(
+        !bar().contains("id=\"swatches\""),
+        "no swatch row on the bar"
+    );
+    assert!(
+        block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"").contains("id=\"swatches\""),
+        "the recents are in the colour menu"
+    );
     let menu = block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"");
     let first = menu.find("<button").unwrap();
-    assert!(menu[first..].starts_with("<button type=\"button\" id=\"newColour\""), "row 1 of the dropdown is New colour");
-    assert!(menu.find("id=\"newColour\"").unwrap() < menu.find("id=\"swatches\"").unwrap(), "the recents come below it");
-    assert!(menu.contains("id=\"colorPicker\" hidden"), "the picker waits behind New colour");
+    assert!(
+        menu[first..].starts_with("<button type=\"button\" id=\"newColour\""),
+        "row 1 of the dropdown is New colour"
+    );
+    assert!(
+        menu.find("id=\"newColour\"").unwrap() < menu.find("id=\"swatches\"").unwrap(),
+        "the recents come below it"
+    );
+    assert!(
+        menu.contains("id=\"colorPicker\" hidden"),
+        "the picker waits behind New colour"
+    );
     let b = bar_button("colorBtn");
-    assert!(b.contains("id=\"colorDot\""), "the button shows the colour in use: {b}");
-    assert_eq!(attr(b, "class"), Some("tools"), "it fades with the other tools while drawing");
+    assert!(
+        b.contains("id=\"colorDot\""),
+        "the button shows the colour in use: {b}"
+    );
+    assert_eq!(
+        attr(b, "class"),
+        Some("tools"),
+        "it fades with the other tools while drawing"
+    );
     let ids = bar_ids();
-    assert_eq!(ids.first(), Some(&"colorBtn"), "it is still the first button: {ids:?}");
+    assert_eq!(
+        ids.first(),
+        Some(&"colorBtn"),
+        "it is still the first button: {ids:?}"
+    );
 }
 
 #[test]
 fn the_eraser_outline_is_hidden_by_default_and_never_takes_a_pointer() {
-    let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/index.html")).unwrap();
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/app.css")).unwrap();
-    assert!(html.contains("<div id=\"eraserRing\" hidden"), "starts hidden");
+    let html =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/index.html")).unwrap();
+    let css =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web/app.css")).unwrap();
+    assert!(
+        html.contains("<div id=\"eraserRing\" hidden"),
+        "starts hidden"
+    );
     let rule = &css[css.find("#eraserRing {").expect("a rule")..];
     let rule = &rule[..rule.find('}').unwrap()];
-    for want in ["pointer-events: none", "border-radius: 50%", "position: fixed"] {
+    for want in [
+        "pointer-events: none",
+        "border-radius: 50%",
+        "position: fixed",
+    ] {
         assert!(rule.contains(want), "{want}");
     }
 }
