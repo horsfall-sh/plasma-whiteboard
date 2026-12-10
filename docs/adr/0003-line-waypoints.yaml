@@ -1,8 +1,9 @@
-status: proposed       # proposed -> accepted (after red-keep delta review) -> built
+status: accepted       # v0.5.2 part (wire key w, Straight/Bent menu, automatic elbow, re-route); handles and click-to-add are v0.5.3/v0.5.4, still proposed
 id: 0003
 title: Lines carry an optional list of bend nodes (waypoints)
 order: 440e35f91e72 (A-251 amendment), 66ece4e110da
 decided_by: James (bends he places himself; straight or bent in the line menu; click a straight line to add a node)
+releases: v0.5.2 = wire key w + Line route menu + automatic elbow + re-route (built). v0.5.3 = node handles and drag. v0.5.4 = click a straight line to add a node, double-click or Delete to remove one. v0.5.5 = SVG export draws the node path (A-250).
 context: >
   A line is {"k":"line","h","a"?,"b"?,"d"?,"g"?} with pts = its two ends. The relay refuses any other key.
   A bent line needs the bend points on the wire so every peer draws the same path.
@@ -12,7 +13,7 @@ decision:
   relay_change: in clean_shape only. Allow "w" on "line". Refuse unless it is an array of 1..=16 pairs of finite numbers.
     Clamp x to -1..2 and y to -ASPECT..2*ASPECT (as clean_pts), round to 4 decimals, write canonically after a/b and before d.
     An empty list or a non-pair is refused. No change to the share, E2E, auth or room protocol. One new test file section.
-  page: rounded corners are drawn by the page (radius capped by the neighbour segment); nodes are handles on a selected line.
+  page: rounded corners are drawn by the page (radius capped by the neighbour segment). v0.5.2 draws them; nodes as handles on a selected line come in v0.5.3 (not built yet).
   attached_ends: a and b stay anchors; nodes are free points on the wire.
   automatic_route: there is no flag on the wire (order 669ecc515b15). The Bent menu choice draws a line with two nodes, the elbow of its ends:
     across first when wider than tall, down first when taller; level or plumb ends get no node. A line is automatic while its nodes equal
