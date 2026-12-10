@@ -642,11 +642,11 @@ mod catch_up_tests {
         let mut charge = memory::Queued::new(mem);
         let (mut held, mut queue) = (0usize, VecDeque::new());
         for n in 0..200 {
-            tx.send(out(n)).unwrap();
+            assert!(tx.send(out(n)).is_ok());
         }
         assert!(drain(&mut rx, peer, &mut held, &mut charge, &mut queue).is_ok());
         for n in 200..400 {
-            tx.send(out(n)).unwrap();
+            assert!(tx.send(out(n)).is_ok());
         }
         assert!(drain(&mut rx, peer, &mut held, &mut charge, &mut queue).is_ok());
         assert_eq!(queue.len(), 400);
@@ -665,7 +665,7 @@ mod catch_up_tests {
         let mut charge = memory::Queued::new(mem);
         let (mut held, mut queue) = (0usize, VecDeque::new());
         for n in 0..10 {
-            tx.send(out(n)).unwrap();
+            assert!(tx.send(out(n)).is_ok());
         }
         assert_eq!(
             drain(&mut rx, peer, &mut held, &mut charge, &mut queue),
