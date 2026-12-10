@@ -1938,8 +1938,11 @@ impl Input {
     /// The nodes of line `old` (nodes `bends`) once its ends are at `p`: an automatic route is
     /// worked out again for the new ends, any other keeps its nodes (ADR 0003).
     fn route_after(old: &Item, bends: &[(f64, f64)], p: &[f64; 4]) -> Vec<(f64, f64)> {
+        if old.pts.len() < 6 {
+            return bends.to_vec();
+        }
         let was = [old.pts[0], old.pts[1], old.pts[3], old.pts[4]];
-        if old.pts.len() >= 6 && shape::is_auto(&was, bends) {
+        if shape::is_auto(&was, bends) {
             shape::elbow(p)
         } else {
             bends.to_vec()
@@ -3190,6 +3193,33 @@ pub fn clean_text(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::Board;
+
+    /// WB4: a line item whose points are too few to hold both ends keeps its nodes
+    /// instead of panicking on an out-of-range index.
+    #[test]
+    fn route_after_a_short_item_keeps_its_nodes() {
+        let item = |pts: Vec<f64>| Item {
+            id: "x".into(),
+            l: None,
+            q: None,
+            c: "#000".into(),
+            w: 1.0,
+            pts,
+            txt: None,
+            sh: None,
+            st: Style::default(),
+        };
+        let bends = [(1.0, 2.0)];
+        let p = [0.0, 0.0, 10.0, 10.0];
+        for n in 0..6 {
+            let old = item(vec![0.0; n]);
+            assert_eq!(
+                Input::route_after(&old, &bends, &p),
+                bends.to_vec(),
+                "len {n}"
+            );
+        }
+    }
 
     /// A host that records what input asked of it.
     struct Rec {
