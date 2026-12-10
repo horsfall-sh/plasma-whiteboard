@@ -160,7 +160,23 @@ impl Client {
                 Ok(Some(m)) => m,
             };
             match m {
-                Ok(Message::Text(t)) => return Some(serde_json::from_str(&t).unwrap()),
+                Ok(Message::Text(t)) => match serde_json::from_str(&t) {
+                    Ok(v) => return Some(v),
+                    Err(e) => {
+                        // Say what the frame looked like where it stopped parsing, so a
+                        // cut or garbled frame can be told from a reader fault.
+                        let b = t.as_bytes();
+                        let at = e.column().min(b.len());
+                        let lo = at.saturating_sub(40);
+                        let hi = (at + 40).min(b.len());
+                        panic!(
+                            "frame of {} bytes does not parse: {e}; bytes {lo}..{hi}: {:?}; tail: {:?}",
+                            b.len(),
+                            String::from_utf8_lossy(&b[lo..hi]),
+                            String::from_utf8_lossy(&b[b.len().saturating_sub(40)..])
+                        );
+                    }
+                },
                 Ok(Message::Close(c)) => {
                     self.ended = format!("close frame {c:?}");
                     return None;
