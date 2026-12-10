@@ -318,6 +318,9 @@ fn width_json(w: f32) -> String {
     s
 }
 
+/// Most bend nodes on one line (ADR 0003).
+const MAX_WAYPOINTS: usize = 16;
+
 /// Check a point list and clamp it to the board. None: refuse the message.
 fn clean_pts(mut v: Vec<f32>) -> Option<Vec<f32>> {
     if v.len() % 3 != 0 || v.len() > MAX_POINTS * 3 {
@@ -389,7 +392,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
     let k = m.get("k")?.as_str()?;
     let allowed: &[&str] = match k {
         "rect" | "ellipse" | "tri" => &["k", "n", "f", "fc", "d", "g"],
-        "line" => &["k", "h", "a", "b", "d", "g"],
+        "line" => &["k", "h", "a", "b", "w", "d", "g"],
         "text" => &["k", "b", "i", "g"],
         "ink" => &["k", "g"],
         _ => return None,
@@ -454,6 +457,26 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                 if let Some((_, j)) = e {
                     out += &format!(r#","{k}":{j}"#);
                 }
+            }
+            // Bend nodes (ADR 0003): 1..=MAX_WAYPOINTS [x, y] pairs, clamped to the board by the
+            // same clamp as every point list, rounded to 4 decimals. Absent means straight.
+            if let Some(w) = m.get("w") {
+                let w = w.as_array()?;
+                if w.is_empty() || w.len() > MAX_WAYPOINTS {
+                    return None;
+                }
+                let mut flat = Vec::with_capacity(w.len() * 3);
+                for p in w {
+                    let p = p.as_array().filter(|p| p.len() == 2)?;
+                    flat.push(p[0].as_f64()? as f32);
+                    flat.push(p[1].as_f64()? as f32);
+                    flat.push(0.0);
+                }
+                let flat = clean_pts(flat)?;
+                let r = |x: f32| (f64::from(x) * 10000.0).round() / 10000.0 + 0.0;
+                let list: Vec<String> =
+                    flat.chunks(3).map(|c| format!("[{},{}]", r(c[0]), r(c[1]))).collect();
+                out += &format!(r#","w":[{}]"#, list.join(","));
             }
         }
         "text" => {
@@ -1502,6 +1525,37 @@ mod tests {
         assert!(clean_pts(vec![0.1, f32::INFINITY, 0.5]).is_none());
         assert!(clean_pts(vec![0.0; (MAX_POINTS + 1) * 3]).is_none());
         assert!(clean_pts(vec![0.0; MAX_POINTS * 3]).is_some());
+    }
+
+    #[test]
+    fn a_line_may_carry_bend_nodes_and_nothing_else_may() {
+        let line = |w: &str| {
+            let v: serde_json::Value =
+                serde_json::from_str(&format!(r#"{{"k":"line","w":{w},"d":"dash"}}"#)).unwrap();
+            clean_shape(&v, &[0.1, 0.1, 0.5, 0.9, 0.5, 0.5], false)
+        };
+        // clamped, rounded to 4 places, written after the ends and before the dash
+        assert_eq!(
+            line("[[0.123456,0.2],[5,-9],[1,1.0]]").unwrap(),
+            format!(r#"{{"k":"line","h":"end","w":[[0.1235,0.2],[2,-{ASPECT}],[1,1]],"d":"dash"}}"#)
+        );
+        assert!(line("[[0.5,0.5]]").is_some());
+        let n = |c: usize| format!("[{}]", vec!["[0.5,0.5]"; c].join(","));
+        assert!(line(&n(MAX_WAYPOINTS)).is_some());
+        assert!(line(&n(MAX_WAYPOINTS + 1)).is_none());
+        assert!(line("[]").is_none());
+        assert!(line("[[0.5]]").is_none());
+        assert!(line("[[0.5,0.5,0.5]]").is_none());
+        assert!(line(r#"[["a",0.5]]"#).is_none());
+        assert!(line("[[true,0.5]]").is_none());
+        assert!(line("[[null,0.5]]").is_none());
+        assert!(line("[[[0.5],0.5]]").is_none());
+        assert!(line(r#""x""#).is_none());
+        assert!(line("[[1e300,0.5]]").is_none(), "too big for f32: refused, no panic");
+        assert!(line("[[3,0.5]]").is_some(), "an integer is a number");
+        // "w" is still an unknown key on every other kind
+        let r: serde_json::Value = serde_json::from_str(r#"{"k":"rect","n":"a","f":false,"w":[[0.5,0.5]]}"#).unwrap();
+        assert!(clean_shape(&r, &[0.1, 0.1, 0.5, 0.9, 0.5, 0.5], false).is_none());
     }
 
     #[test]
