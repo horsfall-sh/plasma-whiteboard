@@ -146,6 +146,55 @@ struct Live {
     c: String,
     w: f32,
     pts: Vec<f32>,
+    /// What `pts` holds of the shared budget and of its address's share (council H2);
+    /// given back when the stroke ends, is undone, or its connection leaves.
+    spent: Spent,
+}
+
+/// Bytes of a live stroke's points, charged to the memory budget and to the address that
+/// is drawing it, until it is dropped.
+struct Spent {
+    mem: Arc<Memory>,
+    held: Option<Held>,
+    bytes: usize,
+}
+
+impl Spent {
+    fn new(mem: Arc<Memory>, held: Option<Held>) -> Spent {
+        Spent {
+            mem,
+            held,
+            bytes: 0,
+        }
+    }
+
+    /// Charge `n` more bytes, or say the budget (or this address's share) has no room.
+    fn grow(&mut self, n: usize) -> bool {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|h| !h.take(n, self.mem.addr_cap()))
+        {
+            return false;
+        }
+        if !self.mem.grow(n) {
+            if let Some(h) = &self.held {
+                h.give(n);
+            }
+            return false;
+        }
+        self.bytes += n;
+        true
+    }
+}
+
+impl Drop for Spent {
+    fn drop(&mut self) {
+        self.mem.shrink(self.bytes);
+        if let Some(h) = &self.held {
+            h.give(self.bytes);
+        }
+    }
 }
 
 struct State {
@@ -165,6 +214,8 @@ struct State {
     ids: HashSet<String>,
     layers: Vec<Layer>,
     live: HashMap<String, Live>,
+    /// Each connection's address share of the budget, for what its live strokes hold.
+    helds: HashMap<u64, Held>,
     conns: usize,
     /// The connections that joined as viewers (counted in `conns` too).
     viewers: usize,
@@ -748,6 +799,7 @@ impl Room {
                 ids,
                 layers,
                 live: HashMap::new(),
+                helds: HashMap::new(),
                 conns: 0,
                 viewers: 0,
                 sheets: Bucket::new(SHEETS_BURST, SHEETS_PER_SEC),
@@ -958,6 +1010,9 @@ impl Room {
             Seat::Full => role = Role::View,
         }
         st.conns += 1;
+        if let Some(h) = held {
+            st.helds.insert(conn, h.clone());
+        }
         if role == Role::View {
             st.viewers += 1;
         }
@@ -1011,6 +1066,7 @@ impl Room {
     pub fn leave(&self, peer: Peer) {
         let conn = peer.conn;
         let mut st = self.st.lock().unwrap();
+        st.helds.remove(&conn);
         st.conns = st.conns.saturating_sub(1);
         if peer.role == Role::View {
             st.viewers = st.viewers.saturating_sub(1);
@@ -1121,6 +1177,7 @@ impl Room {
                         c,
                         w,
                         pts: Vec::new(),
+                        spent: Spent::new(self.mem.clone(), st.helds.get(&conn).cloned()),
                     },
                 );
             }
@@ -1133,6 +1190,9 @@ impl Room {
                 }
                 let Some(pts) = clean_pts(pts) else { return };
                 if s.pts.len() + pts.len() > MAX_POINTS * 3 {
+                    return;
+                }
+                if !s.spent.grow(pts.len() * std::mem::size_of::<f32>()) {
                     return;
                 }
                 self.others(
