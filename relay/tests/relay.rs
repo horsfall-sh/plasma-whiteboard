@@ -91,6 +91,8 @@ struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// How long a read waits for the next frame before it counts as the end.
     wait: Duration,
+    /// Why the last `raw` returned None: a timeout, a Close frame (with its reason) or a ws error.
+    ended: String,
 }
 
 const WHO_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -99,7 +101,7 @@ const WHO_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
 impl Client {
     async fn open(addr: &str) -> Client {
         let (ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
-        Client { ws, wait: Duration::from_secs(3) }
+        Client { ws, wait: Duration::from_secs(3), ended: String::new() }
     }
 
     /// Join and read up to `ready`. Returns the client, hello and the snapshot strokes.
@@ -126,10 +128,27 @@ impl Client {
 
     async fn raw(&mut self) -> Option<Value> {
         loop {
-            let m = tokio::time::timeout(self.wait, self.ws.next()).await.ok()??;
+            let m = match tokio::time::timeout(self.wait, self.ws.next()).await {
+                Err(_) => {
+                    self.ended = format!("timeout after {:?}", self.wait);
+                    return None;
+                }
+                Ok(None) => {
+                    self.ended = "stream ended".into();
+                    return None;
+                }
+                Ok(Some(m)) => m,
+            };
             match m {
                 Ok(Message::Text(t)) => return Some(serde_json::from_str(&t).unwrap()),
-                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(Message::Close(c)) => {
+                    self.ended = format!("close frame {c:?}");
+                    return None;
+                }
+                Err(e) => {
+                    self.ended = format!("ws error {e}");
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -138,7 +157,10 @@ impl Client {
     /// The next message that is not a presence count.
     async fn next(&mut self) -> Value {
         loop {
-            let m = self.raw().await.expect("expected a message");
+            let m = match self.raw().await {
+                Some(m) => m,
+                None => panic!("expected a message; the read ended: {}", self.ended),
+            };
             if m["t"] != "n" {
                 return m;
             }
@@ -908,7 +930,7 @@ async fn join_from(addr: &str, key: &str, who: &str, ip: &str) -> Client {
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
     req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws, wait: Duration::from_secs(3) };
+    let mut c = Client { ws, wait: Duration::from_secs(3), ended: String::new() };
     c.send(json!({"t": "join", "key": key, "who": who})).await;
     c.expect("hello").await;
     while c.next().await["t"] != "ready" {}
@@ -1266,7 +1288,7 @@ async fn stall_from(addr: &str, key: &str, ip: &str) -> (Client, Value) {
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
     req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
     let (ws, _) = connect_async(req).await.unwrap();
-    let mut c = Client { ws, wait: Duration::from_secs(3) };
+    let mut c = Client { ws, wait: Duration::from_secs(3), ended: String::new() };
     c.send(json!({"t": "join", "key": key})).await;
     let first = c.next().await;
     (c, first)
