@@ -131,7 +131,14 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
         .expect("the shape picker is on the bar");
     assert_eq!(
         &ids[at..at + 6],
-        ["shapeBtn", "dashBtn", "widthBtn", "headBtn", "routeBtn", "selectBtn"],
+        [
+            "shapeBtn",
+            "dashBtn",
+            "widthBtn",
+            "headBtn",
+            "routeBtn",
+            "selectBtn"
+        ],
         "{ids:?}"
     );
     // not even a separator comes between the picker and its options
@@ -146,7 +153,7 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
     );
     // the tools that act on what is drawn come next, and one separator closes the run before the eraser
     assert_eq!(
-        &ids[at + 4..at + 9],
+        &ids[at + 5..at + 10],
         ["selectBtn", "bucketBtn", "groupBtn", "delBtn", "eraser"],
         "{ids:?}"
     );
