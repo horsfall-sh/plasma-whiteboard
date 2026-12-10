@@ -30,6 +30,27 @@ const LAYER_PER_SEC: f64 = 1.0 / 30.0;
 const CREATE_BURST: f64 = 10.0;
 const CREATE_PER_SEC: f64 = 0.1;
 
+/// Most addresses each of the create, join and layer maps tracks (W4). `prune` only drops
+/// full buckets, so a flood from many addresses could grow them between sweeps; at the cap
+/// the entry touched longest ago makes room.
+const MAX_TRACKED: usize = 50_000;
+
+/// `map[k]`, made if absent. A new entry into a map already at `cap` first evicts the entry
+/// whose bucket was touched longest ago.
+fn capped_entry<'a>(
+    map: &'a mut HashMap<IpKey, Bucket>,
+    k: IpKey,
+    cap: usize,
+    make: impl FnOnce() -> Bucket,
+) -> &'a mut Bucket {
+    if !map.contains_key(&k) && map.len() >= cap {
+        if let Some(oldest) = map.iter().min_by_key(|(_, b)| b.at).map(|(k, _)| *k) {
+            map.remove(&oldest);
+        }
+    }
+    map.entry(k).or_insert_with(make)
+}
+
 pub struct Bucket {
     tokens: f64,
     cap: f64,
@@ -154,7 +175,8 @@ impl IpGuard {
     /// Whether the address may be given another new contributor layer.
     pub fn may_add_layer(&self) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.layers.entry(self.key).or_insert_with(|| Bucket::new(LAYER_BURST, LAYER_PER_SEC)).take()
+        let new = || Bucket::new(LAYER_BURST, LAYER_PER_SEC);
+        capped_entry(&mut g.layers, self.key, MAX_TRACKED, new).take()
     }
 }
 
@@ -203,10 +225,8 @@ impl IpLimits {
 
     pub fn may_create(&self, ip: IpAddr) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.creates
-            .entry(key(ip))
-            .or_insert_with(|| Bucket::new(CREATE_BURST, CREATE_PER_SEC))
-            .take()
+        let new = || Bucket::new(CREATE_BURST, CREATE_PER_SEC);
+        capped_entry(&mut g.creates, key(ip), MAX_TRACKED, new).take()
     }
 
     /// Open a connection slot. Err: why not, for the client.
@@ -216,7 +236,8 @@ impl IpLimits {
         if g.conns.get(&k).is_some_and(|n| *n >= MAX_CONNS_PER_IP) {
             return Err("too many connections from this address");
         }
-        if !g.joins.entry(k).or_insert_with(|| Bucket::new(JOIN_BURST, JOIN_PER_SEC)).take() {
+        let new = || Bucket::new(JOIN_BURST, JOIN_PER_SEC);
+        if !capped_entry(&mut g.joins, k, MAX_TRACKED, new).take() {
             return Err("connecting too often; wait a moment");
         }
         *g.conns.entry(k).or_insert(0) += 1;
@@ -243,6 +264,26 @@ impl IpLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// W4: a map at its cap evicts the entry touched longest ago, never grows past it.
+    #[test]
+    fn a_full_map_evicts_the_oldest_entry() {
+        let k = |n: u8| IpKey([n; 16]);
+        let mut m: HashMap<IpKey, Bucket> = HashMap::new();
+        for n in 1..=3u8 {
+            capped_entry(&mut m, k(n), 3, || Bucket::new(1.0, 1.0));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // touching 1 makes 2 the oldest
+        capped_entry(&mut m, k(1), 3, || Bucket::new(1.0, 1.0)).take();
+        capped_entry(&mut m, k(4), 3, || Bucket::new(1.0, 1.0));
+        assert_eq!(m.len(), 3);
+        assert!(m.contains_key(&k(1)) && m.contains_key(&k(3)) && m.contains_key(&k(4)));
+        assert!(!m.contains_key(&k(2)));
+        // an address already tracked never evicts anyone
+        capped_entry(&mut m, k(3), 3, || Bucket::new(1.0, 1.0));
+        assert_eq!(m.len(), 3);
+    }
 
     /// Council H5: one address holds at most its share of storage, across its connections,
     /// a reconnect and a prune; another address has its own.
