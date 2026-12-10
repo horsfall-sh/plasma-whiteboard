@@ -1,0 +1,18 @@
+status: accepted       # a workaround: replace by a real kind when the relay next changes
+id: 0002
+title: A cylinder travels as a rect whose node name starts with cyl_
+order: 6b8e9b7b9a79 (A-249, v0.5.1)
+context: >
+  The relay's clean_shape allows k only of rect, ellipse or tri, and refuses any other kind or key.
+  A new shape kind would need a relay change and a deploy of both sides at once.
+decision:
+  wire: k "rect" and a node name n that starts with "cyl_" (page/src/shape.rs CYL_PREFIX).
+  new_client: decodes it as BoxKind::Cyl and draws a cylinder; anchors are the rect's.
+  old_client: shows a plain box. Nothing is lost; text, lines and anchors work the same.
+  relay: no change.
+  paste: the new node name keeps the prefix (BoxKind::node_name).
+consequences:
+  - A user's own rect can never be named cyl_ by the page; only a cylinder gets the prefix.
+  - Anything that reads or writes boards must honour it: the A-250 SVG export (draw a cylinder) and the A-248 diagram tool (shape "cylinder" writes rect + cyl_ name; reading maps it back).
+  - Bound text of a cylinder is in the group bt_cyl_<id>.
+replace_when: the relay next changes (the A-248 relay work is the natural time): add a real kind, migrate by reading both forms, then drop the prefix rule.

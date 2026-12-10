@@ -3105,7 +3105,7 @@ fn hold_lock(waited: bool) -> JsValue {
 /// The shape menu's key for a tool (`data-shape`).
 fn shape_key(t: Tool) -> &'static str {
     match t {
-        Tool::Shape(k) => k.key(),
+        Tool::Shape(k) => k.menu_key(),
         Tool::Line => "line",
         _ => "",
     }
@@ -3877,6 +3877,7 @@ fn wire(page: &Page) {
                 Some("rect") => Tool::Shape(BoxKind::Rect),
                 Some("ellipse") => Tool::Shape(BoxKind::Ellipse),
                 Some("tri") => Tool::Shape(BoxKind::Tri),
+                Some("cyl") => Tool::Shape(BoxKind::Cyl),
                 Some("line") => Tool::Line,
                 _ => return,
             };

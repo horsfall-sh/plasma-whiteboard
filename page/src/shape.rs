@@ -37,12 +37,28 @@ pub enum BoxKind {
     Rect,
     Ellipse,
     Tri,
+    /// A-249: a can. On the wire it is a `rect` whose node name starts with [`CYL_PREFIX`]
+    /// (the relay accepts no other kind); an old client draws it as a plain box.
+    Cyl,
 }
 
+/// The node-name prefix that marks a rect as a cylinder (A-249, ADR 0002).
+pub const CYL_PREFIX: &str = "cyl_";
+
 impl BoxKind {
+    /// The shape menu's `data-shape` for this kind (the wire key for all but a cylinder).
+    pub fn menu_key(self) -> &'static str {
+        if self == BoxKind::Cyl {
+            "cyl"
+        } else {
+            self.key()
+        }
+    }
+
+    /// The kind on the wire: a cylinder travels as `rect`.
     pub fn key(self) -> &'static str {
         match self {
-            BoxKind::Rect => "rect",
+            BoxKind::Rect | BoxKind::Cyl => "rect",
             BoxKind::Ellipse => "ellipse",
             BoxKind::Tri => "tri",
         }
@@ -55,6 +71,23 @@ impl BoxKind {
             "tri" => BoxKind::Tri,
             _ => return None,
         })
+    }
+
+    /// The kind an item's wire `k` and node name `n` mean together.
+    pub fn from_wire(k: &str, n: &str) -> Option<BoxKind> {
+        match BoxKind::from_key(k)? {
+            BoxKind::Rect if n.starts_with(CYL_PREFIX) => Some(BoxKind::Cyl),
+            kind => Some(kind),
+        }
+    }
+
+    /// A fresh node name for a box of this kind, from a fresh id.
+    pub fn node_name(self, id: &str) -> String {
+        if self == BoxKind::Cyl {
+            format!("{CYL_PREFIX}{id}")
+        } else {
+            id.to_string()
+        }
     }
 
     /// How many sides carry anchors: a triangle has three.
@@ -344,11 +377,14 @@ impl Shape {
                     b: end("b")?,
                 })
             }
-            k => Some(Shape::Box {
-                kind: BoxKind::from_key(k)?,
-                fill: v.get("f").and_then(Value::as_bool).unwrap_or(false),
-                n: v.get("n")?.as_str()?.to_string(),
-            }),
+            k => {
+                let n = v.get("n")?.as_str()?.to_string();
+                Some(Shape::Box {
+                    kind: BoxKind::from_wire(k, &n)?,
+                    fill: v.get("f").and_then(Value::as_bool).unwrap_or(false),
+                    n,
+                })
+            }
         }
     }
 
@@ -395,7 +431,7 @@ pub fn anchor_point(kind: BoxKind, bb: &[f64; 4], s: u8, t: f64) -> (f64, f64) {
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let lerp = |a: (f64, f64), b: (f64, f64)| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
     match kind {
-        BoxKind::Rect => match s % 4 {
+        BoxKind::Rect | BoxKind::Cyl => match s % 4 {
             0 => lerp((x0, y0), (x1, y0)),
             1 => lerp((x1, y0), (x1, y1)),
             2 => lerp((x1, y1), (x0, y1)),
@@ -702,6 +738,21 @@ pub fn box_ops(
             Op::LineTo(x0, y1),
             Op::Close,
         ]),
+        BoxKind::Cyl => {
+            // a flat ellipse on top, straight sides, a curved bottom edge
+            const K: f64 = 0.552_284_749_8;
+            let (rx, cx) = ((x1 - x0) / 2.0, (x0 + x1) / 2.0);
+            let ry = ((y1 - y0) * 0.15).min(rx).max(0.0);
+            let yb = y1 - ry;
+            o.extend([
+                Op::MoveTo(x0, y0 + ry),
+                Op::LineTo(x0, yb),
+                Op::Bezier(x0, yb + K * ry, cx - K * rx, y1, cx, y1),
+                Op::Bezier(cx + K * rx, y1, x1, yb + K * ry, x1, yb),
+                Op::LineTo(x1, y0 + ry),
+                Op::Ellipse(cx, y0 + ry, rx, ry),
+            ]);
+        }
         BoxKind::Ellipse => o.push(Op::Ellipse(
             (x0 + x1) / 2.0,
             (y0 + y1) / 2.0,
@@ -873,6 +924,24 @@ pub fn snap(
     best.map(|(_, s, t)| (s, t))
 }
 
+/// A-249: the point of `nd`'s outline nearest `(x, y)`, as the side and `t` that name it, when
+/// it is within `within` board units. Sides are sampled, so any kind has outline points.
+pub fn outline_point(nd: &Node, x: f64, y: f64, within: f64) -> Option<(u8, f64, (f64, f64))> {
+    const STEPS: u32 = 64;
+    let mut best: Option<(f64, u8, f64, (f64, f64))> = None;
+    for s in 0..nd.kind.sides() {
+        for k in 0..=STEPS {
+            let t = round_t(k as f64 / STEPS as f64);
+            let p = anchor_point(nd.kind, &nd.bb, s, t);
+            let d = (p.0 - x).hypot(p.1 - y);
+            if d <= within && best.is_none_or(|b| d < b.0) {
+                best = Some((d, s, t, p));
+            }
+        }
+    }
+    best.map(|(_, s, t, p)| (s, t, p))
+}
+
 /// The progressive anchors' state while a line end hovers over shapes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hover {
@@ -1005,6 +1074,27 @@ mod tests {
             Style::default()
         );
         assert_eq!(st(&json!({"fc": "#ABCDEF"})).fc.as_deref(), Some("#abcdef"));
+    }
+
+    #[test]
+    fn a_cylinder_travels_as_a_rect_named_cyl() {
+        let v = serde_json::json!({"k": "rect", "n": "cyl_ab12", "f": true});
+        let sh = Shape::from_value(&v).unwrap();
+        assert!(matches!(&sh, Shape::Box { kind: BoxKind::Cyl, n, .. } if n == "cyl_ab12"));
+        // out again it is a plain rect: the relay accepts no other kind
+        let j = sh.to_json().stringify();
+        assert!(j.contains(r#""k":"rect""#) && j.contains("cyl_ab12"), "{j}");
+        // an ordinary rect stays a rect, and a name for a cylinder carries the prefix
+        let plain = serde_json::json!({"k": "rect", "n": "ab12"});
+        assert!(matches!(Shape::from_value(&plain), Some(Shape::Box { kind: BoxKind::Rect, .. })));
+        assert_eq!(BoxKind::Cyl.node_name("x1"), "cyl_x1");
+        assert_eq!(BoxKind::Rect.node_name("x1"), "x1");
+        // anchors are the box's, and the outline has a top ellipse and curved bottom
+        let bb = [0.0, 0.0, 2.0, 2.0];
+        assert_eq!(anchor_point(BoxKind::Cyl, &bb, 1, 0.5), (2.0, 1.0));
+        let ops = box_ops(BoxKind::Cyl, &bb, false, None, Dash::Solid, 0.5, 100.0);
+        assert!(ops.iter().any(|o| matches!(o, Op::Ellipse(..))));
+        assert_eq!(ops.iter().filter(|o| matches!(o, Op::Bezier(..))).count(), 2);
     }
 
     #[test]

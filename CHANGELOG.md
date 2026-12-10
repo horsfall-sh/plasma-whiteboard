@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.1
+
+- **Cylinder.** A new shape in the shape menu. It draws as a can (flat top ring, curved base) and has
+  the same connection points as a box. On the wire it is a box named `cyl_...`, so the relay is
+  unchanged and an older page shows it as a plain box (see `docs/adr/0002-cylinder-as-named-rect.yaml`).
+- **Double-click on a box's outline** (not inside it) makes a connection point there. Press on that
+  point to start a line from it. It is kept only if a line starts there; otherwise nothing is saved.
+  Double-click inside a box still opens its text.
+- **A thin rule above the fill (bucket) button** in the toolbar, to set it apart from the shapes.
+- **Paste no longer works in a view-only board** (it was refused by the relay anyway).
+
+## v0.5.0
+
+- **Select what you drew, resize, copy, align.** A selected box shows corner handles and can be
+  resized (its text stays centred). A double-click on a box, or on its text, opens the box's own text,
+  which is bound to the box and moves, resizes and copies with it. Drag either end of a selected line
+  to resize it freely or re-point it to another connection point. Ctrl/Cmd+C and V copy and paste,
+  offset down and right, with bound text renamed to the new box. Alignment guides show (edges,
+  centres, equal sizes and gaps) while a box is drawn, moved or resized. A grid-menu setting, "Select
+  what I draw" (off by default, this browser only), selects a finished box or line.
+
 ## v0.4.1
 
 - **The colour button is a dropdown.** A tap opens it at once, with no hold. Row 1 is "New colour",

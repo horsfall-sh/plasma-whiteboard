@@ -397,6 +397,9 @@ pub struct Input {
     pub group_path: Vec<String>,
     /// The last select click: when, and on which item (for a double-click).
     last_click: Option<(f64, String)>,
+    /// A-249: a free point on a box's outline, made by a double-click there. The next press on
+    /// it starts a line from it; any other press drops it, so nothing is kept unless a line starts.
+    outline: Option<End>,
     /// A-247: what Ctrl/Cmd+C copied, and how many times it has been pasted since.
     clip: Vec<Item>,
     pastes: u32,
@@ -433,6 +436,7 @@ impl Default for Input {
             sel: vec![],
             group_path: vec![],
             last_click: None,
+            outline: None,
             clip: vec![],
             pastes: 0,
         }
@@ -1627,7 +1631,7 @@ impl Input {
                 if (x1 - x0).abs().max((y1 - y0).abs()) < 4.0 * px {
                     return; // a click, not a drag
                 }
-                let n = h.new_id();
+                let n = kind.node_name(&h.new_id());
                 let pts = [pt(x0, y0), pt(x1, y1)].concat();
                 let id = self.commit(
                     h,
@@ -2251,6 +2255,24 @@ impl Input {
         let (x, y) = Self::board_at(h, e);
         let pointer = e.id;
         let now = h.now();
+        if let Some(o) = self.outline.take() {
+            if (x - o.x).hypot(y - o.y) <= 10.0 * Self::per_px(h) {
+                self.last_click = None;
+                let shown = Shown {
+                    at: (o.x, o.y),
+                    glide: None,
+                    dots: vec![],
+                };
+                self.gest = Some(Gest::Line {
+                    pointer,
+                    a: o.clone(),
+                    b: o,
+                    shown,
+                });
+                self.show(h, None);
+                return;
+            }
+        }
         if let Some((old, text, fx, fy)) = self.resize_hit(h, x, y) {
             let bb = shape::norm_box(&old.pts).unwrap_or_default();
             self.last_click = None;
@@ -2304,6 +2326,33 @@ impl Input {
         self.last_click = Some((now, hit.id.clone()));
         let mut unit = unit_of(&hit, &self.group_path).unwrap_or_else(|| hit.id.clone());
         let is_box = matches!(hit.sh, Some(Shape::Box { .. }));
+        if double && is_box && unit == hit.id {
+            // A-249: a double-click on the outline, not inside, makes a connection point there
+            let px = Self::per_px(h);
+            let on = h
+                .scene()
+                .top_node(x, y, 8.0 * px, None)
+                .and_then(|(n, nd)| {
+                    shape::outline_point(nd, x, y, 8.0 * px).map(|(s, t, p)| (n.to_string(), s, t, p))
+                });
+            if let Some((n, s, t, (ax, ay))) = on {
+                self.last_click = None;
+                self.sel = Self::members(h, &unit);
+                self.outline = Some(End {
+                    x: ax,
+                    y: ay,
+                    at: Some(Anchor { n, s, t }),
+                });
+                self.show_sel(
+                    h,
+                    Overlay {
+                        dots: vec![(ax, ay, true)],
+                        ..Overlay::default()
+                    },
+                );
+                return;
+            }
+        }
         if double
             && (unit == hit.id || is_bind(&unit))
             && (is_box || (hit.txt.is_some() && is_bind(&unit)))
@@ -2757,7 +2806,7 @@ impl Input {
     /// boxes follows the copies, and a line copied without them is left unattached at that end.
     /// A bound text's group is renamed after its box's new node name.
     pub fn paste(&mut self, h: &mut impl Host) {
-        if self.clip.is_empty() || self.gest.is_some() {
+        if self.clip.is_empty() || self.gest.is_some() || viewer(&h.pen()) {
             return;
         }
         let me = h.pen().me;
@@ -2766,8 +2815,8 @@ impl Input {
         let d = step * f64::from(self.pastes);
         let mut nodes: HashMap<String, String> = HashMap::new();
         for it in &self.clip {
-            if let Some(n) = it.sh.as_ref().and_then(Shape::node) {
-                nodes.insert(n.to_string(), h.new_id());
+            if let Some(Shape::Box { kind, n, .. }) = it.sh.as_ref() {
+                nodes.insert(n.clone(), kind.node_name(&h.new_id()));
             }
         }
         let mut groups: HashMap<String, String> = HashMap::new();
@@ -4360,6 +4409,48 @@ mod tests {
         assert_eq!(i.sel.len(), 1, "the box stays selected");
     }
 
+    #[test]
+    fn a_double_click_on_a_box_outline_makes_a_point_that_only_a_line_keeps() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        let px = 1.0 / (h.view.bw * h.view.zoom);
+        let (name, bb) = node_at(&mut h, &mut i, BoxKind::Rect, (x, y), (x + 0.3, y + 0.2));
+        h.pen.tool = Tool::Select;
+        let (mx, ey) = ((bb[0] + bb[2]) / 2.0 + 0.05, bb[1] + 2.0 * px);
+        let sent = h.sent.len();
+        click(&mut h, &mut i, mx, ey, false);
+        let p = at(&h, mx, ey);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert!(i.editor.is_none(), "the outline does not open the text box");
+        let o = i.outline.clone().expect("a point on the outline");
+        let a = o.at.clone().expect("named as an anchor");
+        assert_eq!((a.n.as_str(), a.s), (name.as_str(), 0));
+        assert!(
+            (a.t - ((mx - bb[0]) / (bb[2] - bb[0]))).abs() < 0.02 && (o.y - bb[1]).abs() < 1e-9,
+            "free, not snapped to the middle: {a:?}"
+        );
+        assert_eq!(h.sent.len(), sent, "nothing is kept yet");
+        // a press elsewhere drops it
+        click(&mut h, &mut i, bb[0] - 0.2, bb[1] - 0.2, false);
+        assert!(i.outline.is_none());
+        assert_eq!(h.sent.len(), sent);
+        // made again, a press on it starts a line from it, and the line keeps it
+        click(&mut h, &mut i, mx, ey, false);
+        let p = at(&h, mx, ey);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert!(i.outline.is_some());
+        drag(&mut h, &mut i, (o.x, o.y), (bb[2] + 0.2, bb[3] + 0.2));
+        let Some(Shape::Line { a: Some(la), .. }) = sh_of(h.sent.last().unwrap()) else {
+            panic!("{:?}", h.frames())
+        };
+        assert_eq!((la.n.as_str(), la.s), (name.as_str(), 0));
+        assert!(i.outline.is_none());
+    }
+
     /// Double-click a box, type, close: the text is bound to the box by `bt_<node>`.
     fn bound_pair(h: &mut Rec, i: &mut Input) -> (f64, f64) {
         let (x, y) = three_boxes_and_a_line(h, i);
@@ -5672,7 +5763,12 @@ mod tests {
 
     #[test]
     fn the_corners_and_middles_show_at_once_when_a_dragged_end_comes_near_a_shape() {
-        for (kind, n) in [(BoxKind::Rect, 8), (BoxKind::Tri, 6), (BoxKind::Ellipse, 8)] {
+        for (kind, n) in [
+            (BoxKind::Rect, 8),
+            (BoxKind::Cyl, 8),
+            (BoxKind::Tri, 6),
+            (BoxKind::Ellipse, 8),
+        ] {
             let (mut h, mut i) = (Rec::new(), Input::default());
             let (x, y) = mid(&h);
             let px = 1.0 / (h.view.bw * h.view.zoom);
