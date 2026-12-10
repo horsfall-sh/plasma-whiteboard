@@ -1892,7 +1892,10 @@ fn shifted_item(it: &Item, dx: f64, dy: f64) -> Item {
             h: *h,
             a: a.clone(),
             b: b.clone(),
-            bends: bends.iter().map(|&(x, y)| (r5(x + dx), r5(y + dy))).collect(),
+            bends: bends
+                .iter()
+                .map(|&(x, y)| (r5(x + dx), r5(y + dy)))
+                .collect(),
         }),
         other => other.clone(),
     };
@@ -2771,9 +2774,15 @@ impl Input {
                 // the relay refuses a line with both ends on one shape
                 let bt =
                     b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
-                if let Some(Shape::Line { h: heads, bends: old_bends, .. }) = old.sh.clone() {
+                if let Some(Shape::Line {
+                    h: heads,
+                    bends: old_bends,
+                    ..
+                }) = old.sh.clone()
+                {
                     let pts = vec![r5(a.x), r5(a.y), 0.5, r5(b.x), r5(b.y), 0.5];
-                    let old_bends = Self::route_after(&old, &old_bends, &[r5(a.x), r5(a.y), r5(b.x), r5(b.y)]);
+                    let old_bends =
+                        Self::route_after(&old, &old_bends, &[r5(a.x), r5(a.y), r5(b.x), r5(b.y)]);
                     let nl = Item {
                         id: h.new_id(),
                         q: None,
@@ -2891,7 +2900,12 @@ impl Input {
                     fill: *fill,
                     n: nodes.get(n).cloned().unwrap_or_else(|| n.clone()),
                 },
-                Shape::Line { h: heads, a, b, bends } => {
+                Shape::Line {
+                    h: heads,
+                    a,
+                    b,
+                    bends,
+                } => {
                     let map = |e: &Option<Anchor>| {
                         e.as_ref().and_then(|e| {
                             nodes.get(&e.n).map(|n| Anchor {

@@ -310,7 +310,10 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
                 f.push(("b", b.to_json()));
             }
             if !bends.is_empty() {
-                f.push(("w", J::Arr(bends.iter().map(|&(x, y)| J::nums(&[x, y])).collect())));
+                f.push((
+                    "w",
+                    J::Arr(bends.iter().map(|&(x, y)| J::nums(&[x, y])).collect()),
+                ));
             }
             f
         }
@@ -368,7 +371,9 @@ pub const MAX_BENDS: usize = 16;
 /// The bend nodes of a wire line: 1..=MAX_BENDS finite `[x, y]` pairs. A bad list is `None`.
 fn bends_from_value(v: Option<&Value>) -> Option<Vec<(f64, f64)>> {
     let Some(v) = v else { return Some(vec![]) };
-    let l = v.as_array().filter(|l| !l.is_empty() && l.len() <= MAX_BENDS)?;
+    let l = v
+        .as_array()
+        .filter(|l| !l.is_empty() && l.len() <= MAX_BENDS)?;
     l.iter()
         .map(|p| {
             let p = p.as_array().filter(|p| p.len() == 2)?;
@@ -954,7 +959,11 @@ pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, b
     }
     let mut o = vec![Op::LineWidth(lw), Op::Begin];
     if v.len() < 2 {
-        return vec![Op::LineWidth(lw), Op::Begin, Op::Disc(v[0].0, v[0].1, lw / 2.0)];
+        return vec![
+            Op::LineWidth(lw),
+            Op::Begin,
+            Op::Disc(v[0].0, v[0].1, lw / 2.0),
+        ];
     }
     let unit = |a: (f64, f64), b: (f64, f64)| {
         let l = (b.0 - a.0).hypot(b.1 - a.1);
@@ -965,7 +974,11 @@ pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, b
     let (d0x, d0y, l0) = unit(v[0], v[1]);
     let (d1x, d1y, l1) = unit(v[n - 2], v[n - 1]);
     // the stroke stops inside a head, as on a straight line
-    let cut0 = if h.at_start() { (hl * 0.8).min(l0) } else { 0.0 };
+    let cut0 = if h.at_start() {
+        (hl * 0.8).min(l0)
+    } else {
+        0.0
+    };
     let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
     o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
     let rad = corner_r(w, bw);
@@ -1194,7 +1207,13 @@ mod tests {
             Shape::from_value(&bent).unwrap().to_json().stringify(),
             r#"{"k":"line","h":"end","w":[[0.25,0.5],[0.5,0.125]]}"#
         );
-        for bad in [json!([]), json!([[0.5]]), json!([["a", 1]]), json!("x"), json!(vec![json!([0.5, 0.5]); MAX_BENDS + 1])] {
+        for bad in [
+            json!([]),
+            json!([[0.5]]),
+            json!([["a", 1]]),
+            json!("x"),
+            json!(vec![json!([0.5, 0.5]); MAX_BENDS + 1]),
+        ] {
             assert_eq!(Shape::from_value(&json!({"k": "line", "w": bad})), None);
         }
         assert_eq!(Shape::from_value(&json!({"k": "star", "n": "a"})), None);
@@ -1788,7 +1807,10 @@ mod tests {
         assert!(is_auto(&p, &near));
         assert!(!is_auto(&p, &far));
         assert!(!is_auto(&p, &[]), "a straight line stays straight");
-        assert!(!is_auto(&p, &on[..1]), "one node is not the two of an elbow");
+        assert!(
+            !is_auto(&p, &on[..1]),
+            "one node is not the two of an elbow"
+        );
     }
 
     #[test]
@@ -1826,7 +1848,10 @@ mod tests {
             Dash::Solid,
             bw,
         );
-        let tip = o.iter().rposition(|op| matches!(op, Op::MoveTo(..))).unwrap();
+        let tip = o
+            .iter()
+            .rposition(|op| matches!(op, Op::MoveTo(..)))
+            .unwrap();
         let (Op::MoveTo(tx, ty), Op::LineTo(x1, y1), Op::LineTo(x2, _)) =
             (&o[tip], &o[tip + 1], &o[tip + 2])
         else {
@@ -1866,11 +1891,12 @@ mod tests {
         let on = elbow(&drawn);
         let mk = |bends: &[(f64, f64)]| {
             let w: Vec<Value> = bends.iter().map(|&(x, y)| json!([x, y])).collect();
-            item(
-                "l",
-                vec![0.0, 0.0, 0.5, at.0, at.1, 0.5],
-                json!({"k": "line", "w": w, "b": {"n": "R", "s": 1, "t": 0.5}}),
-            )
+            // an empty `w` is not readable: a straight line simply has none
+            let mut sh = json!({"k": "line", "b": {"n": "R", "s": 1, "t": 0.5}});
+            if !w.is_empty() {
+                sh["w"] = Value::Array(w);
+            }
+            item("l", vec![0.0, 0.0, 0.5, at.0, at.1, 0.5], sh)
         };
         let moved = Node {
             kind: BoxKind::Rect,
