@@ -34,7 +34,14 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::TcpListener, sync::broadcast::error::RecvError, time::Instant};
+use tokio::{
+    net::TcpListener,
+    sync::broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
+    time::Instant,
+};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -545,25 +552,125 @@ async fn catch_up(
                     }
                     break;
                 }
-                out = joined.rx.recv() => match out {
-                    Ok(out) => {
-                        if out.end {
-                            return Err(Some(LOST));
-                        }
-                        if !for_peer(&out, peer) {
-                            continue;
-                        }
-                        held += out.text.len();
-                        if held > CATCH_UP_BYTES || !charge.add(out.text.len()) {
-                            return Err(Some(SLOW));
-                        }
-                        queue.push_back(out.text);
-                    }
-                    Err(RecvError::Lagged(_)) => return Err(Some(SLOW)),
-                    Err(RecvError::Closed) => return Err(Some(LOST)),
-                },
+                out = joined.rx.recv() => {
+                    absorb(out, peer, &mut held, &mut charge, &mut queue)?;
+                }
             }
         }
+        // `sent` is polled first, so a chunk that goes out at once never lets the select
+        // read the ring: take what has arrived before the next chunk, or a busy runtime
+        // lets 256 broadcasts pile up and the join is dropped as slow (f2750fad27b9).
+        drain(&mut joined.rx, peer, &mut held, &mut charge, &mut queue)?;
+    }
+}
+
+/// Queue one broadcast for the snapshot's join, or say why the join must end.
+fn absorb(
+    out: Result<room::Out, RecvError>,
+    peer: room::Peer,
+    held: &mut usize,
+    charge: &mut memory::Queued,
+    queue: &mut VecDeque<Utf8Bytes>,
+) -> Result<(), Option<(&'static str, &'static str)>> {
+    match out {
+        Ok(out) => {
+            if out.end {
+                return Err(Some(LOST));
+            }
+            if !for_peer(&out, peer) {
+                return Ok(());
+            }
+            *held += out.text.len();
+            if *held > CATCH_UP_BYTES || !charge.add(out.text.len()) {
+                return Err(Some(SLOW));
+            }
+            queue.push_back(out.text);
+            Ok(())
+        }
+        Err(RecvError::Lagged(_)) => Err(Some(SLOW)),
+        Err(RecvError::Closed) => Err(Some(LOST)),
+    }
+}
+
+/// Take every broadcast already waiting, without waiting for more.
+fn drain(
+    rx: &mut broadcast::Receiver<room::Out>,
+    peer: room::Peer,
+    held: &mut usize,
+    charge: &mut memory::Queued,
+    queue: &mut VecDeque<Utf8Bytes>,
+) -> Result<(), Option<(&'static str, &'static str)>> {
+    loop {
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Closed) => {
+                return absorb(Err(RecvError::Closed), peer, held, charge, queue)
+            }
+            Err(TryRecvError::Lagged(n)) => {
+                return absorb(Err(RecvError::Lagged(n)), peer, held, charge, queue)
+            }
+            Ok(out) => absorb(Ok(out), peer, held, charge, queue)?,
+        }
+    }
+}
+
+#[cfg(test)]
+mod catch_up_tests {
+    use super::*;
+
+    fn out(n: usize) -> room::Out {
+        room::Out {
+            skip: 0,
+            only: 0,
+            text: format!("p{n}").into(),
+            end: false,
+        }
+    }
+
+    /// The slow-link flake: 400 broadcasts against a 256-slot ring, with the reader taking
+    /// them between chunks, must lose none. Without `drain` between the two bursts the ring
+    /// overflows and the reader sees Lagged.
+    #[test]
+    fn draining_between_chunks_keeps_a_ring_from_lagging() {
+        let (tx, mut rx) = broadcast::channel::<room::Out>(256);
+        let peer = room::Peer {
+            conn: 7,
+            role: db::Role::Edit,
+            layer: 0,
+        };
+        let mem = Arc::new(memory::Memory::new(64 << 20, 8));
+        let mut charge = memory::Queued::new(mem);
+        let (mut held, mut queue) = (0usize, VecDeque::new());
+        for n in 0..200 {
+            tx.send(out(n)).unwrap();
+        }
+        assert!(drain(&mut rx, peer, &mut held, &mut charge, &mut queue).is_ok());
+        for n in 200..400 {
+            tx.send(out(n)).unwrap();
+        }
+        assert!(drain(&mut rx, peer, &mut held, &mut charge, &mut queue).is_ok());
+        assert_eq!(queue.len(), 400);
+        assert_eq!(&*queue[399], "p399");
+    }
+
+    #[test]
+    fn a_lagged_ring_still_ends_the_join_as_slow() {
+        let (tx, mut rx) = broadcast::channel::<room::Out>(4);
+        let peer = room::Peer {
+            conn: 7,
+            role: db::Role::Edit,
+            layer: 0,
+        };
+        let mem = Arc::new(memory::Memory::new(64 << 20, 8));
+        let mut charge = memory::Queued::new(mem);
+        let (mut held, mut queue) = (0usize, VecDeque::new());
+        for n in 0..10 {
+            tx.send(out(n)).unwrap();
+        }
+        assert_eq!(
+            drain(&mut rx, peer, &mut held, &mut charge, &mut queue),
+            Err(Some(SLOW))
+        );
     }
 }
 
