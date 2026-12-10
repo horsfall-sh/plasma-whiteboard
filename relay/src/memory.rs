@@ -46,6 +46,41 @@ impl Held {
     }
 }
 
+/// What a connection's catch-up queue holds of the budget while it waits for its snapshot
+/// to be sent (W5). Everything still held is given back on drop.
+pub struct Queued {
+    mem: Arc<Memory>,
+    bytes: usize,
+}
+
+impl Queued {
+    pub fn new(mem: Arc<Memory>) -> Queued {
+        Queued { mem, bytes: 0 }
+    }
+
+    /// Charge `n` more bytes; false (and nothing charged) if the budget has no room.
+    pub fn add(&mut self, n: usize) -> bool {
+        if !self.mem.grow(n) {
+            return false;
+        }
+        self.bytes += n;
+        true
+    }
+
+    /// Give back `n` bytes charged with [`Queued::add`].
+    pub fn sub(&mut self, n: usize) {
+        let n = n.min(self.bytes);
+        self.bytes -= n;
+        self.mem.shrink(n);
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.mem.shrink(self.bytes);
+    }
+}
+
 #[derive(Default)]
 struct Used {
     bytes: usize,
@@ -132,5 +167,25 @@ mod tests {
         let m = Memory::new(usize::MAX / 2, 1);
         assert!(m.admit(1));
         assert!(!m.admit(1), "the board count is capped too");
+    }
+
+    /// W5: a catch-up queue is charged to the budget, refused when it does not fit, and
+    /// everything it still holds goes back when it ends.
+    #[test]
+    fn a_catch_up_queue_is_charged_and_given_back() {
+        let m = Arc::new(Memory::new(1000, 10));
+        let mut q = Queued::new(m.clone());
+        assert!(q.add(600));
+        assert_eq!(m.used().0, 600);
+        let mut other = Queued::new(m.clone());
+        assert!(!other.add(401), "the budget is shared, so 401 more does not fit");
+        assert_eq!(m.used().0, 600, "a refused add charges nothing");
+        q.sub(200);
+        assert_eq!(m.used().0, 400);
+        assert!(other.add(600));
+        drop(q);
+        assert_eq!(m.used().0, 600);
+        drop(other);
+        assert_eq!(m.used().0, 0);
     }
 }

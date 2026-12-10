@@ -411,11 +411,14 @@ fn for_peer(out: &room::Out, peer: room::Peer) -> bool {
 async fn catch_up(
     sock: &mut WebSocket,
     joined: &mut room::Joined,
+    mem: Arc<memory::Memory>,
 ) -> Result<(), Option<(&'static str, &'static str)>> {
     let peer = joined.peer;
     let mut snapshot = std::mem::take(&mut joined.snapshot).into_iter();
     let mut queue: VecDeque<Utf8Bytes> = VecDeque::new();
     let mut held = 0usize;
+    // What the queue holds is charged to the shared budget (W5), not only to its own cap.
+    let mut charge = memory::Queued::new(mem);
     loop {
         let text = match snapshot.next() {
             Some(t) => t,
@@ -426,6 +429,7 @@ async fn catch_up(
                 match queue.pop_front() {
                     Some(t) => {
                         held -= t.len();
+                        charge.sub(t.len());
                         t
                     }
                     None => return Ok(()),
@@ -452,7 +456,7 @@ async fn catch_up(
                             continue;
                         }
                         held += out.text.len();
-                        if held > CATCH_UP_BYTES {
+                        if held > CATCH_UP_BYTES || !charge.add(out.text.len()) {
                             return Err(Some(SLOW));
                         }
                         queue.push_back(out.text);
@@ -475,7 +479,7 @@ async fn relay(
     mut budget: Budget,
 ) -> Option<(&'static str, &'static str)> {
     let bytes = joined.snapshot.iter().map(|t| t.len()).sum();
-    let done = tokio::time::timeout(catch_up_time(&app.cfg, bytes), catch_up(sock, joined)).await;
+    let done = tokio::time::timeout(catch_up_time(&app.cfg, bytes), catch_up(sock, joined, app.rooms.budget())).await;
     if !matches!(done, Ok(Ok(()))) {
         // let the charges go now, not after the goodbye (which can take seconds more)
         joined.hold = None;

@@ -181,6 +181,11 @@ impl Rooms {
         self.map.lock().unwrap().len()
     }
 
+    /// The shared budget, to charge a connection's catch-up queue to.
+    pub fn budget(&self) -> Arc<Memory> {
+        self.mem.clone()
+    }
+
     /// The shared budget's bytes and boards held, for tests.
     pub fn memory(&self) -> (usize, usize) {
         self.mem.used()
