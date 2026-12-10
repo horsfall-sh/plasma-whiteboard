@@ -479,7 +479,8 @@ async fn relay(
     mut budget: Budget,
 ) -> Option<(&'static str, &'static str)> {
     let bytes = joined.snapshot.iter().map(|t| t.len()).sum();
-    let done = tokio::time::timeout(catch_up_time(&app.cfg, bytes), catch_up(sock, joined, app.rooms.budget())).await;
+    let queue = catch_up(sock, joined, app.rooms.budget());
+    let done = tokio::time::timeout(catch_up_time(&app.cfg, bytes), queue).await;
     if !matches!(done, Ok(Ok(()))) {
         // let the charges go now, not after the goodbye (which can take seconds more)
         joined.hold = None;

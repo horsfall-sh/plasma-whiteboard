@@ -178,7 +178,10 @@ mod tests {
         assert!(q.add(600));
         assert_eq!(m.used().0, 600);
         let mut other = Queued::new(m.clone());
-        assert!(!other.add(401), "the budget is shared, so 401 more does not fit");
+        assert!(
+            !other.add(401),
+            "the budget is shared, so 401 more does not fit"
+        );
         assert_eq!(m.used().0, 600, "a refused add charges nothing");
         q.sub(200);
         assert_eq!(m.used().0, 400);
