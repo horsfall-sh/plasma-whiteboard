@@ -413,23 +413,41 @@ impl Db {
 /// Runs after the transaction ends; true if it committed.
 type After = Box<dyn FnOnce(bool)>;
 
+#[cfg(test)]
+static FAIL_BEGIN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn begin(conn: &Connection) -> rusqlite::Result<()> {
+    #[cfg(test)]
+    if FAIL_BEGIN.lock().unwrap().as_deref() == conn.path() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+}
+
 fn run(conn: Connection, rx: mpsc::Receiver<Job>, full: Arc<AtomicBool>) {
     while let Ok(first) = rx.recv() {
         let mut after: Vec<After> = Vec::new();
         let mut writes: Vec<(Arc<Link>, Option<Ack>, bool)> = Vec::new();
         let mut committed = true;
-        if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+        if let Err(e) = begin(&conn) {
             eprintln!("wb-relay: storage: begin failed: {e}");
             committed = false;
         }
+        // Without a transaction nothing is applied: each statement would
+        // autocommit, and the rollback below could not take it back.
+        let began = committed;
         let mut next = Some(first);
         let mut n = 0;
         while let Some(job) = next.take() {
-            let ok = match apply(&conn, job.cmd, &mut after) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("wb-relay: storage: {e}");
-                    false
+            let ok = if !began {
+                false
+            } else {
+                match apply(&conn, job.cmd, &mut after) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("wb-relay: storage: {e}");
+                        false
+                    }
                 }
             };
             if let Some(link) = job.link {
@@ -556,14 +574,24 @@ fn apply(
                      FROM strokes WHERE board = ? AND state != ?",
                 )?
                 .query_row(params![board, UNDONE], |r| r.get::<_, i64>(0));
-            let _ = reply.send(r.ok().map(|n| n.max(0) as usize));
+            // Told only once the batch is committed: a rollback must not
+            // leave the asker with numbers from rows that are gone.
+            let out = r.ok().map(|n| n.max(0) as usize);
+            after.push(Box::new(move |ok| {
+                let _ = reply.send(if ok { out } else { None });
+            }));
         }
         Cmd::Load { board, reply } => {
             let r = load(conn, board);
             if let Err(e) = &r {
                 eprintln!("wb-relay: storage: board {board} could not be loaded: {e}");
             }
-            let _ = reply.send(r.map_err(|_| ()));
+            // As Size: a Load that read rows a failed commit rolls back would
+            // build a room the database does not hold.
+            let out = r.map_err(|_| ());
+            after.push(Box::new(move |ok| {
+                let _ = reply.send(if ok { out } else { Err(()) });
+            }));
         }
         Cmd::AddLayer { board, n, who, color } => {
             // A layer number is reused when an empty layer is reclaimed.
@@ -635,4 +663,47 @@ fn apply(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> String {
+        std::env::temp_dir()
+            .join(format!("wb-db-{name}-{}.db", std::process::id()))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// W2: when the transaction cannot begin, nothing is applied (each
+    /// statement would autocommit), the room's link is lost, and a Load or
+    /// Size asked in the same batch is refused.
+    #[tokio::test]
+    async fn a_batch_that_cannot_begin_applies_nothing_and_refuses_reads() {
+        let path = temp("nobegin");
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        let link = Link::new(board, move || flag.store(true, Ordering::SeqCst));
+        *FAIL_BEGIN.lock().unwrap() = Some(path.clone());
+        db.add_layer(&link, 1, [3; 32], "#000".into());
+        let loaded = db.load(board).await;
+        let size = db.size(board).await;
+        *FAIL_BEGIN.lock().unwrap() = None;
+        assert!(
+            loaded.is_err(),
+            "a Load in a batch that never began must be refused"
+        );
+        assert!(size.is_none());
+        assert!(link.is_dead() && lost.load(Ordering::SeqCst));
+        // And the layer was not written behind the failed begin.
+        let again = db.load(board).await.unwrap();
+        assert!(
+            again.layers.is_empty(),
+            "nothing may autocommit without a transaction"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 }
