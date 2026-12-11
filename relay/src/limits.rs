@@ -36,7 +36,9 @@ const CREATE_PER_SEC: f64 = 0.1;
 const MAX_TRACKED: usize = 50_000;
 
 /// A per-address map that remembers the order its entries were touched in, so a full map
-/// evicts the oldest in O(log N) under the global lock (WB3), not by scanning.
+/// evicts the oldest without scanning every entry (WB3). The walk from the old end skips
+/// addresses with open connections (`touch_unless`), so it is O(log N) plus the number of
+/// in-use addresses at that end, which `conns` bounds per address, not globally.
 struct Tracked<V> {
     map: HashMap<IpKey, (V, u64)>,
     /// Touch number -> address; the first entry is the one touched longest ago.
