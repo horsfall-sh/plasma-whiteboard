@@ -292,10 +292,8 @@ fn font_px(font: &str) -> f64 {
 /// The whole board as an SVG document: `items` in board order, `bg` behind it when given.
 /// Erasers are not applied; ink under one is exported as drawn.
 pub fn export(items: &[Item], bg: Option<&str>) -> String {
-    let view = View {
-        bw: BW,
-        ..View::default()
-    };
+    let mut view = View::default();
+    view.bw = BW;
     let scene = Scene::build(items.iter(), |_| false);
     let mut ctx = SvgSurface::default();
     let mut bounds = Bounds::default();
