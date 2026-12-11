@@ -81,6 +81,9 @@
     <p class="hint">This board is private. It exists only in this browser on this device; nothing you draw or type is sent anywhere.</p>
     <p class="hint">Sharing puts a copy on the whiteboard server and gives you links. Crumpled sheets on the shelf stay here and are not shared.</p>
     <button type="button" id="shareNow" class="act-share">Share this board</button>
+    <p class="hint">Or start a new shared board from a diagram file (a JSON file: see docs/examples/flow.json). This private board is left as it is.</p>
+    <label class="filebtn" for="importFile">Import a diagram</label>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
   </div>
   <div class="link" id="editRow">
     <label for="editLink">Edit link (anyone with it can draw)</label>

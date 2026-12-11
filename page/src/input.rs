@@ -1103,6 +1103,25 @@ impl Input {
         }
     }
 
+    /// A-250: put the items of an imported diagram on the board as mine, one frame each, so a
+    /// refusal of one leaves the rest. Each is a step the person can undo.
+    pub fn add_items(&mut self, h: &mut impl Host, items: Vec<Item>) {
+        let me = h.pen().me;
+        if me.is_none() {
+            return;
+        }
+        for mut f in items {
+            f.l = me;
+            f.q = None;
+            h.insert_stroke(f.clone());
+            h.board().pending.insert(f.id.clone(), f.clone());
+            h.mine().push(f.id.clone());
+            if online_ready(h) {
+                h.send(out_of(&f));
+            }
+        }
+    }
+
     /// `textAt`: a tap with the text tool edits my text under it, or starts a new one there.
     fn text_at(&mut self, h: &mut impl Host, e: &Ptr) {
         let rect = h.rect();

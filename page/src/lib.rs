@@ -14,6 +14,7 @@ pub mod fx;
 pub mod geom;
 pub mod guides;
 pub mod hold;
+pub mod import;
 pub mod input;
 pub mod json;
 pub mod lag;

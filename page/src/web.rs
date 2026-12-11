@@ -49,6 +49,9 @@ use crate::view::{Grid, View, V, WW, WX, WY};
 
 /// How long a ping from someone else lights the people button.
 const NUDGE_MS: i32 = 20_000;
+/// A-250: where a chosen diagram waits (as board JSON) for the board made for it to open.
+const IMPORT_KEY: &str = "wb.import.";
+
 /// How often a private board is written to storage.
 const SAVE_MS: i32 = 1500;
 /// The Web Lock that makes one tab the private board's writer.
@@ -479,6 +482,8 @@ pub struct Page {
 
     /// A private board's frames, for [`App::pump`].
     outbox: Vec<Out>,
+    /// A-250: the items of an imported diagram, waiting for the new board to be ready.
+    import: Vec<Item>,
     // panels drawn by [`App::after`]
     who_dirty: bool,
     share_dirty: bool,
@@ -570,6 +575,7 @@ impl Page {
             bounds: Bounds::default(),
             local: Local::default(),
             mine: vec![],
+            import: vec![],
             hidden: IndexSet::new(),
             scene: Scene::default(),
             scene_dirty: false,
@@ -2701,12 +2707,27 @@ impl App {
             }
             break;
         }
+        self.drain_import();
         if std::mem::take(&mut self.page.who_dirty) {
             self.page.render_who();
         }
         if std::mem::take(&mut self.page.share_dirty) {
             self.page.fill_share(&self.conn);
         }
+    }
+
+    /// A-250: once the new board is ready and I have a seat, draw the imported diagram.
+    fn drain_import(&mut self) {
+        if self.page.import.is_empty() {
+            return;
+        }
+        let n = input::Host::net(&self.page);
+        if !(n.online && n.ready && input::Host::pen(&self.page).me.is_some()) {
+            return;
+        }
+        let items = std::mem::take(&mut self.page.import);
+        let App { inp, page, .. } = self;
+        inp.add_items(page, items);
     }
 
     /// `localSend` for each frame in the outbox.
@@ -2812,6 +2833,14 @@ impl App {
     /// `start(k)`: a board on the relay.
     fn start(&mut self, k: &str) {
         let App { conn, page, .. } = self;
+        // A-250: a diagram chosen on the landing page waits under this board's key
+        let key = format!("{IMPORT_KEY}{k}");
+        if let Some(text) = page.ls_get(&key) {
+            page.ls_remove(&key);
+            if let Ok(items) = crate::import::parse(&text, "#111111", &mut new_id) {
+                page.import = items;
+            }
+        }
         page.hidden = local::parse_hidden(page.ls_get(&local::hide_key(k)).as_deref());
         if let Some(n) = conn.start(page, k) {
             page.open_socket(n);
@@ -3217,6 +3246,56 @@ fn share_now() {
             a.start(edit);
         });
     });
+}
+
+/// A-250 (ADR 0004): the file picked under "Import a diagram". It is read and checked whole
+/// first, so a refused file makes no board and says why in one line; an accepted one is kept
+/// under the new board's key and the page goes there.
+fn import_chosen() {
+    let Some(input) = by_id::<HtmlInputElement>("importFile") else {
+        return;
+    };
+    let file = input.files().and_then(|f| f.get(0));
+    // so the same file can be chosen again
+    input.set_value("");
+    let Some(file) = file else {
+        return;
+    };
+    fn say(text: String) {
+        with(|a| a.page.show_toast(&text, None, 8000));
+    }
+    then(
+        &file.text(),
+        move |t: JsValue| {
+            let text = t.as_string().unwrap_or_default();
+            match crate::import::parse(&text, "#111111", &mut new_id) {
+                Err(msg) => say(msg),
+                Ok(_) => post_board(move |made| match made {
+                    Made::Board(edit) => {
+                        // what is kept is the file itself: the new page reads it again
+                        let stored = with(|a| a.page.ls_set(&format!("{IMPORT_KEY}{edit}"), &text));
+                        if stored == Some(true) {
+                            let _ = win().location().assign(&format!("/b/{edit}"));
+                        } else {
+                            with(|a| {
+                                a.page.show_toast(
+                                    "This browser cannot keep the diagram for the new board.",
+                                    None,
+                                    8000,
+                                )
+                            });
+                        }
+                    }
+                    other => {
+                        if let Some((_, msg)) = other.create_failure() {
+                            with(|a| a.page.show_toast(msg, None, 8000));
+                        }
+                    }
+                }),
+            }
+        },
+        move |_| say("That file could not be read.".to_string()),
+    );
 }
 
 /// `createBoard`: only reached from its own Retry button, as in app.js.
@@ -3859,6 +3938,7 @@ fn wire(page: &Page) {
             None => fallback(),
         }
     });
+    listen_id("importFile", "change", |_| import_chosen());
     listen_id("shareNow", "click", |_| {
         with(|a| a.page.ask_share());
     });
