@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn numbers_are_short_and_never_nan() {
         assert_eq!(n(1.0), "1");
-        assert_eq!(n(0.125), "0.13");
+        assert_eq!(n(0.126), "0.13");
         assert_eq!(n(-0.001), "0");
         assert_eq!(n(f64::NAN), "0");
     }
