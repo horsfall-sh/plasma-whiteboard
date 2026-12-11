@@ -24,6 +24,7 @@ pub mod net;
 pub mod proto;
 pub mod render;
 pub mod shape;
+pub mod svg;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
