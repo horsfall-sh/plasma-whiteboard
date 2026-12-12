@@ -1183,7 +1183,7 @@ impl Page {
             return;
         }
         self.cursor_sent = t;
-        let (rx, ry) = self.rect();
+        let (rx, ry) = input::Host::rect(self);
         let (x, y) = self.view.board_point(cx - rx, cy - ry);
         net::Host::sock_send(self, format!(r#"{{"t":"cu","x":{x:.4},"y":{y:.4}}}"#));
     }
