@@ -588,14 +588,14 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
     let k = m.get("k")?.as_str()?;
     let allowed: &[&str] = match k {
         k if is_box_kind(k) => &[
-            "k", "n", "f", "fc", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rr", "o", "rf",
+            "k", "n", "f", "fc", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rr", "o", "rf", "z",
         ],
         "line" => &[
             "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rt", "av", "o",
-            "rf",
+            "rf", "z",
         ],
-        "text" => &["k", "b", "i", "g", "rf"],
-        "ink" => &["k", "g", "rf"],
+        "text" => &["k", "b", "i", "g", "rf", "z"],
+        "ink" => &["k", "g", "rf", "z"],
         _ => return None,
     };
     if m.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -721,11 +721,18 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             ids.push(format!(r#""{x}""#));
         }
         out += &format!(r#","g":[{}]"#, ids.join(","));
-    } else if k == "ink" && !m.contains_key("rf") {
+    } else if k == "ink" && !m.contains_key("rf") && !m.contains_key("z") {
         return None; // a freehand stroke has an `sh` only for its groups and its ref
     }
     if k == "ink" {
         out += &ref_fragment(m)?;
+    }
+    // `z`: the place in the stack an edited item keeps (the stored position it replaced)
+    if let Some(z) = m.get("z") {
+        let z = z
+            .as_f64()
+            .filter(|z| z.is_finite() && *z >= 0.0 && *z < 1.0e12)?;
+        out += &format!(r#","z":{}"#, z.round() as u64);
     }
     Some(out + "}")
 }

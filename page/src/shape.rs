@@ -307,6 +307,9 @@ pub struct Style {
     pub rt: Option<crate::route::RouteKind>,
     /// A routed line that keeps off no shapes but its own (`av` false).
     pub no_av: bool,
+    /// Where the item sits in the stack (`z`): the stored position of the item it replaced, so
+    /// an edit keeps its place. Absent: its own stored position.
+    pub z: Option<f64>,
 }
 
 /// The deepest a group may nest, as the relay allows.
@@ -366,6 +369,9 @@ impl Style {
                 .and_then(Value::as_str)
                 .and_then(crate::route::RouteKind::from_key),
             no_av: v.get("av").and_then(Value::as_bool) == Some(false),
+            z: v.get("z")
+                .and_then(Value::as_f64)
+                .filter(|z| *z >= 0.0 && z.is_finite()),
         }
     }
 
@@ -455,7 +461,7 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             f
         }
         None if text => {
-            if !st.b && !st.i && st.g.is_empty() && st.rf.is_none() {
+            if !st.b && !st.i && st.g.is_empty() && st.rf.is_none() && st.z.is_none() {
                 return None;
             }
             let mut f = vec![("k", J::str("text"))];
@@ -471,10 +477,13 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             if !st.g.is_empty() {
                 f.push(g());
             }
+            if let Some(z) = st.z {
+                f.push(("z", J::Num(z)));
+            }
             return Some(J::obj(f));
         }
         None => {
-            if st.g.is_empty() && st.rf.is_none() {
+            if st.g.is_empty() && st.rf.is_none() && st.z.is_none() {
                 return None;
             }
             let mut f = vec![("k", J::str("ink"))];
@@ -484,6 +493,9 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             if let Some(r) = &st.rf {
                 f.push(("rf", J::str(r)));
             }
+            if let Some(z) = st.z {
+                f.push(("z", J::Num(z)));
+            }
             return Some(J::obj(f));
         }
     };
@@ -492,6 +504,9 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
     }
     if !st.g.is_empty() {
         f.push(g());
+    }
+    if let Some(z) = st.z {
+        f.push(("z", J::Num(z)));
     }
     Some(J::obj(f))
 }

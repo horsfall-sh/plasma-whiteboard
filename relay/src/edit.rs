@@ -48,6 +48,8 @@ struct E {
     v: Value,
     dirty: bool,
     dead: bool,
+    /// Stored again by an order op: it takes its new place and keeps no `z`.
+    placed: bool,
 }
 
 fn kind(v: &Value) -> Option<&str> {
@@ -227,6 +229,7 @@ impl Ctx {
             v,
             dirty: true,
             dead: false,
+            placed: false,
         });
         self.es.len() - 1
     }
@@ -750,6 +753,7 @@ fn apply_orders(c: &mut Ctx) {
         // everything from the first change on is stored again, in the new order
         for &i in &live[first..] {
             c.es[i].dirty = true;
+            c.es[i].placed = true;
         }
     }
 }
@@ -778,6 +782,7 @@ pub fn plan(
                     v,
                     dirty: false,
                     dead: false,
+                    placed: false,
                 })
             })
             .collect(),
@@ -787,6 +792,14 @@ pub fn plan(
         orders: Vec::new(),
         auto,
     };
+    // the stack, as the board draws it: an edited item sits at its `z`, not at its new seq
+    let key = |e: &E| {
+        e.v.pointer("/sh/z")
+            .and_then(Value::as_u64)
+            .or_else(|| e.v.get("q").and_then(Value::as_u64))
+            .unwrap_or(u64::MAX)
+    };
+    c.es.sort_by_key(key);
     let undoing = ops.len() == 1 && ops[0].get("op").and_then(Value::as_str) == Some("undo");
     if undoing {
         if last.added.is_empty() && last.removed.is_empty() {
@@ -849,6 +862,17 @@ pub fn plan(
                 let mut f = make(e);
                 if f["sh"].is_object() && f["sh"].get("rf").is_none() {
                     f["sh"]["rf"] = json!(o);
+                }
+                // the copy keeps the place of the item it replaces (`z`), unless an order op
+                // moved it
+                if f["sh"].is_object() {
+                    if e.placed {
+                        f["sh"].as_object_mut().map(|m| m.remove("z"));
+                    } else if f["sh"].get("z").is_none() {
+                        if let Some(q) = e.v.get("q").and_then(Value::as_u64) {
+                            f["sh"]["z"] = json!(q);
+                        }
+                    }
                 }
                 let id = format!("{}{}", c.nonce, 1000 + frames.len());
                 f["id"] = json!(id);
@@ -1173,5 +1197,28 @@ mod tests {
             {"op":"add_line","from":"a","to":"b","style":{"route":"zigzag"}}
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn an_edited_copy_keeps_the_place_of_the_item_it_replaces_unless_it_is_ordered() {
+        let it = |id: &str, n: &str, q: u64| {
+            let v = json!({"id":id,"q":q,"c":INK,"w":LINE_W,"pts":[0.1,0.1,0.5,0.3,0.2,0.5],
+                "sh":{"k":"rect","n":n,"f":false}});
+            Item {
+                id: id.into(),
+                json: v.to_string(),
+            }
+        };
+        let items = vec![it("a1", "low", 5), it("b1", "high", 9)];
+        let run = |ops: Value| plan(&items, &ops, "n", &Last::default(), true).unwrap();
+        let p = run(json!([{"op":"set_style","ids":["a1"],"fill":"#ef4444"}]));
+        assert_eq!(p.frames.len(), 1);
+        assert_eq!(p.frames[0]["sh"]["z"], 5);
+        let p = run(json!([{"op":"order","id":"a1","to":"front"}]));
+        assert!(
+            p.frames.iter().all(|f| f["sh"].get("z").is_none()),
+            "{:?}",
+            p.frames
+        );
     }
 }

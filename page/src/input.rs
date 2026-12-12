@@ -1638,6 +1638,7 @@ impl Input {
                 let mut n = it.clone();
                 n.id = h.new_id();
                 n.q = None;
+                n.st.z = None;
                 if picked(it) {
                     sel.push(n.id.clone());
                 }
@@ -1646,7 +1647,7 @@ impl Input {
             .collect();
         // the old items are stored in the order they sit in now; the edit wants them as they were
         let old_by_board: Vec<Item> = old;
-        self.edit(h, old_by_board, new);
+        self.edit_at(h, old_by_board, new);
         self.sel = sel;
         self.sel_redraw(h);
         true
@@ -2289,7 +2290,19 @@ impl Input {
     /// Replace my items `old` with `new` as ONE change: one `x` to the relay (applied whole or
     /// not at all), one undo step. `new` items need fresh ids; a box keeps its name, so its
     /// arrows stay on it. Nothing happens when `old` holds an item that is not mine.
-    pub fn edit(&mut self, h: &mut impl Host, old: Vec<Item>, new: Vec<Item>) {
+    pub fn edit(&mut self, h: &mut impl Host, old: Vec<Item>, mut new: Vec<Item>) {
+        // an edit keeps the place in the stack of what it replaces (`z`); only the order ops
+        // move an item
+        if old.len() == new.len() {
+            for (o, n) in old.iter().zip(new.iter_mut()) {
+                n.st.z = o.st.z.or(o.q);
+            }
+        }
+        self.edit_at(h, old, new);
+    }
+
+    /// `edit`, with the new items placed as they are (the order ops).
+    fn edit_at(&mut self, h: &mut impl Host, old: Vec<Item>, new: Vec<Item>) {
         let (me, open) = {
             let p = h.pen();
             (p.me, p.open)
@@ -2372,9 +2385,12 @@ impl Input {
         }
         let mut back = Vec::new();
         for g in step.gone {
+            let g_q = g.q;
             let id = h.new_id();
             self.renamed(h, &g.id, &id);
-            back.push(Item { id, q: None, ..g });
+            let mut back_it = Item { id, q: None, ..g };
+            back_it.st.z = back_it.st.z.or(g_q);
+            back.push(back_it);
         }
         self.change(h, &live, back);
         true
@@ -7456,5 +7472,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn restyling_the_bottom_of_three_overlapping_shapes_keeps_it_at_the_bottom_and_so_does_undo() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        for k in 0..3 {
+            let d = 0.03 * k as f64;
+            drag(&mut h, &mut i, (x + d, y + d), (x + d + 0.2, y + d + 0.2));
+        }
+        // the relay has stored them: positions 10, 20, 30
+        for (k, s) in h.board.strokes.iter_mut().enumerate() {
+            s.q = Some(10.0 * (k + 1) as f64);
+        }
+        let bottom = h.board.strokes[0].id.clone();
+        let xs = |h: &Rec| -> Vec<f64> {
+            let mut v: Vec<&Item> = h.board.strokes.iter().collect();
+            v.sort_by(|a, b| crate::model::by_q(a, b));
+            v.iter().map(|s| s.pts[0]).collect()
+        };
+        let before = xs(&h);
+        i.sel = vec![bottom];
+        h.pen.tool = Tool::Select;
+        assert!(i.restyle_sel(&mut h, "fill", "#ef4444"));
+        assert_eq!(xs(&h), before, "a restyle leaves the stack as it was");
+        // a second edit of the same item keeps the place too
+        assert!(i.restyle_sel(&mut h, "stroke", "#2563eb"));
+        assert_eq!(xs(&h), before);
+        i.key(&mut h, Key::Undo);
+        assert_eq!(xs(&h), before, "and so does undo");
     }
 }

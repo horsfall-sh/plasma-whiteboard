@@ -20,7 +20,8 @@ pub fn q_of(s: &Item) -> f64 {
             ..
         })
     );
-    match (s.q, frame) {
+    // `z`: an edited item keeps the place of the item it replaced
+    match (s.st.z.or(s.q), frame) {
         (Some(q), true) => q - FRAME_BACK,
         (None, true) => -FRAME_BACK / 2.0,
         (None, false) => f64::INFINITY,
