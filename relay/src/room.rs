@@ -408,6 +408,19 @@ fn valid_width(w: f32) -> bool {
     w.is_finite() && w > 0.0 && w <= MAX_WIDTH
 }
 
+/// One stroke accepted in a batch: id, colour, width, points, text, shape.
+type NewStroke = (
+    String,
+    String,
+    f32,
+    Vec<f32>,
+    Option<String>,
+    Option<String>,
+);
+
+// Internal serialiser with one caller per frame kind; a struct would only
+// shuffle the same eight fields through every call site.
+#[allow(clippy::too_many_arguments)]
 fn stroke_json(
     id: &str,
     layer: u32,
@@ -1554,14 +1567,7 @@ impl Room {
     ) {
         let conn = peer.conn;
         let mut gone: Vec<String> = Vec::new();
-        let mut new: Vec<(
-            String,
-            String,
-            f32,
-            Vec<f32>,
-            Option<String>,
-            Option<String>,
-        )> = Vec::new();
+        let mut new: Vec<NewStroke> = Vec::new();
         let mut why = None;
         let mut new_ids = HashSet::new();
         if a.is_empty() || a.len() > MAX_BATCH {
