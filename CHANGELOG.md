@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.5
+
+- **Import a diagram.** The Share panel of a private board has "Import a diagram": choose a JSON file
+  (the page's own items, or the simple `wb-diagram` format of shapes and connectors) and it makes a new
+  board from it, with boxes, attached connectors and text. Checked as a whole before anything is made:
+  a file over 512 KB, over 200 shapes or 400 connectors, text over 200 characters, an unknown kind or
+  a position or size outside plus or minus 10,000,000 pixels is refused with a message and no board
+  (see `docs/adr/0004-svg-export-and-diagram-import.yaml`). No relay change.
+- **SVG export** (A-250) and **drag-to-bend handles** (A-251), as in the ADRs.
+
 ## v0.5.4.1
 
 - **Test-only: a relay test frame that does not parse now says why.** On one Mac run of `make test` the
