@@ -2953,7 +2953,7 @@ impl Input {
             return None;
         }
         let p = h.scene().seg(&ln.id)?.p;
-        let r = 10.0 * Self::per_px(h);
+        let r = self.grab_px(h) * Self::per_px(h);
         let ea = End {
             x: p[0],
             y: p[1],
@@ -3023,7 +3023,7 @@ impl Input {
             return None;
         }
         let (mx, my) = path_mid(&sg.p, &sg.bends);
-        ((x - mx).hypot(y - my) <= 10.0 * Self::per_px(h)).then_some(ln)
+        ((x - mx).hypot(y - my) <= self.grab_px(h) * Self::per_px(h)).then_some(ln)
     }
 
     /// S2-4: the nodes of `old` drawn through the point `at`. A straight line gets that one
@@ -3040,11 +3040,21 @@ impl Input {
         out
     }
 
+    /// How far from a handle's centre (screen px) a press still takes it: a 24 px target, 44 px
+    /// under a finger, though the disc drawn is about 10 px.
+    fn grab_px(&self, h: &mut impl Host) -> f64 {
+        if h.now() - self.last_touch_at < 1500.0 {
+            22.0
+        } else {
+            12.0
+        }
+    }
+
     /// A-251: the selected line and its drawn nodes, when `(x, y)` is on one of them.
     fn bend_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, usize)> {
         let ln = self.sel_line(h)?;
         let bends = h.scene().seg(&ln.id)?.bends.clone();
-        let r = 10.0 * Self::per_px(h);
+        let r = self.grab_px(h) * Self::per_px(h);
         bends
             .iter()
             .position(|&(bx, by)| (x - bx).hypot(y - by) <= r)
