@@ -70,9 +70,7 @@ pub fn answer(body: &[u8], secret: Option<&str>, addr: &str, rooms: &Rooms) -> O
     let Some(method) = req.get("method").and_then(Value::as_str) else {
         return Some(err(&Value::Null, -32600, "invalid request"));
     };
-    let Some(id) = req.get("id").filter(|i| i.is_string() || i.is_number()) else {
-        return None;
-    };
+    let id = req.get("id").filter(|i| i.is_string() || i.is_number())?;
     match method {
         "initialize" => Some(ok(
             id,
