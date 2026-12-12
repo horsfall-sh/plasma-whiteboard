@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod memory;
 pub mod room;
 pub mod rooms;
+pub mod store;
 
 use axum::{
     body::Body,

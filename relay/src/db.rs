@@ -92,6 +92,13 @@ enum Cmd {
         view: [u8; 32],
         reply: oneshot::Sender<Option<i64>>,
     },
+    /// A-265: a whole board in one transaction (local mode load). Reply: its id.
+    Import {
+        edit: [u8; 32],
+        view: [u8; 32],
+        data: Loaded,
+        reply: oneshot::Sender<Option<i64>>,
+    },
     Lookup {
         hash: [u8; 32],
         reply: oneshot::Sender<Option<(i64, Role)>>,
@@ -341,6 +348,19 @@ impl Db {
     pub async fn create_board(&self, edit: [u8; 32], view: [u8; 32]) -> Option<i64> {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::CreateBoard { edit, view, reply });
+        rx.await.ok().flatten()
+    }
+
+    /// A-265: make a board holding exactly `data` (layers, then strokes in `seq` order,
+    /// each with its state and sheet), under fresh keys. All or nothing.
+    pub async fn import(&self, edit: [u8; 32], view: [u8; 32], data: Loaded) -> Option<i64> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Import {
+            edit,
+            view,
+            data,
+            reply,
+        });
         rx.await.ok().flatten()
     }
 
@@ -686,6 +706,58 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
                 let _ = reply.send(id.filter(|_| committed));
             }));
         }
+        Cmd::Import {
+            edit,
+            view,
+            data,
+            reply,
+        } => {
+            conn.execute_batch("SAVEPOINT import")?;
+            let r = (|| -> rusqlite::Result<i64> {
+                let t = now();
+                conn.prepare_cached(
+                    "INSERT INTO boards(edit_hash, view_hash, created, touched) VALUES(?,?,?,?)",
+                )?
+                .execute(params![edit, view, t, t])?;
+                let id = conn.last_insert_rowid();
+                for (n, who, color) in &data.layers {
+                    apply(
+                        conn,
+                        Cmd::AddLayer {
+                            board: id,
+                            n: *n,
+                            who: *who,
+                            color: color.clone(),
+                        },
+                        &mut Vec::new(),
+                    )?;
+                }
+                for r in &data.strokes {
+                    conn.prepare_cached(
+                        "INSERT INTO strokes(board, seq, id, layer, color, width, pts, txt, sh, state, sheet) \
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    )?
+                    .execute(params![
+                        id, r.seq as i64, r.id, r.layer, r.color, r.width, r.pts, r.txt, r.sh,
+                        r.state, r.sheet
+                    ])?;
+                }
+                Ok(id)
+            })();
+            let id = match r {
+                Ok(id) => {
+                    conn.execute_batch("RELEASE import")?;
+                    Some(id)
+                }
+                Err(_) => {
+                    conn.execute_batch("ROLLBACK TO import; RELEASE import")?;
+                    None
+                }
+            };
+            after.push(Box::new(move |committed| {
+                let _ = reply.send(id.filter(|_| committed));
+            }));
+        }
         Cmd::Lookup { hash, reply } => {
             let found: Option<(i64, bool)> = conn
                 .prepare_cached(
@@ -860,6 +932,47 @@ mod tests {
             .join(format!("wb-db-{name}-{}.db", std::process::id()))
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// A-265: a board read from storage, imported under new keys, loads identical;
+    /// a bad stroke (duplicate id) leaves nothing behind.
+    #[tokio::test]
+    async fn import_makes_a_board_that_loads_identical_and_is_all_or_nothing() {
+        let path = temp("import");
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open_with(&path, 1 << 30).unwrap();
+        let row = |seq: u64, id: &str, state: u8, sheet: u32| StrokeRow {
+            seq,
+            id: id.into(),
+            layer: 1,
+            color: "#f00".into(),
+            width: 2.0,
+            pts: if state == UNDONE {
+                "[]".into()
+            } else {
+                "[[0,0],[1,1]]".into()
+            },
+            txt: None,
+            sh: None,
+            state,
+            sheet,
+        };
+        let data = || Loaded {
+            layers: vec![(1, [5; 32], "#f00".into())],
+            strokes: vec![row(1, "a", 0, 0), row(2, "b", UNDONE, 0), row(3, "c", 0, 2)],
+        };
+        let id = db.import([1; 32], [2; 32], data()).await.unwrap();
+        let back = db.load(id).await.unwrap();
+        assert_eq!(crate::store::to_json(&back), crate::store::to_json(&data()));
+        assert_eq!(db.lookup([1; 32]).await.map(|x| x.1), Some(Role::Edit));
+        assert_eq!(db.owner(id).await, Some([5; 32]));
+        let mut bad = data();
+        bad.strokes.push(row(4, "a", 0, 0));
+        assert!(db.import([3; 32], [4; 32], bad).await.is_none());
+        assert!(db.lookup([3; 32]).await.is_none());
+        assert!(db.import([5; 32], [6; 32], data()).await.is_some());
+        db.flush().await;
+        let _ = std::fs::remove_file(&path);
     }
 
     /// W2: when the transaction cannot begin, nothing is applied (each

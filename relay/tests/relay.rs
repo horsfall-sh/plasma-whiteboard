@@ -2174,7 +2174,14 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
 }
 
 /// A-265: one raw HTTP request with a chosen Host and extra headers; (status, body).
-async fn raw(addr: &str, method: &str, path: &str, host: &str, extra: &str, body: &str) -> (u16, String) {
+async fn raw(
+    addr: &str,
+    method: &str,
+    path: &str,
+    host: &str,
+    extra: &str,
+    body: &str,
+) -> (u16, String) {
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -2204,7 +2211,15 @@ async fn local_admit_signs_an_agent_in_with_no_code_and_the_agent_can_use_mcp_ov
     let run = format!("x-wb-run: {RUN_KEY}\r\n");
     let body = json!({"edit": edit, "label": "claude", "secret": SECRET}).to_string();
     // A wrong key, a foreign Host, a browser Origin: all refused.
-    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", "x-wb-run: nope\r\n", &body).await;
+    let (st, _) = raw(
+        &s.addr,
+        "POST",
+        "/local/admit",
+        "127.0.0.1",
+        "x-wb-run: nope\r\n",
+        &body,
+    )
+    .await;
     assert_eq!(st, 403);
     let (st, _) = raw(&s.addr, "POST", "/local/admit", "evil.example", &run, &body).await;
     assert_eq!(st, 403);
@@ -2234,7 +2249,15 @@ async fn local_admit_signs_an_agent_in_with_no_code_and_the_agent_can_use_mcp_ov
 async fn the_public_relay_has_no_local_routes_and_still_wants_https_on_mcp() {
     let db = temp_db("localoff");
     let s = start_with(config(&db)).await;
-    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", "x-wb-run: k\r\n", "{}").await;
+    let (st, _) = raw(
+        &s.addr,
+        "POST",
+        "/local/admit",
+        "127.0.0.1",
+        "x-wb-run: k\r\n",
+        "{}",
+    )
+    .await;
     assert_eq!(st, 404);
     let (st, _) = raw(&s.addr, "GET", "/local/ping?n=1", "127.0.0.1", "", "").await;
     assert_eq!(st, 404);

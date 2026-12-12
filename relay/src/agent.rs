@@ -307,7 +307,11 @@ impl Agents {
         label: &str,
         role: Role,
     ) -> Result<(), Refuse> {
-        if secret.len() < SECRET_MIN || secret.len() > SECRET_MAX || label.is_empty() || label.len() > 40 {
+        if secret.len() < SECRET_MIN
+            || secret.len() > SECRET_MAX
+            || label.is_empty()
+            || label.len() > 40
+        {
             return Err(Refuse::Bad);
         }
         if !self.enabled {
