@@ -92,7 +92,7 @@ fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8)
 /// Lay out a diagram. `args` is the tool's argument object; `nonce` makes the item ids
 /// unique to this call. Err is a short plain reason the agent may be told (it never names
 /// anything outside the call's own arguments).
-pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
+pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let nodes_in = args
         .get("nodes")
         .and_then(Value::as_array)
@@ -305,6 +305,9 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
         let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
             "pts":[r(nd.x),r(nd.y),0.5,r(nd.x+nd.w),r(nd.y+nd.h),0.5],"sh":sh});
         look::apply(&mut f, &nd.style)?;
+        if auto {
+            look::contrast(&mut f, &nd.style);
+        }
         frames.push(f);
     }
     for e in &edges {
@@ -340,7 +343,7 @@ mod tests {
     use super::*;
 
     fn frames(v: Value) -> Vec<Value> {
-        layout(&v, "t").map(|l| l.frames).unwrap()
+        layout(&v, "t", true).map(|l| l.frames).unwrap()
     }
     fn shape<'a>(f: &'a [Value], name: &str) -> &'a Value {
         f.iter()
@@ -405,7 +408,7 @@ mod tests {
         let line = f.iter().find(|x| x["sh"]["k"] == "line").unwrap();
         assert_eq!(line["sh"]["d"], "dash");
         assert!(line["sh"]["w"].is_array(), "an elbow route has bends");
-        let bad = |v: Value| layout(&v, "t").err().unwrap();
+        let bad = |v: Value| layout(&v, "t", true).err().unwrap();
         assert!(bad(json!({"nodes":[{"name":"a","style":{"fill":"mauve"}}]})).contains("fill"));
         assert!(bad(json!({"nodes":[{"name":"a","style":{"nope":1}}]})).contains("style"));
     }
@@ -447,7 +450,7 @@ mod tests {
 
     #[test]
     fn bad_input_is_refused_in_plain_words() {
-        let bad = |v: Value| layout(&v, "t").err().unwrap();
+        let bad = |v: Value| layout(&v, "t", true).err().unwrap();
         assert!(bad(json!({})).contains("nodes"));
         assert!(bad(json!({"nodes":[{"name":"a b"}]})).contains("name"));
         assert!(bad(json!({"nodes":[{"name":"a"},{"name":"a"}]})).contains("different"));
@@ -469,7 +472,7 @@ mod tests {
         let edges: Vec<Value> = (0..39)
             .map(|i| json!({"from":format!("n{i}"),"to":format!("n{}",i+1),"label":"x"}))
             .collect();
-        match layout(&json!({"nodes":nodes,"edges":edges}), "t") {
+        match layout(&json!({"nodes":nodes,"edges":edges}), "t", true) {
             Ok(l) => assert!(l.frames.len() <= 256),
             Err(e) => assert!(e.contains("fit")),
         }

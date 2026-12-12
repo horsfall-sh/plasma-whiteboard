@@ -327,6 +327,9 @@ pub struct Room {
     agents: Mutex<crate::agent::Agents>,
     /// What each agent's last edit did, by agent, for `undo` (A-248).
     last_edit: Mutex<HashMap<[u8; 32], crate::edit::Last>>,
+    /// Board setting, on by default, memory only: a fill or opacity change from an agent also
+    /// stores a label colour that reads on it (`look::contrast`).
+    auto_contrast: AtomicBool,
 }
 
 impl Drop for Room {
@@ -1010,6 +1013,7 @@ impl Room {
             spare: Arc::new(AtomicBool::new(false)),
             agents: Mutex::new(crate::agent::Agents::new()),
             last_edit: Mutex::new(HashMap::new()),
+            auto_contrast: AtomicBool::new(true),
             st: Mutex::new(State {
                 next_seq,
                 strokes,
@@ -1123,6 +1127,7 @@ impl Room {
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
             "truncated": truncated,
+            "board": {"auto_contrast": self.auto_contrast()},
         }))
     }
 
@@ -1145,6 +1150,10 @@ impl Room {
     /// A-248 step 10: edit this agent's own items. `ops` are planned by [`crate::edit`] against
     /// the agent's live items and applied as one atomic batch: the old items go, their changed
     /// copies come. Items of other layers are not in view, so they cannot be touched.
+    pub fn auto_contrast(&self) -> bool {
+        self.auto_contrast.load(Ordering::Relaxed)
+    }
+
     pub fn agent_edit(
         &self,
         secret: &str,
@@ -1154,6 +1163,31 @@ impl Room {
         db: &Db,
         budget: &mut Budget,
     ) -> Result<serde_json::Value, String> {
+        // Board settings first: `{"op":"set_board","auto_contrast":bool}` changes the setting
+        // for the rest of the batch and is not an item edit.
+        let mut ops = ops.clone();
+        let mut set = false;
+        if let Some(a) = ops.as_array_mut() {
+            let mut keep = Vec::new();
+            for o in a.drain(..) {
+                if o.get("op").and_then(serde_json::Value::as_str) == Some("set_board") {
+                    let v = o
+                        .get("auto_contrast")
+                        .and_then(serde_json::Value::as_bool)
+                        .ok_or("set_board: auto_contrast true or false")?;
+                    self.auto_contrast.store(v, Ordering::Relaxed);
+                    set = true;
+                } else {
+                    keep.push(o);
+                }
+            }
+            *a = keep;
+        }
+        if set && ops.as_array().is_some_and(|a| a.is_empty()) {
+            return Ok(serde_json::json!({"board":{"auto_contrast":self.auto_contrast()}}));
+        }
+        let ops = &ops;
+        let auto = self.auto_contrast();
         let who = crate::keys::hash(secret);
         let last = self
             .last_edit
@@ -1173,7 +1207,7 @@ impl Room {
                     json: s.json.clone(),
                 })
                 .collect();
-            let p = crate::edit::plan(&items, ops, nonce, &last)?;
+            let p = crate::edit::plan(&items, ops, nonce, &last, auto)?;
             let out = (p.undo.clone(), p.frames.clone());
             plan = Some(p);
             Ok(out)

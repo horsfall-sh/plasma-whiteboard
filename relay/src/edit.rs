@@ -156,6 +156,8 @@ struct Ctx {
     k: usize,
     /// Arrows to route once every shape is in place: (item, `straight` or `elbow`).
     routes: Vec<(usize, String)>,
+    /// The board's auto-contrast setting: a fill or opacity change stores a label colour.
+    auto: bool,
 }
 
 impl Ctx {
@@ -260,6 +262,9 @@ fn style_item(c: &mut Ctx, i: usize, o: &Value) -> Result<(), String> {
         return Ok(());
     }
     look::apply(c.edit(i), &st)?;
+    if c.auto {
+        look::contrast(c.edit(i), &st);
+    }
     if let Some(rt) = st.get("route") {
         if kind(&c.es[i].v) == Some("line") {
             let rt = rt
@@ -533,7 +538,13 @@ fn reroute(c: &mut Ctx) {
 
 /// Plan the edit. `items` are the agent's own live items; `ops` the call's list; `nonce` makes
 /// the new ids; `last` is what its previous edit did (for `undo`).
-pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Plan, String> {
+pub fn plan(
+    items: &[Item],
+    ops: &Value,
+    nonce: &str,
+    last: &Last,
+    auto: bool,
+) -> Result<Plan, String> {
     let ops = ops
         .as_array()
         .filter(|a| !a.is_empty() && a.len() <= MAX_OPS)
@@ -555,6 +566,7 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
         nonce: nonce.to_string(),
         k: 0,
         routes: Vec::new(),
+        auto,
     };
     let undoing = ops.len() == 1 && ops[0].get("op").and_then(Value::as_str) == Some("undo");
     if undoing {
@@ -672,7 +684,7 @@ mod tests {
     }
 
     fn run(ops: Value) -> Result<Plan, String> {
-        plan(&mine(), &ops, "n", &Last::default())
+        plan(&mine(), &ops, "n", &Last::default(), true)
     }
 
     #[test]
@@ -726,7 +738,7 @@ mod tests {
             added: vec!["b1".into()],
             removed: vec![],
         };
-        let e = plan(&mine(), &json!([{"op":"undo"}]), "n", &last)
+        let e = plan(&mine(), &json!([{"op":"undo"}]), "n", &last, true)
             .err()
             .unwrap_or_default();
         assert_eq!(e, "nothing changed");

@@ -202,6 +202,11 @@ before a body is parsed. A board that stays busy for half a second answers `not 
 agent that joins again gets the same layer, by its secret's hash; it holds one layer however often
 it calls, and the board's contributor limit and the 4-session cap bound the rest.
 
+
+### Auto-contrast text
+
+A board setting, on by default. When it is on, a fill or opacity set or changed on a box (page style menu, `set_style`, `add_shape`, `wb_diagram`) also stores `sh.tc`: `#1f2937` or `#ffffff`, whichever has the higher WCAG contrast over the fill blended onto white at `sh.o` (black only if neither reaches 4.5:1). It is computed once at that change and stored like any text colour: a `tc` set afterwards stays until the next fill or opacity change, and an explicit `text_color` in the same call wins. Clearing the fill clears `tc`. Nothing is evaluated at render time. Agents read and set it with `wb_read` (`board.auto_contrast`) and the `wb_edit` op `{"op":"set_board","auto_contrast":false}`; the relay keeps it in memory per room.
+
 ## Limits
 
 | Limit | Value |

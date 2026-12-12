@@ -233,3 +233,65 @@ mod tests {
         assert_eq!(r.len(), RECENT);
     }
 }
+
+/// The dark label colour: the board's ink.
+const INK_TEXT: &str = "#1f2937";
+
+/// The relative luminance of `#rrggbb` (WCAG 2), or `None` for anything else.
+fn luminance(hex: &str) -> Option<f64> {
+    let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let ch = |i: usize| -> Option<f64> {
+        let c = f64::from(u8::from_str_radix(&h[i..i + 2], 16).ok()?) / 255.0;
+        Some(if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        })
+    };
+    Some(0.2126 * ch(0)? + 0.7152 * ch(2)? + 0.0722 * ch(4)?)
+}
+
+/// The WCAG contrast ratio between two luminances.
+fn ratio(a: f64, b: f64) -> f64 {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// The colour a fill shows as on the board: `fill` blended over white at `opacity`.
+fn blended(fill: &str, opacity: f64) -> Option<String> {
+    let h = fill.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let mut out = String::from("#");
+    for i in [0, 2, 4] {
+        let c = f64::from(u8::from_str_radix(&h[i..i + 2], 16).ok()?);
+        let v = (c * opacity + 255.0 * (1.0 - opacity)).round() as u8;
+        out.push_str(&format!("{v:02x}"));
+    }
+    Some(out)
+}
+
+/// The label colour for text on `fill` at `opacity`, and its contrast ratio there: ink or white,
+/// whichever reads better; black only when neither reaches 4.5.
+pub fn label_colour(fill: &str, opacity: f64) -> Option<(&'static str, f64)> {
+    let bg = luminance(&blended(fill, opacity)?)?;
+    let score = |c: &'static str| luminance(c).map(|l| (c, ratio(l, bg)));
+    let (ink, white) = (score(INK_TEXT)?, score("#ffffff")?);
+    let best = if white.1 > ink.1 { white } else { ink };
+    if best.1 >= 4.5 {
+        return Some(best);
+    }
+    let black = score("#000000")?;
+    Some(if black.1 > best.1 { black } else { best })
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    #[test]
+    fn dark_text_on_light_and_light_on_dark_and_opacity_counts() {
+        assert_eq!(label_colour("#dbeafe", 1.0).unwrap().0, INK_TEXT);
+        assert_eq!(label_colour("#1f2937", 1.0).unwrap().0, "#ffffff");
+        assert_eq!(label_colour("#1f2937", 0.1).unwrap().0, INK_TEXT);
+        assert!(label_colour("nope", 1.0).is_none());
+    }
+}

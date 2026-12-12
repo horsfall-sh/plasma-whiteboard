@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(e[0]["label"], "calls");
         assert_eq!(e[2]["dir"], "none");
         // and it lays out as ordinary editable shapes
-        let laid = crate::diagram::layout(&a, "dtest").unwrap();
+        let laid = crate::diagram::layout(&a, "dtest", true).unwrap();
         assert!(!laid.frames.is_empty());
     }
 
@@ -288,7 +288,7 @@ mod tests {
     fn the_caps_hold_through_layout() {
         let many: String = (0..41).map(|i| format!("N{i}\n")).collect();
         let a = mermaid_to_args(&format!("graph TD\n{many}")).unwrap();
-        assert!(crate::diagram::layout(&a, "dtest").is_err());
+        assert!(crate::diagram::layout(&a, "dtest", true).is_err());
         let chain: String = (0..82).map(|i| format!("a{i}-->b{i}\n")).collect();
         assert!(mermaid_to_args(&format!("graph TD\n{chain}")).is_err());
     }

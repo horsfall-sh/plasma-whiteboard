@@ -4213,6 +4213,20 @@ fn wire(page: &Page) {
     });
     // the style menu: each button names a key and a value for the selected shapes and arrows
     listen_id("styleMenu", "click", |e| {
+        if let Some(b) = closest(&e, "#autoContrastBtn") {
+            with(|a| {
+                a.inp.auto_contrast = !a.inp.auto_contrast;
+                remember(
+                    "wb.autocontrast",
+                    if a.inp.auto_contrast { "1" } else { "0" },
+                );
+                let _ = b.set_attribute(
+                    "aria-checked",
+                    if a.inp.auto_contrast { "true" } else { "false" },
+                );
+            });
+            return;
+        }
         let Some(b) = closest(&e, "button[data-key]") else {
             return;
         };
@@ -4463,5 +4477,14 @@ pub fn start() {
     }));
     APP.with(|a| *a.borrow_mut() = Some(app));
     lag_start();
-    with(|a| a.boot());
+    with(|a| {
+        a.inp.auto_contrast = recall("wb.autocontrast").as_deref() != Some("0");
+        if let Some(b) = html("autoContrastBtn") {
+            let _ = b.set_attribute(
+                "aria-checked",
+                if a.inp.auto_contrast { "true" } else { "false" },
+            );
+        }
+        a.boot()
+    });
 }

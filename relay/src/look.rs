@@ -392,6 +392,29 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// Auto-contrast text: after a style that set a fill or an opacity, store the label colour
+/// that reads on the result as the item's `tc`. Evaluated once, here, like any text colour; a
+/// `text_color` in the same style wins, and one set later wins until the next fill change.
+/// No fill clears the stored colour, as the label then sits on the plain board.
+pub fn contrast(v: &mut Value, st: &Map<String, Value>) {
+    if st.contains_key("text_color") || !(st.contains_key("fill") || st.contains_key("opacity")) {
+        return;
+    }
+    let k = v.pointer("/sh/k").and_then(Value::as_str).unwrap_or("");
+    if !crate::room::is_box_kind(k) {
+        return;
+    }
+    let fill = v
+        .pointer("/sh/fc")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let o = v.pointer("/sh/o").and_then(Value::as_f64).unwrap_or(1.0);
+    let tc = fill
+        .and_then(|f| wb_page::colour::label_colour(&f, o))
+        .map(|(c, _)| json!(c));
+    set_or_clear(sh_of(v), "tc", tc);
+}
+
 /// The style of a stored item in an agent's words, for `wb_read`: only what is set.
 pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
     let mut m = Map::new();
@@ -482,6 +505,35 @@ mod tests {
         for (n, c) in PALETTE {
             assert!(crate::keys::valid_color(c), "{n}");
         }
+    }
+
+    #[test]
+    fn every_palette_fill_gets_a_label_colour_that_reads() {
+        for (name, hex) in PALETTE {
+            for o in [1.0, 0.5, 0.2] {
+                let (c, r) = wb_page::colour::label_colour(hex, o).unwrap();
+                assert!(r >= 4.5, "{name} at {o}: {c} only {r:.2}");
+            }
+            let mut v = json!({"c":INK,"w":LINE_W,"sh":{"k":"rect","n":"a","f":false}});
+            let st = requested(&json!({"fill":name})).unwrap();
+            apply(&mut v, &st).unwrap();
+            contrast(&mut v, &st);
+            assert!(v["sh"]["tc"].is_string(), "{name}");
+        }
+        // dark text on light, light on dark, an explicit colour wins, no fill clears
+        assert_eq!(wb_page::colour::label_colour("#dbeafe", 1.0).unwrap().0, INK);
+        assert_eq!(wb_page::colour::label_colour("#1f2937", 1.0).unwrap().0, "#ffffff");
+        let mut v = json!({"c":INK,"w":LINE_W,"sh":{"k":"rect","n":"a","f":false}});
+        let st = requested(&json!({"fill":"blue","text_color":"red"})).unwrap();
+        apply(&mut v, &st).unwrap();
+        contrast(&mut v, &st);
+        assert_eq!(v["sh"]["tc"], "#dc2626");
+        let st = requested(&json!({"fill":"none"})).unwrap();
+        apply(&mut v, &st).unwrap();
+        contrast(&mut v, &st);
+        assert!(v["sh"].get("tc").is_none());
+        // a faint dark fill reads as light: the opacity counts
+        assert_eq!(wb_page::colour::label_colour("#1f2937", 0.1).unwrap().0, INK);
     }
 
     #[test]

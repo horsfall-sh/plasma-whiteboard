@@ -378,6 +378,9 @@ pub struct Editor {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input {
+    /// Board setting, on by default: a fill or opacity change also stores a label colour that
+    /// reads on it (`colour::label_colour`), once, like any text colour.
+    pub auto_contrast: bool,
     pub cur: Option<Cur>,
     /// A pen has been used in this browser.
     pub pen_seen: bool,
@@ -436,6 +439,7 @@ pub struct Step {
 impl Default for Input {
     fn default() -> Self {
         Input {
+            auto_contrast: true,
             cur: None,
             pen_seen: false,
             pen_at: -1e9,
@@ -1271,6 +1275,13 @@ impl Input {
                     }
                 }
                 _ => {}
+            }
+            if self.auto_contrast && boxy && matches!(key, "fill" | "o") {
+                n.st.tc =
+                    n.st.fc
+                        .as_deref()
+                        .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
+                        .map(|(c, _)| c.to_string());
             }
             if n.c != it.c || n.w != it.w || n.st != it.st {
                 n.id = h.new_id();
