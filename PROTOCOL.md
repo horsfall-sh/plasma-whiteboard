@@ -205,7 +205,7 @@ it calls, and the board's contributor limit and the 4-session cap bound the rest
 
 ### Layout lint
 
-`wb_read` returns `lint`, a list of `{lint, id, ...}` (at most 50) from the page's own label layout run over the stored items: `text_overflow`, `label_overlap` (`with`: how many things), `arrow_crosses_shape` (`shape`), `crosses_page_line`. `wb_edit` returns the faults of the items that call added or changed. An arrow label starts at the middle of its line, off to its upper side, and slides along the line and to the other side to clear shapes, frame borders and other lines. A frame title has a fixed size (`fs`, default M) at the frame's top left, and does not shrink with the frame. An elbow route leaves and enters square to the sides the arrow is attached to; between shapes whose heights overlap the sides face across, otherwise they face each other up and down.
+`wb_read` returns `lint`, a list of `{lint, id, ...}` (at most 50) from the page's own label layout run over the stored items: `text_overflow`, `label_overlap` (`with`: what it meets, as `shape <name>`, `frame border <name>`, `line <id>`), `arrow_crosses_shape` (`shape`), `crosses_page_line`. `wb_edit` returns the faults of the items that call added or changed. An arrow label starts at the middle of its line, off to its upper side, and slides along the line and to the other side to clear shapes, frame borders and other lines. A frame title has a fixed size (`fs`, default M) at the frame's top left, and does not shrink with the frame. An elbow route leaves and enters square to the sides the arrow is attached to; between shapes whose heights overlap the sides face across, otherwise they face each other up and down.
 
 ### Auto-contrast text
 

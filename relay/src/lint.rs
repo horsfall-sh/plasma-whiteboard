@@ -5,7 +5,7 @@
 //! `{"lint": kind, "id": item, ...}`:
 //! - `text_overflow`: a label that did not fit and ends in an ellipsis.
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
-//!   it was moved off as far as it can be (`with` counts what it meets).
+//!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board.
 
@@ -24,6 +24,8 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     let mut out = Vec::new();
     // the id an agent knows an item by: its stable reference, else its stroke id
     let named = |it: &Item| it.st.rf.clone().unwrap_or_else(|| it.id.clone());
+    let names: std::collections::HashMap<String, String> =
+        its.iter().map(|i| (i.id.clone(), named(i))).collect();
     for it in &its {
         let Some(sh) = it.sh.as_ref() else { continue };
         let id = named(it);
@@ -31,8 +33,17 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
             if p.cut {
                 out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
             }
-            if p.overlaps > 0 {
-                out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":p.overlaps}));
+            if !p.overlaps.is_empty() {
+                // lines are named by the id an agent knows them by
+                let with: Vec<String> = p
+                    .overlaps
+                    .iter()
+                    .map(|w| match w.strip_prefix("line ") {
+                        Some(l) => format!("line {}", names.get(l).map_or(l, String::as_str)),
+                        None => w.clone(),
+                    })
+                    .collect();
+                out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":with}));
             }
         }
         match sh {

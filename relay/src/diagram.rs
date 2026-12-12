@@ -65,8 +65,11 @@ fn text_size(t: &str) -> (usize, usize) {
 }
 
 /// The point on a node's side `side` at the middle, as the page computes it.
+fn mid_t(n: &Node, side: u8, t: f64) -> (f64, f64) {
+    look::anchor_t(n.kind, (n.x, n.y, n.x + n.w, n.y + n.h), side, t)
+}
 fn mid(n: &Node, side: u8) -> (f64, f64) {
-    look::anchor(n.kind, (n.x, n.y, n.x + n.w, n.y + n.h), side)
+    mid_t(n, side, 0.5)
 }
 
 /// Which side to leave `n` by and enter `m` by, for a layout that flows `right` or down.
@@ -310,14 +313,31 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
         frames.push(f);
     }
-    for e in &edges {
+    // sides first, then spread the arrows that meet one side along it
+    let picked: Vec<(u8, u8)> = edges
+        .iter()
+        .map(|e| {
+            let (a, b) = (&nodes[e.a], &nodes[e.b]);
+            let same = a.layer == b.layer;
+            let forward = a.layer < b.layer || (same && e.a < e.b);
+            sides(a, b, right, forward, same)
+        })
+        .collect();
+    let mut sp: Vec<(String, u8, f64)> = Vec::new();
+    for (e, &(sa, sb)) in edges.iter().zip(&picked) {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
-        let same = a.layer == b.layer;
-        let forward = a.layer < b.layer || (same && e.a < e.b);
-        let (sa, sb) = sides(a, b, right, forward, same);
         let (pa, pb) = (mid(a, sa), mid(b, sb));
+        sp.push((a.name.clone(), sa, look::along_side(sa, pb)));
+        sp.push((b.name.clone(), sb, look::along_side(sb, pa)));
+    }
+    let ts = look::spread(&sp);
+    for (k, e) in edges.iter().enumerate() {
+        let (a, b) = (&nodes[e.a], &nodes[e.b]);
+        let (sa, sb) = picked[k];
+        let (ta, tb) = (r(ts[2 * k]), r(ts[2 * k + 1]));
+        let (pa, pb) = (mid_t(a, sa, ta), mid_t(b, sb, tb));
         let mut sh = json!({"k":"line","h":e.heads,
-            "a":{"n":a.name,"s":sa,"t":0.5},"b":{"n":b.name,"s":sb,"t":0.5}});
+            "a":{"n":a.name,"s":sa,"t":ta},"b":{"n":b.name,"s":sb,"t":tb}});
         if !e.label.is_empty() {
             sh["l"] = json!(e.label);
         }

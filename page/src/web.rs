@@ -209,6 +209,9 @@ fn clear(e: &Element) {
     e.set_text_content(None);
 }
 
+/// How long after the first press of the bin a second press crumples the board.
+const CRUMPLE_CONFIRM_MS: f64 = 5000.0;
+
 fn now() -> f64 {
     win().performance().map_or(0.0, |p| p.now())
 }
@@ -509,6 +512,9 @@ pub struct Page {
     ping_loop: bool,
 
     toast_undo: Option<Out>,
+    /// When the bin was first pressed (`now()` ms): a second press within [`CRUMPLE_CONFIRM_MS`]
+    /// crumples the board.
+    crumple_armed: Option<f64>,
     toast_timer: i32,
     view_timer: i32,
     layers_queued: bool,
@@ -656,6 +662,7 @@ impl Page {
             nudge_timer: 0,
             ping_loop: false,
             toast_undo: None,
+            crumple_armed: None,
             toast_timer: 0,
             view_timer: 0,
             layers_queued: false,
@@ -2440,6 +2447,7 @@ impl net::Host for Page {
     fn set_edit(&mut self, on: bool) {
         self.edit = on;
         toggle(&self.d.body, "edit", on);
+        toggle(&self.d.body, "ready", true);
     }
 
     fn my_color(&mut self, c: Option<String>) {
@@ -3021,6 +3029,7 @@ impl App {
         self.load_local(true);
         let App { conn, page, .. } = self;
         toggle(&page.d.body, "edit", true);
+        toggle(&page.d.body, "ready", true);
         toggle(&page.d.body, "local", true);
         toggle(&page.d.status, "priv", true);
         page.build_swatches();
@@ -3092,9 +3101,25 @@ impl App {
             return;
         }
         if page.board.strokes.is_empty() {
-            page.show_toast("Nothing to crumple: the board is blank.", None, 0);
+            page.show_toast("Nothing to crumple: the board has no items yet.", None, 0);
             return;
         }
+        // One press only asks: the bin wipes everyone's items, so a stray click must not.
+        let t = now();
+        if page
+            .crumple_armed
+            .is_none_or(|a| t - a > CRUMPLE_CONFIRM_MS)
+        {
+            page.crumple_armed = Some(t);
+            let n = page.board.strokes.len();
+            let msg = format!(
+                "Crumple the whole board ({n} item{}, everyone's)? Press the bin again within 5 seconds.",
+                if n == 1 { "" } else { "s" }
+            );
+            page.show_toast(&msg, None, CRUMPLE_CONFIRM_MS as u32);
+            return;
+        }
+        page.crumple_armed = None;
         if inp.editor.is_some() {
             inp.close_editor(page, true);
         }

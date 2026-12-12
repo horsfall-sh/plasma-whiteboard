@@ -42,9 +42,9 @@ pub struct Placed {
     /// The box of the whole label, board px: x0, y0, x1, y1.
     pub bounds: [f64; 4],
     pub size: f64,
-    /// How many things the label still overlaps (arrow labels: shapes, frame borders, other
-    /// lines), after it was moved off them as far as it could be. 0: clear.
-    pub overlaps: u32,
+    /// What the label still overlaps (arrow labels: `shape <name>`, `frame border <name>`,
+    /// `line <id>`), after it was moved off them as far as it could be. Empty: clear.
+    pub overlaps: Vec<String>,
     /// The text did not fit and ends in an ellipsis.
     pub cut: bool,
 }
@@ -302,7 +302,7 @@ pub fn in_box(
         halo: None,
         bounds: [bx0, top, bx1, top + total],
         size,
-        overlaps: 0,
+        overlaps: Vec::new(),
         cut,
     })
 }
@@ -341,9 +341,9 @@ pub fn midpoint(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
 /// a label inside one is fine) and the other lines, as polylines.
 #[derive(Clone, Debug, Default)]
 pub struct Obstacles {
-    pub solid: Vec<[f64; 4]>,
-    pub frames: Vec<[f64; 4]>,
-    pub lines: Vec<Vec<(f64, f64)>>,
+    pub solid: Vec<([f64; 4], String)>,
+    pub frames: Vec<([f64; 4], String)>,
+    pub lines: Vec<(Vec<(f64, f64)>, String)>,
 }
 
 fn rects_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -380,25 +380,27 @@ pub fn seg_meets_rect(p: (f64, f64), q: (f64, f64), r: &[f64; 4]) -> bool {
 }
 
 impl Obstacles {
-    /// How many obstacles the rectangle `r` meets.
-    pub fn hits(&self, r: &[f64; 4]) -> u32 {
-        let mut n = 0;
-        n += self.solid.iter().filter(|s| rects_meet(r, s)).count() as u32;
-        n += self
-            .frames
-            .iter()
-            .filter(|f| {
-                let inner = [f[0] + 3.0, f[1] + 3.0, f[2] - 3.0, f[3] - 3.0];
-                let inside =
-                    r[0] >= inner[0] && r[1] >= inner[1] && r[2] <= inner[2] && r[3] <= inner[3];
-                rects_meet(r, f) && !inside
-            })
-            .count() as u32;
-        n += self
-            .lines
-            .iter()
-            .filter(|l| l.windows(2).any(|w| seg_meets_rect(w[0], w[1], r)))
-            .count() as u32;
+    /// What the rectangle `r` meets, by name.
+    pub fn hits(&self, r: &[f64; 4]) -> Vec<String> {
+        let mut n = Vec::new();
+        for (s, name) in &self.solid {
+            if rects_meet(r, s) {
+                n.push(format!("shape {name}"));
+            }
+        }
+        for (f, name) in &self.frames {
+            let inner = [f[0] + 3.0, f[1] + 3.0, f[2] - 3.0, f[3] - 3.0];
+            let inside =
+                r[0] >= inner[0] && r[1] >= inner[1] && r[2] <= inner[2] && r[3] <= inner[3];
+            if rects_meet(r, f) && !inside {
+                n.push(format!("frame border {name}"));
+            }
+        }
+        for (l, id) in &self.lines {
+            if l.windows(2).any(|w| seg_meets_rect(w[0], w[1], r)) {
+                n.push(format!("line {id}"));
+            }
+        }
         n
     }
 }
@@ -463,7 +465,7 @@ pub fn on_line(
         lines.len() as f64 * lh,
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
-    let mut best: Option<(u32, f64, f64)> = None;
+    let mut best: Option<(Vec<String>, f64, f64)> = None;
     'search: for f in [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8] {
         let Some(((mx, my), (dx, dy))) = along(route, f) else {
             continue;
@@ -488,10 +490,11 @@ pub fn on_line(
                 cy + h / 2.0 + HALO,
             ];
             let n = obs.hits(&r);
-            if best.is_none_or(|b| n < b.0) {
+            let none = n.is_empty();
+            if best.as_ref().is_none_or(|b| n.len() < b.0.len()) {
                 best = Some((n, cx, cy));
             }
-            if n == 0 {
+            if none {
                 break 'search;
             }
         }
@@ -737,27 +740,27 @@ mod tests {
             &Obstacles::default(),
         )
         .unwrap();
-        assert_eq!(clear.overlaps, 0);
+        assert!(clear.overlaps.is_empty());
         // a frame border runs through the middle: the label slides along the line
         let obs = Obstacles {
-            frames: vec![[190.0, 0.0, 210.0, 300.0]],
+            frames: vec![([190.0, 0.0, 210.0, 300.0], "f".into())],
             ..Obstacles::default()
         };
         let p = on_line(&line, &st("sql"), "#000000", 1000.0, &mut m, &obs).unwrap();
-        assert_eq!(p.overlaps, 0, "{:?}", p.bounds);
+        assert!(p.overlaps.is_empty(), "{:?}", p.bounds);
         assert!(
             (p.bounds[0] + p.bounds[2]) / 2.0 > 210.0 || (p.bounds[0] + p.bounds[2]) / 2.0 < 190.0
         );
         // a shape covering the whole line cannot be avoided: the overlap is reported
         let obs = Obstacles {
-            solid: vec![[-10.0, -500.0, 500.0, 500.0]],
+            solid: vec![([-10.0, -500.0, 500.0, 500.0], "big".into())],
             ..Obstacles::default()
         };
-        assert!(
+        assert_eq!(
             on_line(&line, &st("sql"), "#000000", 1000.0, &mut m, &obs)
                 .unwrap()
-                .overlaps
-                > 0
+                .overlaps,
+            ["shape big"]
         );
     }
 

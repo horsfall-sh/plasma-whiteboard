@@ -205,14 +205,60 @@ pub fn requested(o: &Value) -> Result<Map<String, Value>, String> {
 /// middle of the side: the page's own anchor, so an arrow stored here lands where the page
 /// draws it. A kind the page does not know gets the middle of the box side.
 pub fn anchor(kind: &str, b: (f64, f64, f64, f64), side: u8) -> (f64, f64) {
+    anchor_t(kind, b, side, 0.5)
+}
+
+/// The point at fraction `t` along a shape's side (0.5 is the middle).
+pub fn anchor_t(kind: &str, b: (f64, f64, f64, f64), side: u8, t: f64) -> (f64, f64) {
     use wb_page::shape::{anchor_point, BoxKind};
     let bb = [b.0, b.1, b.2, b.3];
     anchor_point(
         BoxKind::from_key(kind).unwrap_or(BoxKind::Rect),
         &bb,
         side,
-        0.5,
+        t,
     )
+}
+
+/// Where along its side each arrow end meets a shape. `ends` are `(shape, side, coordinate of
+/// the arrow's other end across that side)`. Ends alone on a side stay in the middle; several
+/// on one side are spread at 1/(n+1), 2/(n+1) ... in the order that keeps them from crossing.
+pub fn spread(ends: &[(String, u8, f64)]) -> Vec<f64> {
+    let mut t = vec![0.5; ends.len()];
+    let mut done = vec![false; ends.len()];
+    for i in 0..ends.len() {
+        if done[i] {
+            continue;
+        }
+        let mut g: Vec<usize> = (0..ends.len())
+            .filter(|&j| ends[j].0 == ends[i].0 && ends[j].1 == ends[i].1)
+            .collect();
+        for &j in &g {
+            done[j] = true;
+        }
+        if g.len() < 2 {
+            continue;
+        }
+        g.sort_by(|&a, &b| ends[a].2.total_cmp(&ends[b].2).then(a.cmp(&b)));
+        // sides 2 and 3 run against the axes
+        if matches!(ends[i].1 % 4, 2 | 3) {
+            g.reverse();
+        }
+        let n = g.len() as f64 + 1.0;
+        for (k, &j) in g.iter().enumerate() {
+            t[j] = (k as f64 + 1.0) / n;
+        }
+    }
+    t
+}
+
+/// The coordinate that orders arrow ends along `side`: x for top and bottom, else y.
+pub fn along_side(side: u8, p: (f64, f64)) -> f64 {
+    if horizontal("rect", side) {
+        p.1
+    } else {
+        p.0
+    }
 }
 
 /// How many sides a shape of wire kind `kind` offers.

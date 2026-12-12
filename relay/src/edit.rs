@@ -507,6 +507,13 @@ fn ends_of(c: &Ctx, i: usize) -> Option<(bool, bool)> {
 }
 
 fn reroute(c: &mut Ctx) {
+    // every attached arrow end: (arrow, shape, side, where the other end lies across that side)
+    struct End {
+        i: usize,
+        a: (Value, u8),
+        b: (Value, u8),
+    }
+    let mut ends: Vec<End> = Vec::new();
     for i in 0..c.es.len() {
         if c.es[i].dead || kind(&c.es[i].v) != Some("line") {
             continue;
@@ -517,17 +524,58 @@ fn reroute(c: &mut Ctx) {
             let j = c.shape(n).ok()?;
             Some((c.es[j].v.clone(), s))
         };
-        let (Some(a), Some(b)) = (end(c, "a"), end(c, "b")) else {
-            continue;
+        if let (Some(a), Some(b)) = (end(c, "a"), end(c, "b")) {
+            ends.push(End { i, a, b });
+        }
+    }
+    let key = |v: &Value| v.pointer("/sh/n").and_then(Value::as_str).map(String::from);
+    let name_of =
+        |v: &Value| key(v).or_else(|| v.get("id").and_then(Value::as_str).map(String::from));
+    let mut sp: Vec<(String, u8, f64)> = Vec::new();
+    for e in &ends {
+        let (pa, pb) = (mid(&e.a.0, e.a.1), mid(&e.b.0, e.b.1));
+        sp.push((
+            name_of(&e.a.0).unwrap_or_default(),
+            e.a.1,
+            look::along_side(e.a.1, pb),
+        ));
+        sp.push((
+            name_of(&e.b.0).unwrap_or_default(),
+            e.b.1,
+            look::along_side(e.b.1, pa),
+        ));
+    }
+    let ts = look::spread(&sp);
+    for (k, e) in ends.iter().enumerate() {
+        let i = e.i;
+        let (a, b) = (&e.a, &e.b);
+        let (ta, tb) = (ts[2 * k], ts[2 * k + 1]);
+        let at = |v: &Value, side: u8, t: f64| {
+            look::anchor_t(
+                kind(v).unwrap_or("rect"),
+                bbox(v).unwrap_or_default(),
+                side,
+                t,
+            )
         };
-        let (pa, pb) = (mid(&a.0, a.1), mid(&b.0, b.1));
+        let (pa, pb) = (at(&a.0, a.1, ta), at(&b.0, b.1, tb));
         let horiz = (
             look::horizontal(kind(&a.0).unwrap_or("rect"), a.1),
             look::horizontal(kind(&b.0).unwrap_or("rect"), b.1),
         );
         let new = [pa.0, pa.1, 0.5, pb.0, pb.1, 0.5];
         let old = pts(&c.es[i].v);
-        let same = old.len() == 6 && old.iter().zip(&new).all(|(x, y)| (x - y).abs() < 1e-4);
+        let tof = |k: &str| {
+            c.es[i]
+                .v
+                .pointer(&format!("/sh/{k}/t"))
+                .and_then(Value::as_f64)
+        };
+        let t_same = |x: Option<f64>, t: f64| x.is_some_and(|x| (x - t).abs() < 1e-4);
+        let same = old.len() == 6
+            && old.iter().zip(&new).all(|(x, y)| (x - y).abs() < 1e-4)
+            && t_same(tof("a"), ta)
+            && t_same(tof("b"), tb);
         if !same {
             let was_auto = old.len() == 6 && {
                 let bends: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
@@ -538,9 +586,14 @@ fn reroute(c: &mut Ctx) {
                             .collect()
                     })
                     .unwrap_or_default();
-                look::is_auto_sides((old[0], old[1]), horiz.0, (old[3], old[4]), horiz.1, &bends)
+                // the old route was automatic if it was for the old end points (any spread)
+                let oa = (old[0], old[1]);
+                let ob = (old[3], old[4]);
+                look::is_auto_sides(oa, horiz.0, ob, horiz.1, &bends)
             };
             let v = c.edit(i);
+            v["sh"]["a"]["t"] = json!(r(ta));
+            v["sh"]["b"]["t"] = json!(r(tb));
             set_pts(v, &new);
             if was_auto {
                 let _ = look::route(v, "elbow", Some(horiz));
@@ -704,6 +757,39 @@ mod tests {
 
     fn run(ops: Value) -> Result<Plan, String> {
         plan(&mine(), &ops, "n", &Last::default(), true)
+    }
+
+    #[test]
+    fn arrows_entering_one_side_are_spread_along_it_and_do_not_share_a_point() {
+        for kind in ["rect", "diamond"] {
+            let ops = json!([
+                {"op":"add_shape","name":"d","kind":kind,"x":0.4,"y":0.5,"w":0.2,"h":0.1},
+                {"op":"add_shape","name":"a","kind":"rect","x":0.1,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_shape","name":"b","kind":"rect","x":0.45,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_shape","name":"c","kind":"rect","x":0.8,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_line","from":"a","to":"d"},
+                {"op":"add_line","from":"b","to":"d"},
+                {"op":"add_line","from":"c","to":"d"}]);
+            let p = run(ops).unwrap();
+            let lines: Vec<&Value> = p.frames.iter().filter(|f| f["sh"]["k"] == "line").collect();
+            let tips: Vec<(f64, f64)> = lines
+                .iter()
+                .map(|l| {
+                    let q = pts(l);
+                    (q[3], q[4])
+                })
+                .collect();
+            let ts: Vec<f64> = lines
+                .iter()
+                .map(|l| l["sh"]["b"]["t"].as_f64().unwrap())
+                .collect();
+            assert_eq!(ts, [0.25, 0.5, 0.75], "{kind}");
+            for i in 0..3 {
+                for j in i + 1..3 {
+                    assert!((tips[i].0 - tips[j].0).abs() > 0.01, "{kind} {tips:?}");
+                }
+            }
+        }
     }
 
     #[test]

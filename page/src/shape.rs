@@ -831,19 +831,19 @@ impl Scene {
     /// frames, and every other line.
     pub fn obstacles_for(&self, id: &str, bw: f64) -> crate::label::Obstacles {
         let mut o = crate::label::Obstacles::default();
-        for nd in self.nodes.values() {
+        for (name, nd) in &self.nodes {
             let r = nd.bb.map(|v| v * bw);
             if nd.kind == BoxKind::Frame {
-                o.frames.push(r);
+                o.frames.push((r, name.clone()));
             } else {
-                o.solid.push(r);
+                o.solid.push((r, name.clone()));
             }
         }
         for sg in self.segs.iter().filter(|s| s.id != id) {
             let mut pl = vec![(sg.p[0] * bw, sg.p[1] * bw)];
             pl.extend(sg.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
             pl.push((sg.p[2] * bw, sg.p[3] * bw));
-            o.lines.push(pl);
+            o.lines.push((pl, sg.id.clone()));
         }
         o
     }
