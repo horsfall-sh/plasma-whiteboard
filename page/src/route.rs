@@ -41,7 +41,7 @@ impl RouteKind {
 }
 
 /// How far the line keeps from a shape, board units.
-pub const PAD: f64 = 0.012;
+pub const PAD: f64 = 0.03;
 /// What a turn costs, in board units of extra length.
 const TURN: f64 = 0.03;
 
