@@ -110,6 +110,11 @@ enum Cmd {
         who: [u8; 32],
         color: String,
     },
+    /// Who owns the board (A-248): None when nobody does.
+    Owner {
+        board: i64,
+        reply: oneshot::Sender<Option<[u8; 32]>>,
+    },
     AddStroke {
         board: i64,
         seq: u64,
@@ -203,7 +208,8 @@ CREATE TABLE IF NOT EXISTS boards(
   edit_hash BLOB NOT NULL UNIQUE,
   view_hash BLOB NOT NULL UNIQUE,
   created INTEGER NOT NULL,
-  touched INTEGER NOT NULL);
+  touched INTEGER NOT NULL,
+  owner_who BLOB);
 CREATE TABLE IF NOT EXISTS layers(
   board INTEGER NOT NULL,
   n INTEGER NOT NULL,
@@ -262,6 +268,19 @@ impl Db {
             .exists([])?;
         if !has_sh {
             conn.execute_batch("ALTER TABLE strokes ADD COLUMN sh TEXT")?;
+        }
+        // Boards made before the owner was kept lack the column. They take
+        // it from layer 1, the best the relay has; a board with no layer 1
+        // keeps NULL, and NULL means nobody is the owner (fail closed).
+        let has_owner: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('boards') WHERE name = 'owner_who'")?
+            .exists([])?;
+        if !has_owner {
+            conn.execute_batch(
+                "ALTER TABLE boards ADD COLUMN owner_who BLOB; \
+                 UPDATE boards SET owner_who = \
+                   (SELECT who_hash FROM layers WHERE layers.board = boards.id AND layers.n = 1);",
+            )?;
         }
         let page = conn
             .query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))?
@@ -347,6 +366,15 @@ impl Db {
     pub async fn size(&self, board: i64) -> Option<usize> {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Size { board, reply });
+        rx.await.ok().flatten()
+    }
+
+    /// The board's owner: the contributor secret's hash that made its first
+    /// layer. None when the board has none, or storage can't say; callers
+    /// must treat None as "nobody is the owner".
+    pub async fn owner(&self, board: i64) -> Option<[u8; 32]> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Owner { board, reply });
         rx.await.ok().flatten()
     }
 
@@ -713,6 +741,26 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
                  ON CONFLICT(board, n) DO UPDATE SET who_hash = excluded.who_hash, color = excluded.color",
             )?
                 .execute(params![board, n, who, color])?;
+            // The first layer's contributor owns the board. One conditional
+            // write, so a later layer 1 (an empty layer is reclaimed and its
+            // number reused) cannot take a board that already has an owner.
+            if n == 1 {
+                conn.prepare_cached(
+                    "UPDATE boards SET owner_who = ? WHERE id = ? AND owner_who IS NULL",
+                )?
+                .execute(params![who, board])?;
+            }
+        }
+        Cmd::Owner { board, reply } => {
+            let out = conn
+                .prepare_cached("SELECT owner_who FROM boards WHERE id = ?")?
+                .query_row(params![board], |r| r.get::<_, Option<Vec<u8>>>(0))
+                .ok()
+                .flatten()
+                .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok());
+            after.push(Box::new(move |ok| {
+                let _ = reply.send(if ok { out } else { None });
+            }));
         }
         Cmd::AddStroke {
             board,
@@ -943,6 +991,56 @@ mod tests {
             again.strokes.is_empty(),
             "moved to 4, then dropped, in one write"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A-248: the first layer's contributor owns the board; nobody can take
+    /// it later, even by reusing layer number 1.
+    #[tokio::test]
+    async fn the_first_layer_makes_its_contributor_the_owner() {
+        let path = temp("owner");
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        assert_eq!(db.owner(board).await, None, "no layer, no owner");
+        let link = Link::new(board, || {});
+        db.add_layer(&link, 2, [8; 32], "#111".into());
+        assert_eq!(db.owner(board).await, None, "only layer 1 makes an owner");
+        db.add_layer(&link, 1, [3; 32], "#000".into());
+        assert_eq!(db.owner(board).await, Some([3; 32]));
+        db.add_layer(&link, 1, [4; 32], "#222".into());
+        assert_eq!(
+            db.owner(board).await,
+            Some([3; 32]),
+            "a reused layer 1 keeps the owner"
+        );
+        let other = db.create_board([5; 32], [6; 32]).await.unwrap();
+        assert_eq!(db.owner(other).await, None, "owners are per board");
+        assert_eq!(db.owner(9999).await, None, "an unknown board has none");
+    }
+
+    /// A-248: a database made before owners existed takes the owner from
+    /// layer 1; a board with no layer 1 keeps none (fail closed).
+    #[tokio::test]
+    async fn an_old_database_takes_its_owner_from_layer_one() {
+        let path = temp("owner-migrate");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE boards(id INTEGER PRIMARY KEY, edit_hash BLOB NOT NULL UNIQUE, \
+                   view_hash BLOB NOT NULL UNIQUE, created INTEGER NOT NULL, touched INTEGER NOT NULL); \
+                 CREATE TABLE layers(board INTEGER NOT NULL, n INTEGER NOT NULL, who_hash BLOB NOT NULL, \
+                   color TEXT NOT NULL, PRIMARY KEY(board, n)) WITHOUT ROWID; \
+                 INSERT INTO boards VALUES(1, x'01', x'02', 0, 0), (2, x'03', x'04', 0, 0); \
+                 INSERT INTO layers VALUES(1, 1, zeroblob(32), '#000'), (2, 2, zeroblob(32), '#111');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.owner(1).await, Some([0; 32]));
+        assert_eq!(db.owner(2).await, None, "no layer 1: nobody owns it");
+        drop(db);
         let _ = std::fs::remove_file(&path);
     }
 }
