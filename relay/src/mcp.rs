@@ -424,7 +424,15 @@ mod tests {
         let rpc = |name: &str, args: Value| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
-            ans(b.to_string().as_bytes(), Some(secret), "192.0.2.9", &rooms, &db, 9).unwrap()
+            ans(
+                b.to_string().as_bytes(),
+                Some(secret),
+                "192.0.2.9",
+                &rooms,
+                &db,
+                9,
+            )
+            .unwrap()
         };
         let v = rpc("wb_join", json!({"handle":handle,"label":"me"}));
         let t = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -433,7 +441,10 @@ mod tests {
         let read = || {
             let v = rpc("wb_read", json!({}));
             assert_eq!(v["result"]["isError"], false, "{v}");
-            let t = v["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            let t = v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
             serde_json::from_str::<Value>(&t).unwrap()
         };
         // An empty board: the first read is the first, and shows no items.

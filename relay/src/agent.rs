@@ -532,7 +532,10 @@ mod tests {
         let mut now = HashMap::new();
         now.insert("b1".to_string(), 7u64);
         let (before, was_read) = a.swap_seen(t, S1, now).unwrap();
-        assert!(before.is_empty() && was_read, "the second read follows a read");
+        assert!(
+            before.is_empty() && was_read,
+            "the second read follows a read"
+        );
         assert_eq!(a.swap_seen(t, S2, HashMap::new()), None);
     }
 
