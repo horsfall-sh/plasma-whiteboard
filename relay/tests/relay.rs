@@ -190,14 +190,14 @@ impl Client {
         }
     }
 
-    /// The next message that is not a presence count.
+    /// The next message that is not a presence count or the owner's `adm` notice.
     async fn next(&mut self) -> Value {
         loop {
             let m = match self.raw().await {
                 Some(m) => m,
                 None => panic!("expected a message; the read ended: {}", self.ended),
             };
-            if m["t"] != "n" {
+            if m["t"] != "n" && m["t"] != "adm" {
                 return m;
             }
         }
@@ -227,7 +227,7 @@ impl Client {
                 Err(_) => return,
                 Ok(Some(Ok(Message::Text(t)))) => {
                     let m: Value = serde_json::from_str(&t).unwrap();
-                    assert_eq!(m["t"], "n", "unexpected message {m}");
+                    assert!(m["t"] == "n" || m["t"] == "adm", "unexpected message {m}");
                 }
                 Ok(_) => return,
             }
@@ -237,6 +237,37 @@ impl Client {
     async fn draw(&mut self, id: &str) -> u64 {
         self.send(json!({"t": "s", "id": id, "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]})).await;
         self.expect("ok").await["q"].as_u64().unwrap()
+    }
+}
+
+/// A-248: only the board's owner (the contributor who made the first layer) is told it is the
+/// owner, which is what shows the Agent access menu; a second contributor and a viewer are not.
+#[tokio::test]
+async fn only_the_owner_is_told_so() {
+    let s = start(&temp_db("owner-notice")).await;
+    let (edit, view) = new_board(&s.addr).await;
+    let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+    a.wait = Duration::from_secs(3);
+    let mut told = false;
+    for _ in 0..5 {
+        match a.raw().await {
+            Some(m) if m["t"] == "adm" => {
+                told = true;
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(told, "the owner was not told");
+
+    let (mut b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
+    let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
+    for c in [&mut b, &mut v] {
+        c.wait = Duration::from_millis(400);
+        while let Some(m) = c.raw().await {
+            assert_ne!(m["t"], "adm", "a guest was told it is the owner");
+        }
     }
 }
 
