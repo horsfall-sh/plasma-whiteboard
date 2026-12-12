@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.5.18 (A-269, secret length)
+- An agent secret may be 32 to 128 URL-safe characters, as the docs say; the 40-character id cap no longer refuses a 41 to 128 character secret. `RELEASE` and the About panel are 0.5.18.
+
 ## v0.5.17 (A-269, scrub only)
 - Docs and test fixtures only, no behaviour change: LAB.md uses a placeholder host and generic CIDR wording; relay CIDR tests use documentation and private example ranges. `RELEASE` and the About panel are 0.5.17.
 
