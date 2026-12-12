@@ -2797,4 +2797,53 @@ mod bridge_tests {
         assert_eq!(st, 400, "{b}");
         s.stop().await;
     }
+
+    /// The bridge checks its relay on every call: kill the relay it spawned and wb_open hands
+    /// out a live link again, never the dead one.
+    #[tokio::test]
+    async fn a_dead_relay_is_replaced_before_wb_open_hands_out_a_link() {
+        let root = store_dir("dead");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_wb-relay"));
+        let relay = wb_relay::bridge::ensure_relay(&dirs, &exe).await.unwrap();
+        let mut b = Bridge::new(dirs.clone(), relay.clone(), Some(exe)).with_label("claude-dead");
+        let (made, err) = tool(&mut b, "wb_create", json!({"name":"keep"})).await;
+        assert!(!err, "{made}");
+        let info: Value =
+            serde_json::from_slice(&std::fs::read(root.join("relay.json")).unwrap()).unwrap();
+        assert_eq!(info["port"].as_u64(), Some(relay.port as u64));
+        let pid = info["pid"].as_u64().unwrap();
+        std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .unwrap();
+        for _ in 0..50 {
+            if !relay.proves_itself().await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!relay.proves_itself().await, "the relay is down");
+        let (link, err) = tool(&mut b, "wb_open", json!({"name":"keep"})).await;
+        assert!(!err, "{link}");
+        let port: u16 = link
+            .split("127.0.0.1:")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .and_then(|p| p.parse().ok())
+            .expect("a link");
+        let live = Relay::attach(&dirs).await.expect("a live relay");
+        assert_eq!(port, live.port, "the link names the live relay");
+        let (_, err) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!err);
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &live_pid(&root).to_string()])
+            .status();
+    }
+
+    fn live_pid(root: &std::path::Path) -> u64 {
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(root.join("relay.json")).unwrap()).unwrap();
+        v["pid"].as_u64().unwrap()
+    }
 }

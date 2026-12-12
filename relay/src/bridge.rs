@@ -194,6 +194,10 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
     let addr = listener.local_addr()?;
     local::check_bind(&addr).map_err(io::Error::other)?;
     write_private(&d.port_file(), addr.port().to_string().as_bytes())?;
+    // where the relay is, for anyone who wants to know without asking it (no secret in it)
+    let info =
+        json!({"port":addr.port(),"pid":std::process::id(),"build":env!("CARGO_PKG_VERSION")});
+    let _ = std::fs::write(root.join("relay.json"), info.to_string());
     let cfg = crate::Config {
         db_path: d.db_file().to_string_lossy().into_owned(),
         ttl_days: 0,
@@ -219,6 +223,7 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
     let r = crate::serve(listener, cfg, stop).await;
     let _ = std::fs::remove_file(d.port_file());
     let _ = std::fs::remove_file(d.run_key_file());
+    let _ = std::fs::remove_file(root.join("relay.json"));
     r
 }
 
@@ -715,7 +720,36 @@ impl Bridge {
         }
     }
 
+    /// Before every tool call: the relay must answer with its proof. If it does not (it was
+    /// restarted, or it left), attach to the one the store names or start one, and sign the open
+    /// board in on it again, so a link handed out is always a live one.
+    async fn fresh(&mut self) -> Result<(), String> {
+        if self.relay.proves_itself().await {
+            return Ok(());
+        }
+        let Some(exe) = self.exe.clone() else {
+            return Ok(());
+        };
+        self.relay = ensure_relay(&self.dirs, &exe).await?;
+        if let Some(c) = &self.cur {
+            let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
+            if self.admit(&edit, &secret).await.is_err() {
+                // the new relay lost the board: put its file back
+                self.cur = None;
+                self.load(&name).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn call(&mut self, id: &Value, req: &Value) -> Value {
+        if let Err(e) = self.fresh().await {
+            return said(
+                id,
+                &format!("the local relay is not running and could not be started: {e}"),
+                true,
+            );
+        }
         let p = req.get("params");
         let tool = p.and_then(|p| p.get("name")).and_then(Value::as_str);
         let arg = |k: &str| {
