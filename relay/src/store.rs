@@ -53,6 +53,7 @@ pub fn to_json(l: &Loaded) -> Value {
     strokes.sort_by_key(|r| r.seq);
     json!({
         "format": FORMAT,
+        "settings": l.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
         "layers": layers.iter().map(|(n, who, color)| json!({"n": n, "who": hex(who), "color": color})).collect::<Vec<_>>(),
         "strokes": strokes.iter().map(|r| json!({
             "seq": r.seq, "id": r.id, "layer": r.layer, "color": r.color, "width": r.width,
@@ -97,6 +98,17 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             return Err("duplicate layer".into());
         }
         out.layers.push((n, who, color.to_string()));
+    }
+    if let Some(m) = v.get("settings").and_then(Value::as_object) {
+        for (k, val) in m {
+            let ok = k.len() <= 32 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            match val.as_str() {
+                Some(s) if ok && s.len() <= 16 && out.settings.len() < 16 => {
+                    out.settings.push((k.clone(), s.to_string()));
+                }
+                _ => return Err("bad setting".into()),
+            }
+        }
     }
     let mut last = None;
     for s in arr("strokes")? {
@@ -176,6 +188,7 @@ mod tests {
                 (2, [7; 32], "#0000ff".into()),
                 (1, [9; 32], "#ff0000".into()),
             ],
+            settings: vec![("auto_contrast".into(), "0".into())],
             strokes: vec![
                 StrokeRow {
                     seq: 2,

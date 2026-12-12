@@ -566,6 +566,15 @@ impl Page {
                     {
                         return;
                     }
+                    // a board-wide setting: every browser's switch follows the board
+                    if text.starts_with(r#"{"t":"set","k":"auto_contrast""#) {
+                        a.inp.auto_contrast = text.contains(r#""v":true"#);
+                        if let Some(b) = html("autoContrastBtn") {
+                            let on = if a.inp.auto_contrast { "true" } else { "false" };
+                            let _ = b.set_attribute("aria-checked", on);
+                        }
+                        return;
+                    }
                     if text.starts_with(r#"{"t":"cu""#) {
                         a.page.cursor_in(&text);
                         return;
@@ -4213,16 +4222,13 @@ fn wire(page: &Page) {
     });
     // the style menu: each button names a key and a value for the selected shapes and arrows
     listen_id("styleMenu", "click", |e| {
-        if let Some(b) = closest(&e, "#autoContrastBtn") {
+        if closest(&e, "#autoContrastBtn").is_some() {
             with(|a| {
-                a.inp.auto_contrast = !a.inp.auto_contrast;
-                remember(
-                    "wb.autocontrast",
-                    if a.inp.auto_contrast { "1" } else { "0" },
-                );
-                let _ = b.set_attribute(
-                    "aria-checked",
-                    if a.inp.auto_contrast { "true" } else { "false" },
+                // the relay keeps the setting for the board and tells every browser
+                let v = !a.inp.auto_contrast;
+                net::Host::sock_send(
+                    &mut a.page,
+                    format!(r#"{{"t":"set","k":"auto_contrast","v":{v}}}"#),
                 );
             });
             return;
@@ -4477,14 +4483,5 @@ pub fn start() {
     }));
     APP.with(|a| *a.borrow_mut() = Some(app));
     lag_start();
-    with(|a| {
-        a.inp.auto_contrast = recall("wb.autocontrast").as_deref() != Some("0");
-        if let Some(b) = html("autoContrastBtn") {
-            let _ = b.set_attribute(
-                "aria-checked",
-                if a.inp.auto_contrast { "true" } else { "false" },
-            );
-        }
-        a.boot()
-    });
+    with(|a| a.boot());
 }

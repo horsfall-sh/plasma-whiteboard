@@ -42,6 +42,11 @@ const PING_EVERY: Duration = Duration::from_secs(2);
 const CURSOR_EVERY: Duration = Duration::from_millis(50);
 const SNAPSHOT_CHUNK: usize = 200;
 
+/// The frame that tells a connection the auto-contrast setting.
+fn setting_msg(on: bool) -> String {
+    format!(r#"{{"t":"set","k":"auto_contrast","v":{on}}}"#)
+}
+
 /// A message on its way to the board's connections.
 #[derive(Clone)]
 pub struct Out {
@@ -121,6 +126,9 @@ pub enum In {
     /// stored, at most 20 a second.
     #[serde(rename = "cu")]
     Cursor { x: f32, y: f32 },
+    /// A board-wide setting, from any editor: `{"t":"set","k":"auto_contrast","v":true}`.
+    #[serde(rename = "set")]
+    Setting { k: String, v: bool },
     /// Several `s` and `u` from one edit (a move of a selection, a group, an ungroup),
     /// applied together or not at all, and undone in one step by the page.
     #[serde(rename = "x")]
@@ -929,6 +937,10 @@ impl Room {
     }
 
     pub fn new(board: i64, loaded: Loaded, mem: Arc<Memory>) -> Room {
+        let auto_contrast = !loaded
+            .settings
+            .iter()
+            .any(|(k, v)| k == "auto_contrast" && v == "0");
         let mut ids = HashSet::new();
         let mut strokes = Vec::new();
         let mut shelf: Vec<Sheet> = Vec::new();
@@ -1013,7 +1025,7 @@ impl Room {
             spare: Arc::new(AtomicBool::new(false)),
             agents: Mutex::new(crate::agent::Agents::new()),
             last_edit: Mutex::new(HashMap::new()),
-            auto_contrast: AtomicBool::new(true),
+            auto_contrast: AtomicBool::new(auto_contrast),
             st: Mutex::new(State {
                 next_seq,
                 strokes,
@@ -1165,6 +1177,16 @@ impl Room {
     /// A-248 step 10: edit this agent's own items. `ops` are planned by [`crate::edit`] against
     /// the agent's live items and applied as one atomic batch: the old items go, their changed
     /// copies come. Items of other layers are not in view, so they cannot be touched.
+    /// Change the board-wide auto-contrast setting: kept in the database, and told to every
+    /// connection so every switch follows.
+    pub fn set_auto_contrast(&self, on: bool, db: &Db) {
+        if self.auto_contrast.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        db.set_setting(&self.link, "auto_contrast", if on { "1" } else { "0" });
+        self.all(setting_msg(on));
+    }
+
     pub fn auto_contrast(&self) -> bool {
         self.auto_contrast.load(Ordering::Relaxed)
     }
@@ -1190,7 +1212,7 @@ impl Room {
                         .get("auto_contrast")
                         .and_then(serde_json::Value::as_bool)
                         .ok_or("set_board: auto_contrast true or false")?;
-                    self.auto_contrast.store(v, Ordering::Relaxed);
+                    self.set_auto_contrast(v, db);
                     set = true;
                 } else {
                     keep.push(o);
@@ -1646,6 +1668,7 @@ impl Room {
             ));
         }
 
+        snapshot.push(setting_msg(self.auto_contrast()).into());
         snapshot.extend(snap.chunks.iter().cloned());
         snapshot.extend(live);
         snapshot.push(Utf8Bytes::from_static(r#"{"t":"ready"}"#));
@@ -1839,6 +1862,13 @@ impl Room {
                     peer.layer,
                     pts_json(&pts)
                 ));
+            }
+            In::Setting { k, v } => {
+                // the setting call takes the room's lock itself (it tells every connection)
+                if k == "auto_contrast" && heavy.take() {
+                    drop(st);
+                    self.set_auto_contrast(v, db);
+                }
             }
             In::Cursor { x, y } => {
                 if !x.is_finite() || !y.is_finite() || x.abs() > 1.0e6 || y.abs() > 1.0e6 {
@@ -2746,6 +2776,7 @@ mod tests {
         let loaded = Loaded {
             layers: Vec::new(),
             strokes: Vec::new(),
+            settings: Vec::new(),
         };
         let room = Room::new(board, loaded, Arc::new(Memory::new(1 << 26, 8)));
         let mut j = room
@@ -2777,6 +2808,70 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The auto-contrast setting is the board's: any editor (page or agent) sets it, every
+    /// connection is told, a new connection learns it on joining, and it survives a restart.
+    #[tokio::test]
+    async fn the_auto_contrast_setting_is_shared_told_and_kept() {
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-room-setting-{}.db", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let room = Room::new(board, Loaded::default(), Arc::new(Memory::new(1 << 26, 8)));
+        assert!(room.auto_contrast(), "on by default");
+        let mut j = room
+            .join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            .unwrap();
+        assert!(j
+            .snapshot
+            .iter()
+            .any(|f| f.as_str().contains(r#""k":"auto_contrast","v":true"#)));
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        while j.rx.try_recv().is_ok() {}
+        // the agent's side: the room's setter, as `set_board` calls it
+        room.set_auto_contrast(false, &db);
+        let mut seen = Vec::new();
+        while let Ok(o) = j.rx.try_recv() {
+            seen.extend(o.frames().map(str::to_string));
+        }
+        assert!(
+            seen.iter()
+                .any(|f| f.contains(r#""k":"auto_contrast","v":false"#)),
+            "{seen:?}"
+        );
+        // the page's side: a frame from an editor turns it back on, and every browser hears it
+        room.handle(
+            j.peer,
+            r#"{"t":"set","k":"auto_contrast","v":true}"#,
+            &db,
+            &mut budget,
+        );
+        assert!(room.auto_contrast());
+        let mut seen = Vec::new();
+        while let Ok(o) = j.rx.try_recv() {
+            seen.extend(o.frames().map(str::to_string));
+        }
+        assert!(seen.iter().any(|f| f.contains(r#""v":true"#)), "{seen:?}");
+        // off again, then a restart: the database still has it
+        room.set_auto_contrast(false, &db);
+        db.flush().await;
+        drop(room);
+        let back = Room::new(
+            board,
+            db.load(board).await.unwrap(),
+            Arc::new(Memory::new(1 << 26, 8)),
+        );
+        assert!(!back.auto_contrast(), "still off after a restart");
+        // and it travels in the board file
+        let file = crate::store::to_json(&db.load(board).await.unwrap());
+        assert_eq!(file["settings"]["auto_contrast"], "0");
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// A-248: only the owner's connection may touch agent access; anyone else gets
     /// silence, and the switch, the list and the sign-out answer the asker alone.
     #[tokio::test]
@@ -2790,6 +2885,7 @@ mod tests {
         let loaded = Loaded {
             layers: Vec::new(),
             strokes: Vec::new(),
+            settings: Vec::new(),
         };
         let room = Room::new(board, loaded, Arc::new(Memory::new(1 << 26, 8)));
         let mut j = room

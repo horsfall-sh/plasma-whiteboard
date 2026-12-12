@@ -43,6 +43,8 @@ pub struct StrokeRow {
 pub struct Loaded {
     pub layers: Vec<(u32, [u8; 32], String)>,
     pub strokes: Vec<StrokeRow>,
+    /// Board-wide settings by key (`auto_contrast`: `1` or `0`).
+    pub settings: Vec<(String, String)>,
 }
 
 /// A room's end of the storage queue.
@@ -121,6 +123,12 @@ enum Cmd {
     Owner {
         board: i64,
         reply: oneshot::Sender<Option<[u8; 32]>>,
+    },
+    /// A board-wide setting.
+    Setting {
+        board: i64,
+        k: String,
+        v: String,
     },
     AddStroke {
         board: i64,
@@ -223,6 +231,11 @@ CREATE TABLE IF NOT EXISTS layers(
   who_hash BLOB NOT NULL,
   color TEXT NOT NULL,
   PRIMARY KEY(board, n)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS settings(
+  board INTEGER NOT NULL,
+  k TEXT NOT NULL,
+  v TEXT NOT NULL,
+  PRIMARY KEY(board, k)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS strokes(
   board INTEGER NOT NULL,
   seq INTEGER NOT NULL,
@@ -396,6 +409,19 @@ impl Db {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Owner { board, reply });
         rx.await.ok().flatten()
+    }
+
+    /// Keep a board-wide setting.
+    pub fn set_setting(&self, link: &Arc<Link>, k: &str, v: &str) {
+        self.write(
+            link,
+            Cmd::Setting {
+                board: link.board,
+                k: k.to_string(),
+                v: v.to_string(),
+            },
+            None,
+        );
     }
 
     pub fn add_layer(&self, link: &Arc<Link>, n: u32, who: [u8; 32], color: String) {
@@ -658,6 +684,11 @@ fn load(conn: &Connection, board: i64) -> rusqlite::Result<Loaded> {
     for row in rows {
         out.layers.push(row?);
     }
+    let mut q = conn.prepare_cached("SELECT k, v FROM settings WHERE board = ? ORDER BY k")?;
+    let rows = q.query_map(params![board], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    for row in rows {
+        out.settings.push(row?);
+    }
     let mut q = conn.prepare_cached(
         "SELECT seq, id, layer, color, width, pts, state, txt, sheet, sh FROM strokes WHERE board = ? ORDER BY seq",
     )?;
@@ -728,6 +759,17 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
                             n: *n,
                             who: *who,
                             color: color.clone(),
+                        },
+                        &mut Vec::new(),
+                    )?;
+                }
+                for (k, v) in &data.settings {
+                    apply(
+                        conn,
+                        Cmd::Setting {
+                            board: id,
+                            k: k.clone(),
+                            v: v.clone(),
                         },
                         &mut Vec::new(),
                     )?;
@@ -822,6 +864,13 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
                 )?
                 .execute(params![who, board])?;
             }
+        }
+        Cmd::Setting { board, k, v } => {
+            conn.prepare_cached(
+                "INSERT INTO settings(board, k, v) VALUES(?,?,?) \
+                 ON CONFLICT(board, k) DO UPDATE SET v = excluded.v",
+            )?
+            .execute(params![board, k, v])?;
         }
         Cmd::Owner { board, reply } => {
             let out = conn
@@ -960,6 +1009,7 @@ mod tests {
         let data = || Loaded {
             layers: vec![(1, [5; 32], "#f00".into())],
             strokes: vec![row(1, "a", 0, 0), row(2, "b", UNDONE, 0), row(3, "c", 0, 2)],
+            settings: vec![("auto_contrast".into(), "0".into())],
         };
         let id = db.import([1; 32], [2; 32], data()).await.unwrap();
         let back = db.load(id).await.unwrap();
