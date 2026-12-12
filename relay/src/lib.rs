@@ -275,21 +275,35 @@ fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
         .and_then(|v| v.trim().parse::<IpAddr>().ok())
 }
 
-/// A-269: parse `10.0.0.0/8,fd00::/8` (a bare address is a /32 or /128).
+/// A-269: parse `10.0.0.0/8,fd00::/8` (a bare address is a /32 or /128). A trailing slash with
+/// no length (`10.0.0.1/`) is refused, and so is a /0 (every peer), which would turn the check off.
 pub fn parse_cidrs(s: &str) -> Result<Vec<(IpAddr, u8)>, String> {
+    parse_cidrs_with(s, false)
+}
+
+/// As `parse_cidrs`; `allow_any` lets a /0 through (the explicit opt-in, `WB_TRUSTED_PROXIES_ALLOW_ANY=1`).
+pub fn parse_cidrs_with(s: &str, allow_any: bool) -> Result<Vec<(IpAddr, u8)>, String> {
     let mut out = Vec::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (a, n) = part.split_once('/').unwrap_or((part, ""));
+        let (a, n) = match part.split_once('/') {
+            Some((a, n)) => (a, Some(n)),
+            None => (part, None),
+        };
         let ip: IpAddr = a.parse().map_err(|_| format!("not an address: {part}"))?;
         let max = if ip.is_ipv4() { 32 } else { 128 };
-        let bits = if n.is_empty() {
-            max
-        } else {
-            n.parse::<u8>()
+        let bits = match n {
+            None => max,
+            Some(n) => n
+                .parse::<u8>()
                 .ok()
                 .filter(|b| *b <= max)
-                .ok_or_else(|| format!("bad prefix length: {part}"))?
+                .ok_or_else(|| format!("bad prefix length: {part}"))?,
         };
+        if bits == 0 && !allow_any {
+            return Err(format!(
+                "{part} matches every peer; set WB_TRUSTED_PROXIES_ALLOW_ANY=1 if that is meant"
+            ));
+        }
         out.push((ip, bits));
     }
     Ok(out)
@@ -343,7 +357,18 @@ mod cidr_tests {
 
     #[test]
     fn a_zero_prefix_is_everything_and_junk_is_refused() {
-        assert!(in_cidrs(&parse_cidrs("0.0.0.0/0").unwrap(), ip("8.8.8.8")));
+        assert!(in_cidrs(
+            &parse_cidrs_with("0.0.0.0/0", true).unwrap(),
+            ip("8.8.8.8")
+        ));
+        assert!(in_cidrs(
+            &parse_cidrs_with("::/0", true).unwrap(),
+            ip("2001:db8::1")
+        ));
+        assert!(parse_cidrs("0.0.0.0/0").is_err());
+        assert!(parse_cidrs("::/0").is_err());
+        assert!(parse_cidrs("10.0.0.1/").is_err());
+        assert!(parse_cidrs("10.0.0.0/8,0.0.0.0/0").is_err());
         assert!(parse_cidrs("10.0.0.0/33").is_err());
         assert!(parse_cidrs("nope").is_err());
         assert!(parse_cidrs("").unwrap().is_empty());

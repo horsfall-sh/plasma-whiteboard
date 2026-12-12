@@ -19,6 +19,7 @@ Build and tag by commit:
 | `WB_ADDR` | `0.0.0.0:8787` (image default) | Listen address. |
 | `WB_DB` | `/data/whiteboard.db` (image default) | SQLite file. Put a volume at `/data`. |
 | `WB_TRUST_PROXY` | `1` | Believe `X-Forwarded-Proto` and `X-Forwarded-For`. |
+| `WB_TRUSTED_PROXIES_ALLOW_ANY` | unset | `1` lets a /0 network through. Leave unset. |
 | `WB_TRUSTED_PROXIES` | the gateway's pod network, e.g. `10.42.0.0/16` | Believe those headers only from a peer in these networks (comma-separated CIDRs). **Required** when `WB_TRUST_PROXY=1` and the address is not loopback: the relay refuses to start without it. |
 | `WB_TTL_DAYS` | default 90 | Days a board survives unused. 0 keeps for ever. |
 | `WB_MAX_DB_MB`, `WB_MAX_LOADED_MB`, `WB_MAX_ROOMS` | defaults | Storage and memory caps. |
@@ -29,7 +30,8 @@ a request from outside the listed networks has its forwarded headers ignored, so
 plain http and refused on `/mcp`, and its rate limits use its real address.
 
 Before you set it:
-- Never use `0.0.0.0/0` (or `::/0`): a /0 matches every peer and turns the check off.
+- A `/0` network (`0.0.0.0/0`, `::/0`) matches every peer and turns the check off, so the relay refuses it unless `WB_TRUSTED_PROXIES_ALLOW_ANY=1` is set. Do not set it here. A trailing slash with no length (`10.0.0.1/`) is refused too.
+- Leaving the list empty on a loopback `WB_ADDR` trusts any peer (the proxy is on the same host); on any other address the relay will not start without it.
 - Read the peer address the relay really sees behind the Istio sidecar (the relay's own
   log or a `/healthz` probe from the gateway) once, and set the CIDR from that. A wrong
   guess fails closed: `/mcp` answers 403 and every client shares one rate-limit address.

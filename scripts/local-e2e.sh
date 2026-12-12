@@ -86,6 +86,12 @@ env WB_TRUSTED_PROXIES=nope WB_ADDR=127.0.0.1:0 WB_DB="$T/lab2.db" "$BIN" >"$T/l
 rc=$?
 [ "$rc" -eq 2 ] && ok "C2 a bad network list exits 2" || bad "C2 exit was $rc, wanted 2"
 check "C2 and names the setting" "$(cat "$T/lab2.out")" 'WB_TRUSTED_PROXIES'
+env WB_TRUSTED_PROXIES=0.0.0.0/0 WB_ADDR=127.0.0.1:0 WB_DB="$T/lab4.db" "$BIN" >"$T/lab4.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C4 a /0 network exits 2 without the opt-in" || bad "C4 exit was $rc, wanted 2"
+env WB_TRUSTED_PROXIES=10.0.0.1/ WB_ADDR=127.0.0.1:0 WB_DB="$T/lab5.db" "$BIN" >"$T/lab5.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C5 a trailing slash exits 2" || bad "C5 exit was $rc, wanted 2"
 env WB_TRUST_PROXY=1 WB_TRUSTED_PROXIES=10.0.0.0/8 WB_ADDR=0.0.0.0:0 WB_DB="$T/lab3.db" "$BIN" >"$T/lab3.out" 2>&1 &
 lp=$!
 sleep 2
