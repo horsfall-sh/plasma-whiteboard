@@ -227,11 +227,10 @@ impl In {
     }
 
     fn from_value(m: &Value) -> Option<In> {
-        let m = m;
         if !m.is_object() {
             return None;
         }
-        let id = || str_of(&m, "id").unwrap_or_default();
+        let id = || str_of(m, "id").unwrap_or_default();
         let l = || m.get("l").and_then(Value::as_i64);
         let k = || m.get("k").and_then(Value::as_i64).unwrap_or(0);
         Some(match m.get("t")?.as_str()? {
