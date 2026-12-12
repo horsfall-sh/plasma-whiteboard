@@ -466,6 +466,8 @@ pub struct Page {
     my_color: Option<String>,
     /// The colour menu is picking the fill (the back circle) rather than the line colour.
     fill_slot: bool,
+    /// What the selected item looks like: the toolbar circles show it, not the tool colours.
+    sel_look: Option<input::SelLook>,
     /// With a gradient set, the colour menu edits its second colour (else its first).
     grad_to: bool,
     /// Colours picked, newest first, at most [`colour::RECENT`] (not mine, which leads the row).
@@ -657,6 +659,7 @@ impl Page {
             color: None,
             my_color: None,
             fill_slot: false,
+            sel_look: None,
             grad_to: false,
             recent: vec![],
             picker: colour::Picker::default(),
@@ -2208,9 +2211,15 @@ impl Page {
             if let Some(g) = self.style.gr {
                 return Some(format!("#{:06x}", if self.grad_to { g.to } else { g.from }));
             }
-            self.style.fc.clone()
+            match &self.sel_look {
+                Some(l) => l.fill.clone(),
+                None => self.style.fc.clone(),
+            }
         } else {
-            self.color.clone()
+            match &self.sel_look {
+                Some(l) => Some(l.stroke.clone()),
+                None => self.color.clone(),
+            }
         }
     }
 
@@ -2327,35 +2336,42 @@ impl Page {
             attr(b, "aria-pressed", if on { "true" } else { "false" });
         };
         if let Some(d) = html("colorDot") {
-            if let Some(c) = self.color.as_ref().or(self.my_color.as_ref()) {
+            let shown = match &self.sel_look {
+                Some(l) => Some(&l.stroke),
+                None => self.color.as_ref().or(self.my_color.as_ref()),
+            };
+            if let Some(c) = shown {
                 css(&d, "background", c);
             }
         }
         self.sync_grad();
         if let Some(d) = html("fillDot") {
-            match &self.style.fc {
-                Some(_) if self.style.gr.is_some() => {
+            // a selection shows its own fill (and gradient); with none, the tool's
+            let (fc, gr) = match &self.sel_look {
+                Some(l) => (l.fill.clone(), l.grad),
+                None => (self.style.fc.clone(), self.style.gr),
+            };
+            match (&fc, gr) {
+                (Some(_), Some(g)) => {
                     toggle(&d, "none", false);
-                    if let Some(g) = self.style.gr {
-                        css(
-                            &d,
-                            "background",
-                            &format!(
-                                "linear-gradient({}deg, #{:06x} {}%, #{:06x} {}%)",
-                                g.angle.round(),
-                                g.from,
-                                (50.0 * g.hard).round(),
-                                g.to,
-                                (100.0 - 50.0 * g.hard).round()
-                            ),
-                        );
-                    }
+                    css(
+                        &d,
+                        "background",
+                        &format!(
+                            "linear-gradient({}deg, #{:06x} {}%, #{:06x} {}%)",
+                            g.angle.round(),
+                            g.from,
+                            (50.0 * g.hard).round(),
+                            g.to,
+                            (100.0 - 50.0 * g.hard).round()
+                        ),
+                    );
                 }
-                Some(c) => {
+                (Some(c), None) => {
                     toggle(&d, "none", false);
                     css(&d, "background", c);
                 }
-                None => {
+                (None, _) => {
                     toggle(&d, "none", true);
                     let _ = d.style().remove_property("background");
                 }
@@ -2842,6 +2858,13 @@ impl input::Host for Page {
     fn scene(&mut self) -> &Scene {
         self.fresh_scene();
         &self.scene
+    }
+
+    fn sel_look(&mut self, look: Option<input::SelLook>) {
+        if self.sel_look != look {
+            self.sel_look = look;
+            self.mark_tools();
+        }
     }
 
     fn sel_changed(&mut self, can_group: bool, can_ungroup: bool, any: bool) {

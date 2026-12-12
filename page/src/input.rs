@@ -184,6 +184,17 @@ pub trait Host {
     /// The selection changed: whether Group and Ungroup would do anything now, and whether
     /// there is `any` selection at all (which is what Delete needs).
     fn sel_changed(&mut self, can_group: bool, can_ungroup: bool, any: bool);
+    /// How the first selected item looks (its outline, its fill, its gradient), for the
+    /// toolbar's two circles; `None` when nothing is selected.
+    fn sel_look(&mut self, _look: Option<SelLook>) {}
+}
+
+/// The look of a selected item, shown in the toolbar's colour circles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelLook {
+    pub stroke: String,
+    pub fill: Option<String>,
+    pub grad: Option<shape::Grad>,
 }
 
 /// What the page draws over the live canvas during a shape gesture: ghosts of the result, and
@@ -2861,6 +2872,15 @@ impl Input {
         let can_group = units.len() >= 2;
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
         h.sel_changed(can_group, can_ungroup, !items.is_empty());
+        h.sel_look(items.first().map(|s| {
+            SelLook {
+                stroke: s.c.clone(),
+                fill: matches!(s.sh, Some(Shape::Box { .. }))
+                    .then(|| s.st.fc.clone())
+                    .flatten(),
+                grad: s.st.gr,
+            }
+        }));
         let mut o = Overlay {
             sel: if extra.ghosts.is_empty() { bb } else { None },
             ..extra
@@ -4329,6 +4349,7 @@ mod tests {
         hidden: Vec<Layer>,
         scene: Scene,
         over: Option<Overlay>,
+        look: Option<SelLook>,
     }
 
     impl Rec {
@@ -4368,6 +4389,7 @@ mod tests {
                 hidden: vec![],
                 scene: Scene::default(),
                 over: None,
+                look: None,
             }
         }
         fn frames(&self) -> Vec<String> {
@@ -4495,6 +4517,9 @@ mod tests {
         }
         fn sel_changed(&mut self, g: bool, u: bool, any: bool) {
             self.log.push(format!("sel {g} {u} {any}"));
+        }
+        fn sel_look(&mut self, look: Option<SelLook>) {
+            self.look = look;
         }
     }
 
@@ -7732,6 +7757,25 @@ mod tests {
             .all(|s| s.st.gr.is_none()));
         assert!(i.restyle_sel(&mut h, "fill", "#dbeafe"));
         assert_eq!(i.sel_grad(&mut h), Some(None), "a flat fill clears it");
+    }
+
+    #[test]
+    fn the_toolbar_circles_follow_the_selection_and_return_when_it_is_cleared() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        three_boxes_and_a_line(&mut h, &mut i);
+        i.sel = h
+            .board
+            .strokes
+            .iter()
+            .filter(|s| !s.sh.as_ref().is_some_and(Shape::is_line))
+            .map(|s| s.id.clone())
+            .collect();
+        assert!(i.restyle_sel(&mut h, "gset", "000000,ffffff,90,0.5"));
+        let l = h.look.clone().expect("a look while selected");
+        assert_eq!(l.fill.as_deref(), Some("#808080"));
+        assert_eq!(l.grad.map(|g| g.angle), Some(90.0));
+        i.deselect(&mut h);
+        assert_eq!(h.look, None, "tool colours again");
     }
 
     #[test]
