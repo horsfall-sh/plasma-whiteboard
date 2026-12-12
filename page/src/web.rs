@@ -464,6 +464,8 @@ pub struct Page {
     tool: Tool,
     color: Option<String>,
     my_color: Option<String>,
+    /// The colour menu is picking the fill (the back circle) rather than the line colour.
+    fill_slot: bool,
     /// Colours picked, newest first, at most [`colour::RECENT`] (not mine, which leads the row).
     recent: Vec<String>,
     picker: colour::Picker,
@@ -600,6 +602,10 @@ impl Page {
                             let on = if a.inp.auto_contrast { "true" } else { "false" };
                             let _ = b.set_attribute("aria-checked", on);
                         }
+                        if let Some(b) = html("tcAutoBtn") {
+                            let on = if a.inp.auto_contrast { "true" } else { "false" };
+                            let _ = b.set_attribute("aria-checked", on);
+                        }
                         return;
                     }
                     if text.starts_with(r#"{"t":"cu""#) {
@@ -648,6 +654,7 @@ impl Page {
             tool: Tool::Pen,
             color: None,
             my_color: None,
+            fill_slot: false,
             recent: vec![],
             picker: colour::Picker::default(),
             width: 0.004,
@@ -2168,17 +2175,74 @@ impl Page {
         } else {
             self.picker.shade_at(fx, fy)
         };
-        self.color = Some(c);
-        if !matches!(self.tool, Tool::Text | Tool::Bucket) {
-            self.tool = Tool::Pen;
-        }
+        self.set_slot(Some(c));
         self.paint_picker();
         self.mark_tools();
     }
 
+    /// The colour the open menu is picking: the line colour, or the fill (`None` is no fill).
+    fn slot_colour(&self) -> Option<String> {
+        if self.fill_slot {
+            self.style.fc.clone()
+        } else {
+            self.color.clone()
+        }
+    }
+
+    /// Sets the colour of the slot being picked. It is the default for what is drawn next; a
+    /// selection is recoloured by `App::colour_selection`. The tool stays as it is, except
+    /// that a tool that cannot draw (erase, ping, move) gives way to the pen.
+    fn set_slot(&mut self, c: Option<String>) {
+        if self.fill_slot {
+            self.style.fc = c;
+        } else {
+            self.color = c;
+            if matches!(self.tool, Tool::Erase | Tool::Ping | Tool::Move) {
+                self.tool = Tool::Pen;
+            }
+        }
+    }
+
+    /// The swatches of the colour menu: two rows, strong then light, and no fill for the back
+    /// circle.
+    fn build_palette(&self) {
+        let Some(p) = html("palette") else { return };
+        clear(&p);
+        let cur = self.slot_colour();
+        let mut all: Vec<(&str, &str)> = CTX_COLOURS.to_vec();
+        all.extend(CTX_FILLS);
+        if self.fill_slot {
+            all.push(("none", "no fill"));
+        }
+        for (c, n) in all {
+            let b = el("button", Some("sw"), None);
+            attr(&b, "type", "button");
+            attr(&b, "data-c", c);
+            attr(&b, "title", n);
+            attr(&b, "aria-label", n);
+            if c != "none" {
+                css(&b, "--sw", c);
+            }
+            let on = match &cur {
+                Some(x) => x == c,
+                None => c == "none",
+            };
+            toggle(&b, "on", on);
+            let _ = p.append_child(&b);
+        }
+        for (id, on) in [
+            ("slotPrimary", !self.fill_slot),
+            ("slotSecondary", self.fill_slot),
+        ] {
+            if let Some(b) = html(id) {
+                attr(&b, "aria-pressed", if on { "true" } else { "false" });
+            }
+        }
+    }
+
     /// The pointer let go of the picker: keep the colour among the recent ones.
     fn pick_done(&mut self) {
-        if let Some(c) = self.color.clone() {
+        if let Some(c) = self.slot_colour() {
             colour::remember(&mut self.recent, &c, None);
             self.build_swatches();
         }
@@ -2198,12 +2262,25 @@ impl Page {
                 css(&d, "background", c);
             }
         }
+        if let Some(d) = html("fillDot") {
+            match &self.style.fc {
+                Some(c) => {
+                    toggle(&d, "none", false);
+                    css(&d, "background", c);
+                }
+                None => {
+                    toggle(&d, "none", true);
+                    let _ = d.style().remove_property("background");
+                }
+            }
+        }
+        self.build_palette();
         if let Ok(all) = doc().query_selector_all("#swatches [data-c]") {
             for i in 0..all.length() {
                 if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
                     let on = b
                         .get_attribute("data-c")
-                        .is_some_and(|c| Some(&c) == self.color.as_ref());
+                        .is_some_and(|c| Some(&c) == self.slot_colour().as_ref());
                     pressed(&b, on);
                 }
             }
@@ -3343,6 +3420,24 @@ impl App {
                 }
                 return;
             }
+            "slotPrimary" | "slotSecondary" => {
+                self.page.fill_slot = b.id() == "slotSecondary";
+                self.page.mark_tools();
+                return;
+            }
+            "swapColours" => {
+                let (p, s) = (self.page.color.clone(), self.page.style.fc.clone());
+                // the fill may be none; the line colour never is, so a none fill leaves it
+                if let Some(s) = s {
+                    self.page.color = Some(s);
+                    self.page.style.fc = p;
+                    self.page.fill_slot = false;
+                    self.colour_selection_both();
+                }
+                self.page.build_swatches();
+                self.page.mark_tools();
+                return;
+            }
             "colorBtn" => {
                 // a tap opens the picker and the recent colours at once: no hold, no timer. A
                 // second tap closes it with no change; a pick takes the colour (`pick_at`).
@@ -3352,12 +3447,13 @@ impl App {
         }
         if let Some(c) = b.get_attribute("data-c").filter(|c| !c.is_empty()) {
             // the colour becomes current and goes to the top of the recent list
-            colour::remember(&mut self.page.recent, &c, None);
-            self.page.color = Some(c);
-            if !matches!(self.page.tool, Tool::Text | Tool::Bucket) {
-                self.page.tool = Tool::Pen;
+            let c = (c != "none").then_some(c);
+            if let Some(c) = &c {
+                colour::remember(&mut self.page.recent, c, None);
             }
+            self.page.set_slot(c);
             self.page.build_swatches();
+            self.colour_selection();
             self.page.mark_tools();
             self.page.open_menu(None);
             return;
@@ -3408,6 +3504,35 @@ impl App {
                 inp.undo(page);
             }
             _ => {}
+        }
+    }
+
+    /// A colour was picked: with a selection, recolour it as one edit (the line colour of the
+    /// selection for the front circle, its fill for the back one). The selection and the tool
+    /// stay as they are. With nothing selected the pick is only the default for new items.
+    fn colour_selection(&mut self) {
+        let App { inp, page, .. } = self;
+        if inp.sel.is_empty() {
+            return;
+        }
+        if page.fill_slot {
+            let v = page.style.fc.clone().unwrap_or_else(|| "none".into());
+            inp.restyle_sel(page, "fill", &v);
+        } else if let Some(c) = page.color.clone() {
+            inp.restyle_sel(page, "stroke", &c);
+        }
+    }
+
+    /// Both circles changed (a swap): the selection takes both.
+    fn colour_selection_both(&mut self) {
+        let App { inp, page, .. } = self;
+        if inp.sel.is_empty() {
+            return;
+        }
+        let v = page.style.fc.clone().unwrap_or_else(|| "none".into());
+        inp.restyle_sel(page, "fill", &v);
+        if let Some(c) = page.color.clone() {
+            inp.restyle_sel(page, "stroke", &c);
         }
     }
 
@@ -4364,6 +4489,20 @@ fn wire(page: &Page) {
         };
         with(|a| a.bar(&b));
     });
+    // a tap on the colour button picks the circle it hit: the back one is the fill
+    listen_id("colorBtn", "click", |e| {
+        let back = closest(&e, "#fillDot").is_some();
+        with(|a| {
+            let open = !is_hidden("colorMenu");
+            let changed = a.page.fill_slot != back;
+            a.page.fill_slot = back;
+            a.page.mark_tools();
+            if open && changed {
+                // the menu stays open on the other circle
+                e.stop_propagation();
+            }
+        });
+    });
     listen_id("shapeMenu", "click", |e| {
         with(|a| {
             let App { inp, page, .. } = a;
@@ -4538,7 +4677,10 @@ fn wire(page: &Page) {
                     return;
                 };
                 if html(id).is_some_and(|t| t.has_pointer_capture(p.pointer_id())) {
-                    with(|a| a.page.pick_done());
+                    with(|a| {
+                        a.page.pick_done();
+                        a.colour_selection();
+                    });
                 }
             });
         }

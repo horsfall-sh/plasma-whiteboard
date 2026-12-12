@@ -235,7 +235,6 @@ mod tests {
 }
 
 /// The dark label colour: the board's ink.
-const INK_TEXT: &str = "#1f2937";
 
 /// The relative luminance of `#rrggbb` (WCAG 2), or `None` for anything else.
 fn luminance(hex: &str) -> Option<f64> {
@@ -269,18 +268,34 @@ fn blended(fill: &str, opacity: f64) -> Option<String> {
     Some(out)
 }
 
-/// The label colour for text on `fill` at `opacity`, and its contrast ratio there: ink or white,
-/// whichever reads better; black only when neither reaches 4.5.
-pub fn label_colour(fill: &str, opacity: f64) -> Option<(&'static str, f64)> {
+/// The label colour for text on `fill` at `opacity`, and its contrast ratio there (S2-10): the
+/// grey-scale inverse of the fill. A fill that is lighter than the contrast midpoint gets
+/// near-black text, one that is darker gets near-white, and the nearer the fill is to an end
+/// the nearer the text is to the other one, so a mid fill is pushed to whichever end reads
+/// better (never a mid grey). Pure black or white when the grey would not reach 4.5.
+pub fn label_colour(fill: &str, opacity: f64) -> Option<(String, f64)> {
     let bg = luminance(&blended(fill, opacity)?)?;
-    let score = |c: &'static str| luminance(c).map(|l| (c, ratio(l, bg)));
-    let (ink, white) = (score(INK_TEXT)?, score("#ffffff")?);
-    let best = if white.1 > ink.1 { white } else { ink };
-    if best.1 >= 4.5 {
-        return Some(best);
-    }
-    let black = score("#000000")?;
-    Some(if black.1 > best.1 { black } else { best })
+    let score = |c: &str| luminance(c).map(|l| (c.to_string(), ratio(l, bg)));
+    let (black, white) = (score("#000000")?, score("#ffffff")?);
+    // the sRGB lightness of the fill, 0 (black) to 1 (white)
+    let ys = if bg <= 0.003_130_8 {
+        bg * 12.92
+    } else {
+        1.055 * bg.powf(1.0 / 2.4) - 0.055
+    };
+    let inverse = (255.0 * (1.0 - ys)).round();
+    let (end, g) = if white.1 > black.1 {
+        (white, inverse.clamp(232.0, 255.0))
+    } else {
+        (black, inverse.clamp(0.0, 24.0))
+    };
+    let hex = format!("#{0:02x}{0:02x}{0:02x}", g as u8);
+    let grey = score(&hex)?;
+    Some(if grey.1 >= 4.5 || grey.1 >= end.1 {
+        grey
+    } else {
+        end
+    })
 }
 
 #[cfg(test)]
@@ -289,9 +304,22 @@ mod contrast_tests {
 
     #[test]
     fn dark_text_on_light_and_light_on_dark_and_opacity_counts() {
-        assert_eq!(label_colour("#dbeafe", 1.0).unwrap().0, INK_TEXT);
-        assert_eq!(label_colour("#1f2937", 1.0).unwrap().0, "#ffffff");
-        assert_eq!(label_colour("#1f2937", 0.1).unwrap().0, INK_TEXT);
+        let grey = |fill: &str, o: f64| {
+            let c = label_colour(fill, o).unwrap().0;
+            let (r, g, b) = (&c[1..3], &c[3..5], &c[5..7]);
+            assert!(r == g && g == b, "a grey: {c}");
+            u8::from_str_radix(r, 16).unwrap()
+        };
+        assert!(grey("#dbeafe", 1.0) <= 24, "near-black on a light fill");
+        assert!(grey("#1f2937", 1.0) >= 232, "near-white on a dark fill");
+        assert!(grey("#1f2937", 0.1) <= 24);
+        // a mid fill is pushed to an end, never left mid grey
+        for mid in ["#808080", "#2563eb", "#16a34a", "#f59e0b", "#dc2626"] {
+            let g = grey(mid, 1.0);
+            assert!(g <= 24 || g >= 232, "{mid}: {g}");
+        }
+        // the inverse moves with the fill: lighter fills get darker text
+        assert!(grey("#ffffff", 1.0) <= grey("#dbeafe", 1.0));
         assert!(label_colour("nope", 1.0).is_none());
     }
 }

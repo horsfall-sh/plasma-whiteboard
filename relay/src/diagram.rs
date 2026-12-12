@@ -406,8 +406,11 @@ mod tests {
         let v = json!({"nodes":[{"name":"a","text":"A","style":{"fill":"blue"}},
             {"name":"b","text":"B","style":{"fill":"light-blue"}}]});
         let f = frames(v.clone());
-        assert_eq!(shape(&f, "a")["sh"]["tc"], "#ffffff");
-        assert_eq!(shape(&f, "b")["sh"]["tc"], "#1f2937");
+        let tone = |n: &str| {
+            u8::from_str_radix(&shape(&f, n)["sh"]["tc"].as_str().unwrap()[1..3], 16).unwrap()
+        };
+        assert!(tone("a") >= 232, "near-white on blue");
+        assert!(tone("b") <= 24, "near-black on light blue");
         let off = layout(&v, "t", false).unwrap().frames;
         assert!(shape(&off, "a")["sh"].get("tc").is_none());
     }

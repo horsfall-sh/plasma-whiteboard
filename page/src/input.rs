@@ -1366,7 +1366,7 @@ impl Input {
                             .as_deref()
                             .filter(|_| boxy)
                             .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
-                            .map(|(c, _)| c.to_string());
+                            .map(|(c, _)| c);
                 }
                 "tc" => n.st.tc = colour(val),
                 "fs" => n.st.fs = size(val),
@@ -1441,7 +1441,7 @@ impl Input {
                     n.st.fc
                         .as_deref()
                         .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
-                        .map(|(c, _)| c.to_string());
+                        .map(|(c, _)| c);
             }
             if n.c != it.c || n.w != it.w || n.st != it.st || n.sh != it.sh {
                 n.id = h.new_id();
@@ -5501,6 +5501,36 @@ mod tests {
                 .is_some_and(|c| c != "#ff0000" && c != "#1f2937"),
             "{:?}",
             b.st.tc
+        );
+    }
+
+    #[test]
+    fn picking_a_colour_with_a_shape_selected_recolours_it_and_keeps_the_selection_and_tool() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        click(&mut h, &mut i, x + 0.02, y + 0.09, false);
+        let before = i.sel.clone();
+        assert!(!before.is_empty());
+        h.pen.tool = Tool::Select;
+        // the front circle: the outline; the back circle: the fill
+        assert!(i.restyle_sel(&mut h, "stroke", "#dc2626"));
+        assert!(i.restyle_sel(&mut h, "fill", "#dbeafe"));
+        assert_eq!(h.pen.tool, Tool::Select, "the tool stays");
+        assert_eq!(i.sel.len(), before.len(), "the selection stays");
+        assert_eq!(i.sel_value(&mut h, "stroke").as_deref(), Some("#dc2626"));
+        assert_eq!(i.sel_value(&mut h, "fill").as_deref(), Some("#dbeafe"));
+        // each pick is one undo step
+        i.undo(&mut h);
+        let live = |h: &Rec, fc: &str| {
+            h.board
+                .strokes
+                .iter()
+                .any(|s| s.st.fc.as_deref() == Some(fc))
+        };
+        assert!(!live(&h, "#dbeafe"), "the fill pick is undone alone");
+        assert!(
+            h.board.strokes.iter().any(|s| s.c == "#dc2626"),
+            "the outline pick stays"
         );
     }
 

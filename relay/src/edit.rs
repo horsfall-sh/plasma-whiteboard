@@ -1047,7 +1047,8 @@ mod tests {
             {"op":"add_shape","name":"p","x":0.5,"y":0.9,"fill":"purple"}]);
         let p = plan(&mine(), &ops, "n", &Last::default(), true).unwrap();
         for f in &p.frames {
-            assert_eq!(f["sh"]["tc"], "#ffffff", "{f}");
+            let tc = f["sh"]["tc"].as_str().unwrap();
+            assert!(u8::from_str_radix(&tc[1..3], 16).unwrap() >= 232, "{f}");
         }
         let p = plan(&mine(), &ops, "n", &Last::default(), false).unwrap();
         assert!(p.frames.iter().all(|f| f["sh"].get("tc").is_none()));
