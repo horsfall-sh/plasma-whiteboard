@@ -3,6 +3,7 @@
 //! logged. Every refusal of `wb_join` reads the same, so a wrong handle, a board with access
 //! switched off and a full queue cannot be told apart.
 
+use crate::db::Db;
 use crate::rooms::Rooms;
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
