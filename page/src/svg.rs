@@ -238,7 +238,11 @@ impl Surface for SvgSurface {
                 );
             }
             Op::Alpha(_) => {}
-            Op::FillColor(rgb) => self.fill_over = Some(format!("#{:06x}", rgb & 0xff_ffff)),
+            Op::FillColor(rgb) => {
+                // The canvas sets the fill style and fills at once (`render.rs`), so this draws.
+                self.fill_over = Some(format!("#{:06x}", rgb & 0xff_ffff));
+                self.op(&Op::Fill);
+            }
             Op::Dash(a, g) => {
                 self.dash = if a == 0.0 && g == 0.0 {
                     None
@@ -378,6 +382,15 @@ mod tests {
         assert!(s.contains("viewBox=\""));
         assert!(well_formed(&s), "{s}");
         assert!(s.trim_end().ends_with("</svg>"));
+    }
+
+    #[test]
+    fn a_bucket_filled_shape_exports_with_its_fill_colour() {
+        let v = json!({"id": "f1", "c": "#336699", "w": 0.004,
+            "pts": [0.1, 0.1, 0.5, 0.3, 0.3, 0.5],
+            "sh": {"k": "rect", "n": "f", "f": false, "fc": "#e53935"}});
+        let s = export(&items(vec![v]), None);
+        assert!(s.contains("fill=\"#e53935\" stroke=\"none\""), "{s}");
     }
 
     #[test]
