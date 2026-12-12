@@ -430,14 +430,25 @@ mod tests {
         assert_eq!(bad["result"]["isError"], true);
         // Import: a Mermaid flowchart lands as ordinary shapes and arrows; JSON goes the same way;
         // what is not in the subset is refused in words and draws nothing.
-        let m = rpc(
-            "wb_import",
-            json!({"mermaid":"graph LR\nweb[Web] -->|http| api(API)\napi --> db[(DB)]"}),
-            Some(secret),
-        );
-        assert_eq!(m["result"]["isError"], false, "{m}");
-        let c = read(Some(secret));
-        assert_eq!(c["changes"]["added"].as_array().unwrap().len(), 10, "{c}");
+        for (src, n) in [
+            ("graph TD\nr1[R] --> r2[S]", 6),
+            ("graph TD\ne1(E) --> e2([F])", 6),
+            ("graph TD\nc1[(C)] --> c2[D]", 6),
+            ("graph LR\nl1 -->|http| l2", 6),
+            (
+                "graph LR\nweb[Web] -->|http| api(API)\napi --> db[(DB)]",
+                10,
+            ),
+        ] {
+            let m = rpc("wb_import", json!({"mermaid":src}), Some(secret));
+            assert_eq!(m["result"]["isError"], false, "{src}: {m}");
+            let c = read(Some(secret));
+            assert_eq!(
+                c["changes"]["added"].as_array().unwrap().len(),
+                n,
+                "{src}: {c}"
+            );
+        }
         let j = rpc(
             "wb_import",
             json!({"nodes":[{"name":"p"},{"name":"q"}],"edges":[{"from":"p","to":"q"}]}),

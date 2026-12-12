@@ -25,7 +25,9 @@ fn idc(c: char) -> bool {
 }
 
 /// One node reference at the start of `s`: (name, text, shape, rest).
-fn node(s: &str) -> Result<(String, Option<String>, Option<&'static str>, &str), String> {
+type Parsed<'a> = (String, Option<String>, Option<&'static str>, &'a str);
+
+fn node(s: &str) -> Result<Parsed<'_>, String> {
     let s = s.trim_start();
     let end = s.find(|c: char| !idc(c)).unwrap_or(s.len());
     if end == 0 {
