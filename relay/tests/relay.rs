@@ -199,7 +199,9 @@ impl Client {
                 Some(m) => m,
                 None => panic!("expected a message; the read ended: {}", self.ended),
             };
-            if m["t"] != "n" && m["t"] != "adm" {
+            let setting =
+                m["t"] == "set" && matches!(m["k"].as_str(), Some("auto_contrast" | "open_edit"));
+            if m["t"] != "n" && m["t"] != "adm" && !setting {
                 return m;
             }
         }

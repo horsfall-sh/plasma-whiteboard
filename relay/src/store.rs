@@ -51,15 +51,24 @@ pub fn to_json(l: &Loaded) -> Value {
     layers.sort_by_key(|x| x.0);
     let mut strokes: Vec<&StrokeRow> = l.strokes.iter().collect();
     strokes.sort_by_key(|r| r.seq);
-    json!({
+    let mut doc = json!({
         "format": FORMAT,
-        "settings": l.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
         "layers": layers.iter().map(|(n, who, color)| json!({"n": n, "who": hex(who), "color": color})).collect::<Vec<_>>(),
         "strokes": strokes.iter().map(|r| json!({
             "seq": r.seq, "id": r.id, "layer": r.layer, "color": r.color, "width": r.width,
             "pts": r.pts, "txt": r.txt, "sh": r.sh, "state": r.state, "sheet": r.sheet,
         })).collect::<Vec<_>>(),
-    })
+    });
+    // board settings are written only when there are some, so an old file reads back unchanged
+    if !l.settings.is_empty() {
+        doc["settings"] = l
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    doc
 }
 
 /// Read a document written by [`to_json`]. Err: what is wrong with it.
