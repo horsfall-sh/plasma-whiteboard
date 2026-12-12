@@ -71,6 +71,9 @@ pub struct Config {
     pub catch_up_min: Duration,
     /// ...plus its size at this many bytes a second ([`CATCH_UP_RATE`]), or it is dropped.
     pub catch_up_rate: u64,
+    /// A-265 local mode: the per-run key. Some turns on the loopback-only `/local/*`
+    /// routes and lets `/mcp` be used over plain HTTP from loopback. None: the public relay.
+    pub local_key: Option<String>,
 }
 
 struct App {
@@ -362,6 +365,110 @@ async fn create_board(
     plain(StatusCode::INTERNAL_SERVER_ERROR, "could not make a board")
 }
 
+/// Whether a Host header names the loopback address (a DNS-rebinding page cannot fake it).
+fn loopback_host(headers: &HeaderMap) -> bool {
+    let h = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        h.rsplit_once(':').map_or(h, |(n, _)| n)
+    };
+    name == "127.0.0.1" || name == "localhost" || name == "::1"
+}
+
+/// A-265: a peer on this machine, asking for a loopback Host, with no browser Origin.
+fn local_peer(headers: &HeaderMap, addr: SocketAddr) -> bool {
+    addr.ip().is_loopback() && loopback_host(headers) && !headers.contains_key(header::ORIGIN)
+}
+
+fn same_key(a: &str, b: &str) -> bool {
+    keys::hash(a) == keys::hash(b)
+}
+
+/// A-265: the check every `/local/*` route makes first. Err: a plain refusal (404 when not local).
+fn local_gate(app: &App, headers: &HeaderMap, addr: SocketAddr) -> Result<(), Response> {
+    let Some(key) = app.cfg.local_key.as_deref() else {
+        return Err(plain(StatusCode::NOT_FOUND, "not found"));
+    };
+    if !local_peer(headers, addr) {
+        return Err(plain(StatusCode::FORBIDDEN, "local only"));
+    }
+    let given = headers
+        .get("x-wb-run")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !same_key(given, key) {
+        return Err(plain(StatusCode::FORBIDDEN, "not available"));
+    }
+    Ok(())
+}
+
+fn json_ok(v: serde_json::Value) -> Response {
+    let mut res = (StatusCode::OK, v.to_string()).into_response();
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// A-265: the bridge proves the relay is the one it started (before it sends the key):
+/// the answer is a hash of the run key and the nonce. No key is needed to ask.
+async fn local_ping(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(key) = app.cfg.local_key.as_deref() else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    if !local_peer(&headers, addr) {
+        return plain(StatusCode::FORBIDDEN, "local only");
+    }
+    let n = q.get("n").map_or("", String::as_str);
+    if n.is_empty() || n.len() > 64 {
+        return plain(StatusCode::BAD_REQUEST, "bad nonce");
+    }
+    let mac: String = keys::hash(&format!("wb-local-ping|{key}|{n}"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    json_ok(serde_json::json!({ "mac": mac }))
+}
+
+/// A-265: sign an agent in with no code. Body: `{"edit": <board edit key>, "label": .., "secret": ..}`.
+async fn local_admit(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = local_gate(&app, &headers, addr) {
+        return r;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "not available");
+    };
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let (edit, label, secret) = (get("edit"), get("label"), get("secret"));
+    let Some((board, Role::Edit)) = app.db.lookup(keys::hash(&edit)).await else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    let Ok(room) = app.rooms.load(&app.db, board).await else {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "not available");
+    };
+    match room.agent_admit_direct(&secret, &label) {
+        Ok(()) => json_ok(serde_json::json!({ "ok": true })),
+        Err(_) => plain(StatusCode::BAD_REQUEST, "not available"),
+    }
+}
+
 /// A-248: the agent endpoint. Every refusal before the JSON-RPC is plain and carries no detail.
 async fn mcp_post(
     State(app): State<Arc<App>>,
@@ -369,7 +476,8 @@ async fn mcp_post(
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
-    if !mcp::is_https(&headers, app.cfg.trust_proxy) {
+    let local_ok = app.cfg.local_key.is_some() && local_peer(&headers, addr);
+    if !local_ok && !mcp::is_https(&headers, app.cfg.trust_proxy) {
         return plain(StatusCode::FORBIDDEN, "https only");
     }
     if foreign_origin(&headers) {
@@ -944,6 +1052,11 @@ pub async fn serve(
         .route(
             "/mcp",
             post(mcp_post).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+        )
+        .route("/local/ping", get(local_ping))
+        .route(
+            "/local/admit",
+            post(local_admit).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { plain(StatusCode::OK, "ok") }))

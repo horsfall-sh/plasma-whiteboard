@@ -207,6 +207,47 @@ impl Rooms {
         }
     }
 
+    /// A-265: the room for `board`, loaded if it is not, with no connection joined
+    /// (local mode keeps it loaded with a long grace; agent sessions live in the room).
+    pub async fn load(&self, db: &Db, board: i64) -> Result<Arc<Room>, Refused> {
+        loop {
+            let cell = self.map.lock().unwrap().entry(board).or_default().clone();
+            let mut slot = cell.room.lock().await;
+            if !self.is_current(board, &cell) {
+                continue;
+            }
+            if let Some(r) = slot.as_ref().filter(|r| !r.is_dead()) {
+                return Ok(r.clone());
+            }
+            let Some(w) = db.size(board).await.map(weight) else {
+                *slot = None;
+                self.remove(board, &cell);
+                return Err(Refused::Unreadable);
+            };
+            if !(self.mem.fits(w) || self.make_room(board, || self.mem.fits(w))) {
+                *slot = None;
+                self.remove(board, &cell);
+                return Err(Refused::Busy);
+            }
+            let Ok(_turn) = self.loading.acquire().await else {
+                return Err(Refused::Busy);
+            };
+            let Ok(loaded) = db.load(board).await else {
+                *slot = None;
+                self.remove(board, &cell);
+                return Err(Refused::Unreadable);
+            };
+            let r = Arc::new(Room::new(board, loaded, self.mem.clone()));
+            if !r.admit() && !self.make_room(board, || r.admit()) {
+                *slot = None;
+                self.remove(board, &cell);
+                return Err(Refused::Busy);
+            }
+            *slot = Some(r.clone());
+            return Ok(r);
+        }
+    }
+
     /// A connection has left `room`. Unload it once it has had no
     /// connection for the grace period.
     pub fn left(self: &Arc<Self>, room: Arc<Room>) {

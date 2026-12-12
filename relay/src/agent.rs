@@ -19,6 +19,8 @@ pub const MAX_PENDING: usize = 8;
 pub const MAX_PENDING_PER_ADDR: usize = 2;
 /// Live agent sessions per board.
 pub const MAX_SESSIONS: usize = 4;
+/// Local mode (A-265): one user's own machine, several bridges at once.
+pub const MAX_LOCAL_SESSIONS: usize = 8;
 /// How long a code may be approved after it was asked for.
 pub const CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// A session with no use for this long ends.
@@ -287,6 +289,40 @@ impl Agents {
             Session {
                 role,
                 label: p.label,
+                at: now,
+                last: now,
+                seen: HashMap::new(),
+                read: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Local mode (A-265): sign an agent in with no code. Only the local-admit route
+    /// calls this, after it has checked the per-run key. Turns access on if it is off.
+    pub fn admit_direct(
+        &mut self,
+        now: Instant,
+        secret: &str,
+        label: &str,
+        role: Role,
+    ) -> Result<(), Refuse> {
+        if secret.len() < SECRET_MIN || secret.len() > SECRET_MAX || label.is_empty() || label.len() > 40 {
+            return Err(Refuse::Bad);
+        }
+        if !self.enabled {
+            self.set_enabled(true);
+        }
+        self.expire(now);
+        let h = keys::hash(secret);
+        if !self.sessions.contains_key(&h) && self.sessions.len() >= MAX_LOCAL_SESSIONS {
+            return Err(Refuse::Full);
+        }
+        self.sessions.insert(
+            h,
+            Session {
+                role,
+                label: label.to_string(),
                 at: now,
                 last: now,
                 seen: HashMap::new(),

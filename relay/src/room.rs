@@ -1164,6 +1164,20 @@ impl Room {
             .is_ok()
     }
 
+    /// A-265: local mode signs an agent in without a code (see `Agents::admit_direct`).
+    pub fn agent_admit_direct(
+        &self,
+        secret: &str,
+        label: &str,
+    ) -> Result<(), crate::agent::Refuse> {
+        self.agents.lock().unwrap().admit_direct(
+            std::time::Instant::now(),
+            secret,
+            label,
+            crate::db::Role::Edit,
+        )
+    }
+
     /// A-248: whether `h` is this board's agent handle.
     pub fn agent_handle_is(&self, h: &str) -> bool {
         self.agents.lock().unwrap().is_handle(h)

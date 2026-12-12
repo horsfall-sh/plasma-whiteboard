@@ -42,6 +42,7 @@ fn config(db: &str) -> Config {
         max_db: 1 << 30,
         catch_up_min: wb_relay::CATCH_UP_MIN,
         catch_up_rate: wb_relay::CATCH_UP_RATE,
+        local_key: None,
     }
 }
 
@@ -1695,6 +1696,7 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
         max_loaded: 8 * 16 * 1024 * 1024,
         catch_up_min: Duration::from_secs(2),
         catch_up_rate: 1 << 40,
+        local_key: None,
         ..config(&db)
     };
     let s = start_with(cfg).await;
@@ -2168,5 +2170,95 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     let ids: Vec<&str> = strokes.iter().map(|s| s["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["ar", "bz", "r1b", "r2b", "r3b"]);
     assert_eq!(strokes[2]["pts"][0], json!(0.12));
+    s.stop().await;
+}
+
+/// A-265: one raw HTTP request with a chosen Host and extra headers; (status, body).
+async fn raw(addr: &str, method: &str, path: &str, host: &str, extra: &str, body: &str) -> (u16, String) {
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut sock = TcpStream::connect(addr).await.unwrap();
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    sock.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status = text[9..12].parse().unwrap();
+    let body = text.split_once("\r\n\r\n").map_or("", |x| x.1).to_string();
+    (status, body)
+}
+
+const RUN_KEY: &str = "test-run-key-0123456789abcdef";
+const SECRET: &str = "abcdefghijklmnopqrstuvwxyz012345-local";
+
+#[tokio::test]
+async fn local_admit_signs_an_agent_in_with_no_code_and_the_agent_can_use_mcp_over_http() {
+    let db = temp_db("localadmit");
+    let s = start_with(Config {
+        local_key: Some(RUN_KEY.into()),
+        ..config(&db)
+    })
+    .await;
+    let (edit, _view) = new_board(&s.addr).await;
+    let run = format!("x-wb-run: {RUN_KEY}\r\n");
+    let body = json!({"edit": edit, "label": "claude", "secret": SECRET}).to_string();
+    // A wrong key, a foreign Host, a browser Origin: all refused.
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", "x-wb-run: nope\r\n", &body).await;
+    assert_eq!(st, 403);
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "evil.example", &run, &body).await;
+    assert_eq!(st, 403);
+    let o = format!("{run}Origin: http://127.0.0.1\r\n");
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", &o, &body).await;
+    assert_eq!(st, 403);
+    // Not yet signed in: the agent is turned away.
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wb_read","arguments":{}}}"#;
+    let sess = format!("Mcp-Session-Id: {SECRET}\r\n");
+    let (st, b) = raw(&s.addr, "POST", "/mcp", "127.0.0.1", &sess, call).await;
+    assert_eq!(st, 200);
+    assert!(b.contains("not available"), "{b}");
+    // Admit with the right key: no code, and the agent reads the board.
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", &run, &body).await;
+    assert_eq!(st, 200);
+    let (st, b) = raw(&s.addr, "POST", "/mcp", "127.0.0.1", &sess, call).await;
+    assert_eq!(st, 200);
+    assert!(!b.contains("not available"), "{b}");
+    // A short secret is refused.
+    let short = json!({"edit": edit, "label": "x", "secret": "short"}).to_string();
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", &run, &short).await;
+    assert_eq!(st, 400);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn the_public_relay_has_no_local_routes_and_still_wants_https_on_mcp() {
+    let db = temp_db("localoff");
+    let s = start_with(config(&db)).await;
+    let (st, _) = raw(&s.addr, "POST", "/local/admit", "127.0.0.1", "x-wb-run: k\r\n", "{}").await;
+    assert_eq!(st, 404);
+    let (st, _) = raw(&s.addr, "GET", "/local/ping?n=1", "127.0.0.1", "", "").await;
+    assert_eq!(st, 404);
+    assert_eq!(mcp_status(&s.addr, "").await, 403);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn local_ping_proves_the_relay_holds_the_run_key() {
+    let db = temp_db("localping");
+    let s = start_with(Config {
+        local_key: Some(RUN_KEY.into()),
+        ..config(&db)
+    })
+    .await;
+    let (st, b) = raw(&s.addr, "GET", "/local/ping?n=abc", "127.0.0.1", "", "").await;
+    assert_eq!(st, 200);
+    let want: String = wb_relay::keys::hash(&format!("wb-local-ping|{RUN_KEY}|abc"))
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect();
+    assert!(b.contains(&want), "{b}");
+    assert!(!b.contains(RUN_KEY));
+    let (st, _) = raw(&s.addr, "GET", "/local/ping?n=abc", "evil.example", "", "").await;
+    assert_eq!(st, 403);
     s.stop().await;
 }
