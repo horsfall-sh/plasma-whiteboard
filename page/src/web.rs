@@ -1158,6 +1158,17 @@ impl Page {
             ctx.set_stroke_style_str(if g.gap { "#ff9500" } else { "#ff2e93" });
             ctx.stroke();
         }
+        // S2-4: a selected line's handles: a solid blue disc at each end, a hollow one in the
+        // middle, each with a white halo
+        for &(x, y, kind) in &o.handles {
+            ctx.begin_path();
+            let _ = ctx.arc(x * bw, y * bw, 7.0 * u, 0.0, std::f64::consts::TAU);
+            ctx.set_fill_style_str(if kind == 0 { "#2b7cff" } else { "#fff" });
+            ctx.fill();
+            ctx.set_line_width(2.0 * u);
+            ctx.set_stroke_style_str(if kind == 0 { "#fff" } else { "#2b7cff" });
+            ctx.stroke();
+        }
         for &(x, y, hot) in &o.dots {
             ctx.begin_path();
             let _ = ctx.arc(

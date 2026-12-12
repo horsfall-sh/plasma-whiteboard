@@ -196,6 +196,9 @@ pub struct Overlay {
     pub dots: Vec<(f64, f64, bool)>,
     /// The selection's box, board units.
     pub sel: Option<[f64; 4]>,
+    /// S2-4: a selected line's handles, board units: `(x, y, kind)`, kind `0` an end and `1`
+    /// the middle.
+    pub handles: Vec<(f64, f64, u8)>,
     /// The marquee being dragged, board units.
     pub marquee: Option<[f64; 4]>,
     /// A-247: alignment guides to draw while a box is drawn, moved or resized.
@@ -322,6 +325,13 @@ pub enum Gest {
         mov: End,
         dots: Vec<(f64, f64, bool)>,
     },
+    /// S2-4: the middle handle of a selected line being dragged to `at`: a straight line bends
+    /// there, a smart route is sent through it.
+    LineMid {
+        pointer: i32,
+        old: Item,
+        at: (f64, f64),
+    },
     /// A-251: bend node `idx` of a selected line being dragged; `at` is where it is now.
     BendNode {
         pointer: i32,
@@ -341,9 +351,32 @@ impl Gest {
             | Gest::MoveSel { pointer, .. }
             | Gest::ResizeBox { pointer, .. }
             | Gest::LineEnd { pointer, .. }
+            | Gest::LineMid { pointer, .. }
             | Gest::BendNode { pointer, .. } => *pointer,
         }
     }
+}
+
+/// S2-4: the point half way along the path from `(p[0], p[1])` through `bends` to `(p[2], p[3])`.
+pub fn path_mid(p: &[f64; 4], bends: &[(f64, f64)]) -> (f64, f64) {
+    let mut pts = vec![(p[0], p[1])];
+    pts.extend(bends.iter().copied());
+    pts.push((p[2], p[3]));
+    let dist = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let len: f64 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+    let mut left = len / 2.0;
+    for w in pts.windows(2) {
+        let d = dist(w[0], w[1]);
+        if d >= left && d > 0.0 {
+            let t = left / d;
+            return (
+                w[0].0 + (w[1].0 - w[0].0) * t,
+                w[0].1 + (w[1].1 - w[0].1) * t,
+            );
+        }
+        left -= d;
+    }
+    (p[2], p[3])
 }
 
 /// The stroke being drawn here.
@@ -816,6 +849,7 @@ impl Input {
                     | Gest::MoveSel { .. }
                     | Gest::ResizeBox { .. }
                     | Gest::LineEnd { .. }
+                    | Gest::LineMid { .. }
                     | Gest::BendNode { .. }
             ) {
                 self.select_move(h, e);
@@ -978,6 +1012,7 @@ impl Input {
                     | Gest::MoveSel { .. }
                     | Gest::ResizeBox { .. }
                     | Gest::LineEnd { .. }
+                    | Gest::LineMid { .. }
                     | Gest::BendNode { .. }
             ) {
                 self.select_end(h, up);
@@ -2022,6 +2057,7 @@ impl Input {
             | Gest::MoveSel { .. }
             | Gest::ResizeBox { .. }
             | Gest::LineEnd { .. }
+            | Gest::LineMid { .. }
             | Gest::BendNode { .. } => Overlay::default(),
         };
         self.gest = Some(g);
@@ -2166,6 +2202,7 @@ impl Input {
             | Gest::MoveSel { .. }
             | Gest::ResizeBox { .. }
             | Gest::LineEnd { .. }
+            | Gest::LineMid { .. }
             | Gest::BendNode { .. } => {}
         }
     }
@@ -2626,17 +2663,28 @@ impl Input {
             sel: if extra.ghosts.is_empty() { bb } else { None },
             ..extra
         };
-        // A-251: a selected line shows a handle on each bend node
+        // A-251, S2-4: a selected line has no bounding box: a handle on each end, one in the
+        // middle, and a dot on each node it was given by hand
         if o.ghosts.is_empty() {
             if let Some(ln) = self.sel_line(h) {
                 if let Some(sg) = h.scene().seg(&ln.id) {
-                    o.dots.extend(sg.bends.iter().map(|&(x, y)| (x, y, false)));
+                    o.sel = None;
+                    o.handles.push((sg.p[0], sg.p[1], 0));
+                    o.handles.push((sg.p[2], sg.p[3], 0));
+                    if Self::has_mid(&ln, &sg.bends) {
+                        let (mx, my) = path_mid(&sg.p, &sg.bends);
+                        o.handles.push((mx, my, 1));
+                    }
+                    if ln.st.rt.is_none() {
+                        o.dots.extend(sg.bends.iter().map(|&(x, y)| (x, y, false)));
+                    }
                 }
             }
         }
         let empty = o.ghosts.is_empty()
             && o.dots.is_empty()
             && o.sel.is_none()
+            && o.handles.is_empty()
             && o.marquee.is_none()
             && o.guides.is_empty();
         self.show(h, (!empty).then_some(o));
@@ -2897,6 +2945,37 @@ impl Input {
         }
     }
 
+    /// S2-4: whether a line has a middle handle: a straight line, or a smart route (a line
+    /// with nodes of its own has a handle on each of them).
+    fn has_mid(ln: &Item, bends: &[(f64, f64)]) -> bool {
+        ln.st.rt.is_some() || bends.is_empty()
+    }
+
+    /// S2-4: the selected line when `(x, y)` is on its middle handle.
+    fn mid_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<Item> {
+        let ln = self.sel_line(h)?;
+        let sg = h.scene().seg(&ln.id)?;
+        if !Self::has_mid(&ln, &sg.bends) {
+            return None;
+        }
+        let (mx, my) = path_mid(&sg.p, &sg.bends);
+        ((x - mx).hypot(y - my) <= 10.0 * Self::per_px(h)).then_some(ln)
+    }
+
+    /// S2-4: the nodes of `old` drawn through the point `at`. A straight line gets that one
+    /// node. A smart route is routed to the point and on from it, each half round the shapes.
+    fn mid_bends(h: &mut impl Host, old: &Item, p: &[f64; 4], at: (f64, f64)) -> Vec<(f64, f64)> {
+        let (Some(kind), Some(Shape::Line { a, b, .. })) = (old.st.rt, &old.sh) else {
+            return vec![at];
+        };
+        let sc = h.scene();
+        let mut out = sc.route_nodes(kind, old.st.no_av, a, &None, &[p[0], p[1], at.0, at.1]);
+        out.push(at);
+        out.extend(sc.route_nodes(kind, old.st.no_av, &None, b, &[at.0, at.1, p[2], p[3]]));
+        out.truncate(shape::MAX_BENDS);
+        out
+    }
+
     /// A-251: the selected line and its drawn nodes, when `(x, y)` is on one of them.
     fn bend_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, usize)> {
         let ln = self.sel_line(h)?;
@@ -2979,6 +3058,16 @@ impl Input {
                 old: ln,
                 idx,
                 at,
+            });
+            return;
+        }
+        if let Some(ln) = self.mid_hit(h, x, y) {
+            self.last_click = None;
+            self.node_pick = None;
+            self.gest = Some(Gest::LineMid {
+                pointer,
+                old: ln,
+                at: (x, y),
             });
             return;
         }
@@ -3169,6 +3258,24 @@ impl Input {
                 Overlay {
                     marquee: Some(r),
                     ..Overlay::default()
+                }
+            }
+            Gest::LineMid { old, at, .. } => {
+                *at = (clamp(x, WX, WX + WW), clamp(y, WY, WY + WH));
+                let (old, at) = (old.clone(), *at);
+                match h.scene().seg(&old.id).map(|s| (s.p, s.h)) {
+                    Some((p, heads)) => {
+                        let bends = Self::mid_bends(h, &old, &p, at);
+                        let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
+                        Overlay {
+                            ghosts: vec![(
+                                old.c.clone(),
+                                shape::bent_ops_as(&p, &bends, w, heads, old.st.d, bwid, None),
+                            )],
+                            ..Overlay::default()
+                        }
+                    }
+                    None => Overlay::default(),
                 }
             }
             Gest::BendNode { old, idx, at, .. } => {
@@ -3501,6 +3608,18 @@ impl Input {
                         }),
                         ..old.clone()
                     };
+                    self.replace_sel(h, vec![old], vec![nl]);
+                }
+            }
+            return self.show_sel(h, Overlay::default());
+        }
+        if let (Some(Gest::LineMid { old, at, .. }), true) = (g.clone(), up) {
+            if let Some(p) = h.scene().seg(&old.id).map(|s| s.p) {
+                let mid = path_mid(&p, &[]);
+                if (mid.0 - at.0).hypot(mid.1 - at.1) >= 2.0 * Self::per_px(h) {
+                    let at = (r5(at.0), r5(at.1));
+                    let bends = Self::mid_bends(h, &old, &p, at);
+                    let nl = Self::with_bends(h, &old, bends);
                     self.replace_sel(h, vec![old], vec![nl]);
                 }
             }
@@ -5182,15 +5301,15 @@ mod tests {
     fn a_click_adds_a_bend_node_a_drag_moves_it_and_delete_removes_it() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
-        click(&mut h, &mut i, x + 0.2, y, false);
+        click(&mut h, &mut i, x + 0.13, y, false);
         let b = line_bends(&h);
         assert_eq!(b.len(), 1, "{b:?}");
-        assert!((b[0].0 - (x + 0.2)).abs() < 1e-3);
-        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        assert!((b[0].0 - (x + 0.13)).abs() < 1e-3);
+        drag(&mut h, &mut i, (x + 0.13, y), (x + 0.13, y + 0.1));
         let b = line_bends(&h);
         assert_eq!(b.len(), 1);
         assert!((b[0].1 - (y + 0.1)).abs() < 1e-3, "{b:?}");
-        click(&mut h, &mut i, x + 0.2, y + 0.1, false);
+        click(&mut h, &mut i, x + 0.13, y + 0.1, false);
         assert_eq!(line_bends(&h).len(), 1, "picking a node changes nothing");
         i.key(&mut h, Key::Delete);
         assert!(
@@ -5206,9 +5325,9 @@ mod tests {
     fn delete_after_dragging_a_bend_node_takes_the_node_not_the_line() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
-        click(&mut h, &mut i, x + 0.2, y, false);
+        click(&mut h, &mut i, x + 0.13, y, false);
         assert_eq!(line_bends(&h).len(), 1);
-        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        drag(&mut h, &mut i, (x + 0.13, y), (x + 0.13, y + 0.1));
         i.key(&mut h, Key::Delete);
         assert!(line_bends(&h).is_empty(), "the node went, the line stays");
         assert_eq!(i.sel.len(), 1);
@@ -5219,8 +5338,8 @@ mod tests {
     fn a_bend_node_can_be_dragged_past_the_middle_page() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
-        click(&mut h, &mut i, x + 0.2, y, false);
-        drag(&mut h, &mut i, (x + 0.2, y), (1.5, y));
+        click(&mut h, &mut i, x + 0.13, y, false);
+        drag(&mut h, &mut i, (x + 0.13, y), (1.5, y));
         let b = line_bends(&h);
         assert!(b[0].0 > 1.2, "{b:?}");
     }
@@ -5230,11 +5349,11 @@ mod tests {
     fn a_double_click_on_a_bend_node_removes_it() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
-        click(&mut h, &mut i, x + 0.2, y, false);
+        click(&mut h, &mut i, x + 0.13, y, false);
         assert_eq!(line_bends(&h).len(), 1);
         h.now += 1000.0;
         for _ in 0..2 {
-            let p = at(&h, x + 0.2, y);
+            let p = at(&h, x + 0.13, y);
             i.down(&mut h, &p);
             i.end(&mut h, &p, true);
             h.now += 100.0;
@@ -5258,7 +5377,7 @@ mod tests {
     fn dragging_the_selected_line_moves_it_and_adds_no_node() {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
-        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        drag(&mut h, &mut i, (x + 0.13, y), (x + 0.13, y + 0.1));
         assert!(line_bends(&h).is_empty());
         let l = h.board.strokes.last().unwrap();
         assert!((l.pts[1] - (y + 0.1)).abs() < 1e-3, "{:?}", l.pts);
@@ -7208,5 +7327,54 @@ mod tests {
         i.undo(&mut h);
         i.undo(&mut h);
         routed(&mut h);
+    }
+
+    #[test]
+    fn a_selected_line_shows_two_end_handles_and_one_mid_handle_and_no_box() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        let o = h.over.clone().expect("an overlay");
+        assert!(o.sel.is_none(), "no bounding box");
+        let kinds: Vec<u8> = o.handles.iter().map(|k| k.2).collect();
+        assert_eq!(kinds, vec![0, 0, 1], "{:?}", o.handles);
+        let m = o.handles[2];
+        assert!(
+            (m.0 - (x + 0.2)).abs() < 1e-3 && (m.1 - y).abs() < 1e-3,
+            "{m:?}"
+        );
+        // a click on empty board lets go of the line
+        click(&mut h, &mut i, x + 0.2, y + 0.3, false);
+        assert!(i.sel.is_empty());
+        assert!(h.over.as_ref().is_none_or(|o| o.handles.is_empty()));
+    }
+
+    #[test]
+    fn dragging_the_mid_handle_bends_a_straight_line_and_sends_a_smart_route_round_the_box() {
+        use crate::route::RouteKind;
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        let sel = i.sel.clone();
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.12));
+        let b = line_bends(&h);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!((b[0].1 - (y + 0.12)).abs() < 1e-3);
+        assert_eq!(i.sel.len(), sel.len(), "still selected");
+        // a smart route keeps clear of the box it passes when its middle is dragged
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        h.pen.style.rt = Some(RouteKind::Elbow);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x + 0.45, y + 0.09), (x + 0.05, y + 0.09));
+        h.pen.tool = Tool::Select;
+        let ln = last_line(&h);
+        i.sel = vec![ln.id.clone()];
+        i.show_sel(&mut h, Overlay::default());
+        let p = h.scene().seg(&ln.id).unwrap().p;
+        let (mx, my) = path_mid(&p, &h.scene().seg(&ln.id).unwrap().bends);
+        drag(&mut h, &mut i, (mx, my), (mx, y + 0.3));
+        let ln = last_line(&h);
+        assert_eq!(ln.st.rt, None, "the nodes are the line's own now");
+        let mid = [x + 0.2, y, x + 0.3, y + 0.1];
+        assert!(!path_enters(&mut h, &ln, mid), "clear of box 2");
     }
 }
