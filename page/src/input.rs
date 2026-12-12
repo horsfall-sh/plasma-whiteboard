@@ -1979,6 +1979,12 @@ impl Input {
         if (x, y) != (b.x, b.y) {
             self.queue_flush(h);
         }
+        // a routed line goes to where the pointer is, not along the glide: its route is for that end
+        let (x, y) = if pen.style.rt.is_some() {
+            (b.x, b.y)
+        } else {
+            (x, y)
+        };
         let p = [a.x, a.y, x, y];
         // S2-6: the preview is routed by the current style, round the shapes, as it will be
         let bends = match pen.style.rt {
@@ -7503,5 +7509,35 @@ mod tests {
         assert_eq!(xs(&h), before);
         i.key(&mut h, Key::Undo);
         assert_eq!(xs(&h), before, "and so does undo");
+    }
+
+    #[test]
+    fn a_routed_line_to_a_free_end_below_a_box_goes_round_the_box() {
+        use crate::route::RouteKind;
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Shape(BoxKind::Rect);
+        for k in 0..2 {
+            let y0 = y + 0.15 * k as f64;
+            drag(&mut h, &mut i, (x, y0), (x + 0.2, y0 + 0.08));
+        }
+        let (ax, ay) = (x + 0.1, y + 0.08);
+        let top = h
+            .scene()
+            .top_node(ax, ay, 0.02, None)
+            .map(|(n, _)| n.to_string());
+        let a = Some(Anchor {
+            n: top.expect("box 1"),
+            s: 2,
+            t: 0.5,
+        });
+        for kind in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
+            let p = [ax, ay, x + 0.1, y + 0.3];
+            let bends = h.scene().route_nodes(kind, false, &a, &None, &p);
+            assert!(
+                !bends.is_empty(),
+                "{kind:?}: not a straight run through box 2"
+            );
+        }
     }
 }
