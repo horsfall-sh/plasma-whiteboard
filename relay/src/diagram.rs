@@ -327,7 +327,11 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
         if let Some(rt) = e.style.get("route") {
-            look::route(&mut f, rt.as_str().unwrap_or(""))?;
+            look::route(
+                &mut f,
+                rt.as_str().unwrap_or(""),
+                Some((look::horizontal(a.kind, sa), look::horizontal(b.kind, sb))),
+            )?;
         }
         frames.push(f);
     }

@@ -727,6 +727,16 @@ pub struct Scene {
     index: HashMap<String, usize>,
 }
 
+impl Seg {
+    /// The names of the shapes the line is attached to, at its start and its end.
+    pub fn attached(&self) -> [Option<&str>; 2] {
+        [
+            self.ends[0].as_ref().map(|a| a.n.as_str()),
+            self.ends[1].as_ref().map(|a| a.n.as_str()),
+        ]
+    }
+}
+
 impl Scene {
     /// `hidden(item)` says whether the item is on a hidden layer.
     pub fn build<'a>(
@@ -810,6 +820,32 @@ impl Scene {
             ends: [a.clone(), b.clone()],
             bends,
         })
+    }
+
+    /// Every line as drawn.
+    pub fn segs(&self) -> &[Seg] {
+        &self.segs
+    }
+
+    /// What an arrow's label must stay off, board px at width `bw`: every shape, the borders of
+    /// frames, and every other line.
+    pub fn obstacles_for(&self, id: &str, bw: f64) -> crate::label::Obstacles {
+        let mut o = crate::label::Obstacles::default();
+        for nd in self.nodes.values() {
+            let r = nd.bb.map(|v| v * bw);
+            if nd.kind == BoxKind::Frame {
+                o.frames.push(r);
+            } else {
+                o.solid.push(r);
+            }
+        }
+        for sg in self.segs.iter().filter(|s| s.id != id) {
+            let mut pl = vec![(sg.p[0] * bw, sg.p[1] * bw)];
+            pl.extend(sg.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
+            pl.push((sg.p[2] * bw, sg.p[3] * bw));
+            o.lines.push(pl);
+        }
+        o
     }
 
     pub fn seg(&self, id: &str) -> Option<&Seg> {
@@ -1316,7 +1352,8 @@ pub fn label_of(
             let mut route = vec![(s.p[0] * bw, s.p[1] * bw)];
             route.extend(s.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
             route.push((s.p[2] * bw, s.p[3] * bw));
-            crate::label::on_line(&route, &it.st, &it.c, bw, measure)
+            let obs = scene.obstacles_for(&it.id, bw);
+            crate::label::on_line(&route, &it.st, &it.c, bw, measure, &obs)
         }
     }
 }

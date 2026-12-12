@@ -9,6 +9,7 @@ pub mod edit;
 pub mod import;
 pub mod keys;
 pub mod limits;
+pub mod lint;
 pub mod local;
 pub mod look;
 pub mod mcp;

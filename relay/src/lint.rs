@@ -1,0 +1,131 @@
+//! A layout check for what an agent drew: the faults a person sees at a glance on the board.
+//!
+//! It runs the page's own label layout over the stored items (text measured at 0.55 em a
+//! character, as the SVG export does), so what it reports is what the page draws. Each fault is
+//! `{"lint": kind, "id": item, ...}`:
+//! - `text_overflow`: a label that did not fit and ends in an ellipsis.
+//! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
+//!   it was moved off as far as it can be (`with` counts what it meets).
+//! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
+//! - `crosses_page_line`: a shape straddles a line between two pages of the board.
+
+use serde_json::{json, Value};
+use wb_page::label::seg_meets_rect;
+use wb_page::proto::Item;
+use wb_page::shape::{BoxKind, Scene, Shape};
+use wb_page::svg::BW;
+use wb_page::view::ASPECT;
+
+/// The faults in `items` (stored item JSON), at most `max`.
+pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+    let mut out = Vec::new();
+    // the id an agent knows an item by: its stable reference, else its stroke id
+    let named = |it: &Item| it.st.rf.clone().unwrap_or_else(|| it.id.clone());
+    for it in &its {
+        let Some(sh) = it.sh.as_ref() else { continue };
+        let id = named(it);
+        if let Some(p) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
+            if p.cut {
+                out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
+            }
+            if p.overlaps > 0 {
+                out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":p.overlaps}));
+            }
+        }
+        match sh {
+            Shape::Line { .. } => {
+                let Some(s) = scene.seg(&it.id) else { continue };
+                let mut route = vec![(s.p[0] * BW, s.p[1] * BW)];
+                route.extend(s.bends.iter().map(|&(x, y)| (x * BW, y * BW)));
+                route.push((s.p[2] * BW, s.p[3] * BW));
+                let own = s.attached();
+                for (name, nd) in &scene.nodes {
+                    if nd.kind == BoxKind::Frame || own.contains(&Some(name.as_str())) {
+                        continue;
+                    }
+                    // shrunk a hair, so grazing the outline is not crossing the shape
+                    let b = nd.bb.map(|v| v * BW);
+                    let r = [b[0] + 2.0, b[1] + 2.0, b[2] - 2.0, b[3] - 2.0];
+                    if route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r)) {
+                        out.push(json!({"lint":"arrow_crosses_shape","id":id,"shape":name}));
+                    }
+                }
+            }
+            Shape::Box { .. } => {
+                let Some(b) = wb_page::shape::norm_box(&it.pts) else {
+                    continue;
+                };
+                let cuts = |lo: f64, hi: f64, at: f64| lo < at - 1e-3 && hi > at + 1e-3;
+                let (vx, hy) = (
+                    [0.0, 1.0].iter().any(|&x| cuts(b[0], b[2], x)),
+                    [0.0, ASPECT].iter().any(|&y| cuts(b[1], b[3], y)),
+                );
+                if vx || hy {
+                    out.push(json!({"lint":"crosses_page_line","id":id}));
+                }
+            }
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(id: &str, n: &str, k: &str, p: [f64; 4], l: Option<&str>) -> Value {
+        let mut sh = json!({"k":k,"n":n,"f":false});
+        if let Some(l) = l {
+            sh["l"] = json!(l);
+        }
+        json!({"id":id,"l":1,"q":1,"c":"#1f2937","w":0.003,
+            "pts":[p[0],p[1],0.5,p[2],p[3],0.5],"sh":sh})
+    }
+
+    fn arrow(id: &str, a: &str, b: &str, p: [f64; 4], l: &str) -> Value {
+        json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":0.003,
+            "pts":[p[0],p[1],0.5,p[2],p[3],0.5],
+            "sh":{"k":"line","h":"end","a":{"n":a,"s":1,"t":0.5},"b":{"n":b,"s":3,"t":0.5},"l":l}})
+    }
+
+    fn kinds(v: &[Value]) -> Vec<String> {
+        v.iter()
+            .map(|f| f["lint"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_board_has_no_faults() {
+        let items = vec![
+            shape("a", "a", "rect", [0.1, 0.1, 0.25, 0.18], Some("A")),
+            shape("b", "b", "rect", [0.5, 0.1, 0.65, 0.18], Some("B")),
+            arrow("l", "a", "b", [0.25, 0.14, 0.5, 0.14], "go"),
+        ];
+        assert!(lint(&items, 50).is_empty(), "{:?}", lint(&items, 50));
+    }
+
+    #[test]
+    fn overflow_crossing_and_page_lines_are_found() {
+        let long = "word ".repeat(80);
+        let items = vec![
+            shape("a", "a", "rect", [0.1, 0.1, 0.25, 0.18], Some("A")),
+            shape("m", "m", "rect", [0.3, 0.1, 0.42, 0.18], Some(long.trim())),
+            shape("b", "b", "rect", [0.5, 0.1, 0.65, 0.18], Some("B")),
+            // straight through "m"
+            arrow("l", "a", "b", [0.25, 0.14, 0.5, 0.14], "go"),
+            // straddles the line between two pages
+            shape("w", "w", "rect", [0.9, 0.3, 1.1, 0.4], None),
+        ];
+        let k = kinds(&lint(&items, 50));
+        for want in ["text_overflow", "arrow_crosses_shape", "crosses_page_line"] {
+            assert!(k.iter().any(|x| x == want), "{want} in {k:?}");
+        }
+    }
+}

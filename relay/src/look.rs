@@ -229,9 +229,58 @@ pub fn elbow(a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
     wb_page::shape::elbow(&[a.0, a.1, b.0, b.1])
 }
 
-/// Route an arrow: `elbow` writes the page's automatic bends for its ends, `straight` takes
-/// them away. `v` is the stored form (`pts` and `sh`).
-pub fn route(v: &mut Value, how: &str) -> Result<(), String> {
+/// Whether the side `s` of a shape of kind `k` faces left or right (the line meets it going
+/// across), as opposed to up or down. A triangle's sides run right edge, base, left edge.
+pub fn horizontal(k: &str, s: u8) -> bool {
+    if k == "tri" {
+        s != 1
+    } else {
+        s == 1 || s == 3
+    }
+}
+
+/// The bends of an elbow route that leaves `a` and enters `b` square to the sides they sit
+/// on: `ha` and `hb` say whether each side faces across (true) or up/down. Across and across,
+/// or up/down and up/down, take two bends (a Z); mixed take one (an L). The last piece always
+/// meets the entered side at a right angle. Empty when the ends are level.
+pub fn elbow_sides(a: (f64, f64), ha: bool, b: (f64, f64), hb: bool) -> Vec<(f64, f64)> {
+    let r = |v: f64| (v * 1e4).round() / 1e4;
+    let (dx, dy) = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
+    match (ha, hb) {
+        (true, true) if dy >= 1e-4 => {
+            let mx = r((a.0 + b.0) / 2.0);
+            vec![(mx, r(a.1)), (mx, r(b.1))]
+        }
+        (false, false) if dx >= 1e-4 => {
+            let my = r((a.1 + b.1) / 2.0);
+            vec![(r(a.0), my), (r(b.0), my)]
+        }
+        (true, false) if dx >= 1e-4 && dy >= 1e-4 => vec![(r(b.0), r(a.1))],
+        (false, true) if dx >= 1e-4 && dy >= 1e-4 => vec![(r(a.0), r(b.1))],
+        _ => vec![],
+    }
+}
+
+/// Whether `bends` are what [`elbow_sides`] writes for these ends, to the page's tolerance.
+pub fn is_auto_sides(
+    a: (f64, f64),
+    ha: bool,
+    b: (f64, f64),
+    hb: bool,
+    bends: &[(f64, f64)],
+) -> bool {
+    let e = elbow_sides(a, ha, b, hb);
+    !bends.is_empty()
+        && e.len() == bends.len()
+        && e.iter()
+            .zip(bends)
+            .all(|(x, y)| (x.0 - y.0).hypot(x.1 - y.1) <= wb_page::shape::AUTO_TOL)
+}
+
+/// Route an arrow: `elbow` writes bends for its ends (square to the sides it is attached to
+/// when `sides` gives whether the exit and entry sides face across; the page's rule otherwise),
+/// `straight` takes them away. `v` is the stored form (`pts` and `sh`).
+pub fn route(v: &mut Value, how: &str, sides: Option<(bool, bool)>) -> Result<(), String> {
     let p: Vec<f64> = v["pts"]
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_f64).collect())
@@ -247,7 +296,10 @@ pub fn route(v: &mut Value, how: &str) -> Result<(), String> {
             sh.remove("w");
         }
         "elbow" => {
-            let e = elbow((p[0], p[1]), (p[3], p[4]));
+            let e = match sides {
+                Some((ha, hb)) => elbow_sides((p[0], p[1]), ha, (p[3], p[4]), hb),
+                None => elbow((p[0], p[1]), (p[3], p[4])),
+            };
             if e.is_empty() {
                 sh.remove("w");
             } else {

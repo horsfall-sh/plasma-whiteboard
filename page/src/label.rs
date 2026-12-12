@@ -16,8 +16,10 @@ use crate::shape::{Align, BoxKind, Style, DOC_WAVE, HEX_CUT, PARA_SKEW};
 /// The font size labels start at, board units.
 pub const DEFAULT_SIZE: f64 = 0.018;
 /// A frame's title and an arrow's label start at these.
-pub const FRAME_SIZE: f64 = 0.02;
+pub const FRAME_SIZE: f64 = 0.018;
 pub const EDGE_SIZE: f64 = 0.015;
+/// A frame title's inset from the frame's edge, board px.
+const FRAME_PAD: f64 = 4.0;
 /// The smallest a label shrinks to, board units.
 pub const FLOOR: f64 = 0.007;
 /// The widest an arrow's label grows before it wraps, board units.
@@ -40,6 +42,11 @@ pub struct Placed {
     /// The box of the whole label, board px: x0, y0, x1, y1.
     pub bounds: [f64; 4],
     pub size: f64,
+    /// How many things the label still overlaps (arrow labels: shapes, frame borders, other
+    /// lines), after it was moved off them as far as it could be. 0: clear.
+    pub overlaps: u32,
+    /// The text did not fit and ends in an ellipsis.
+    pub cut: bool,
 }
 
 impl Placed {
@@ -103,12 +110,12 @@ pub fn area(kind: BoxKind, bb: [f64; 4]) -> [f64; 4] {
             // the lower part: at half the height the triangle is half as wide as its base
             [cx - w * 0.25, y0 + h * 0.5, cx + w * 0.25, y1 - h * 0.05]
         }
-        BoxKind::Frame => [
-            x0 + w * 0.02,
-            y0 + h * 0.01,
-            x1 - w * 0.02,
-            y0 + h * 0.01 + 0.16 * h.min(w),
-        ],
+        // a title sits top-left inside, at a fixed size: the whole frame is its room (it wraps
+        // and ends in an ellipsis rather than shrinking with the frame)
+        BoxKind::Frame => {
+            let p = FRAME_PAD;
+            [x0 + p, y0 + p, x1 - p, y1 - p]
+        }
     };
     // a hair of padding all round, so text never touches the outline
     let pad = (w.min(h) * 0.04).max(1.5);
@@ -249,7 +256,12 @@ pub fn in_box(
     } else {
         DEFAULT_SIZE
     }) * bw;
-    let floor = FLOOR * bw;
+    // a frame's title keeps its size: it never shrinks with the frame
+    let floor = if kind == BoxKind::Frame {
+        base
+    } else {
+        FLOOR * bw
+    };
     let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
     let (size, lines) = fit(text, base, floor.min(base), aw, ah, boldm);
     let lh = size * geom::LINE_HEIGHT;
@@ -271,6 +283,7 @@ pub fn in_box(
         Align::Right => a[2],
     };
     let wmax = lines.iter().map(|l| l.1).fold(0.0, f64::max);
+    let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
     let placed: Vec<(String, f64, f64)> = lines
         .into_iter()
         .enumerate()
@@ -289,6 +302,8 @@ pub fn in_box(
         halo: None,
         bounds: [bx0, top, bx1, top + total],
         size,
+        overlaps: 0,
+        cut,
     })
 }
 
@@ -322,16 +337,115 @@ pub fn midpoint(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
     None
 }
 
-/// The label of an arrow whose route (ends and bend nodes, board px) is `route`.
+/// What an arrow's label must stay off, in board px: shapes (solid), frames (their borders only:
+/// a label inside one is fine) and the other lines, as polylines.
+#[derive(Clone, Debug, Default)]
+pub struct Obstacles {
+    pub solid: Vec<[f64; 4]>,
+    pub frames: Vec<[f64; 4]>,
+    pub lines: Vec<Vec<(f64, f64)>>,
+}
+
+fn rects_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// Whether the segment `p`-`q` passes through the rectangle `r` (touching an edge counts).
+pub fn seg_meets_rect(p: (f64, f64), q: (f64, f64), r: &[f64; 4]) -> bool {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    let d = (q.0 - p.0, q.1 - p.1);
+    for (pk, qk) in [
+        (-d.0, p.0 - r[0]),
+        (d.0, r[2] - p.0),
+        (-d.1, p.1 - r[1]),
+        (d.1, r[3] - p.1),
+    ] {
+        if pk.abs() < 1e-12 {
+            if qk < 0.0 {
+                return false;
+            }
+        } else {
+            let t = qk / pk;
+            if pk < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl Obstacles {
+    /// How many obstacles the rectangle `r` meets.
+    pub fn hits(&self, r: &[f64; 4]) -> u32 {
+        let mut n = 0;
+        n += self.solid.iter().filter(|s| rects_meet(r, s)).count() as u32;
+        n += self
+            .frames
+            .iter()
+            .filter(|f| {
+                let inner = [f[0] + 3.0, f[1] + 3.0, f[2] - 3.0, f[3] - 3.0];
+                let inside =
+                    r[0] >= inner[0] && r[1] >= inner[1] && r[2] <= inner[2] && r[3] <= inner[3];
+                rects_meet(r, f) && !inside
+            })
+            .count() as u32;
+        n += self
+            .lines
+            .iter()
+            .filter(|l| l.windows(2).any(|w| seg_meets_rect(w[0], w[1], r)))
+            .count() as u32;
+        n
+    }
+}
+
+/// The point at fraction `f` of the way along the polyline `pts` (board px), and the direction
+/// of the piece it falls on.
+fn along(pts: &[(f64, f64)], f: f64) -> Option<((f64, f64), (f64, f64))> {
+    let len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let total: f64 = pts.windows(2).map(|w| len(w[0], w[1])).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut left = total * f;
+    for w in pts.windows(2) {
+        let l = len(w[0], w[1]);
+        if l <= 0.0 {
+            continue;
+        }
+        if left <= l {
+            let u = left / l;
+            return Some((
+                (
+                    w[0].0 + (w[1].0 - w[0].0) * u,
+                    w[0].1 + (w[1].1 - w[0].1) * u,
+                ),
+                ((w[1].0 - w[0].0) / l, (w[1].1 - w[0].1) / l),
+            ));
+        }
+        left -= l;
+    }
+    None
+}
+
+/// The label of an arrow whose route (ends and bend nodes, board px) is `route`. It starts at
+/// the middle of the line, off to its upper side; if that overlaps a shape, a frame's border or
+/// another line (`obs`), other places along the line and the other side are tried, and the one
+/// that overlaps least is kept (`overlaps` says how much is left).
 pub fn on_line(
     route: &[(f64, f64)],
     st: &Style,
     ink: &str,
     bw: f64,
     m: &mut dyn FnMut(&str) -> f64,
+    obs: &Obstacles,
 ) -> Option<Placed> {
     let text = st.l.as_deref().filter(|t| !t.trim().is_empty())?;
-    let ((mx, my), (dx, dy)) = midpoint(route)?;
+    midpoint(route)?;
     let base = st.fs.unwrap_or(EDGE_SIZE) * bw;
     let floor = (FLOOR * bw).min(base);
     let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
@@ -348,17 +462,41 @@ pub fn on_line(
         lines.iter().map(|l| l.1).fold(0.0, f64::max),
         lines.len() as f64 * lh,
     );
-    // off the line, to its upper side (to the right of a line that runs up or down)
-    let (mut nx, mut ny) = (dy, -dx);
-    if dy.abs() > dx.abs() {
-        if nx < 0.0 {
+    let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
+    let mut best: Option<(u32, f64, f64)> = None;
+    'search: for f in [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8] {
+        let Some(((mx, my), (dx, dy))) = along(route, f) else {
+            continue;
+        };
+        // off the line, to its upper side (to the right of a line that runs up or down); the
+        // other side is the second choice
+        let (mut nx, mut ny) = (dy, -dx);
+        if dy.abs() > dx.abs() {
+            if nx < 0.0 {
+                (nx, ny) = (-nx, -ny);
+            }
+        } else if ny > 0.0 {
             (nx, ny) = (-nx, -ny);
         }
-    } else if ny > 0.0 {
-        (nx, ny) = (-nx, -ny);
+        let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO;
+        for side in [1.0, -1.0] {
+            let (cx, cy) = (mx + side * nx * off, my + side * ny * off);
+            let r = [
+                cx - w / 2.0 - HALO,
+                cy - h / 2.0 - HALO,
+                cx + w / 2.0 + HALO,
+                cy + h / 2.0 + HALO,
+            ];
+            let n = obs.hits(&r);
+            if best.is_none_or(|b| n < b.0) {
+                best = Some((n, cx, cy));
+            }
+            if n == 0 {
+                break 'search;
+            }
+        }
     }
-    let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO;
-    let (cx, cy) = (mx + nx * off, my + ny * off);
+    let (overlaps, cx, cy) = best?;
     let top = cy - h / 2.0;
     let align = st.ta.unwrap_or(Align::Center);
     let x = match align {
@@ -380,6 +518,8 @@ pub fn on_line(
         halo: Some([b[0] - HALO, b[1] - HALO, b[2] + HALO, b[3] + HALO]),
         bounds: b,
         size,
+        overlaps,
+        cut,
     })
 }
 
@@ -532,6 +672,7 @@ mod tests {
             "#000000",
             1000.0,
             &mut m,
+            &Obstacles::default(),
         )
         .unwrap();
         assert!(p.bounds[3] < 100.0, "above the line: {:?}", p.bounds);
@@ -545,6 +686,7 @@ mod tests {
             "#000000",
             1000.0,
             &mut m,
+            &Obstacles::default(),
         )
         .unwrap();
         assert!(v.bounds[0] > 100.0, "right of the line: {:?}", v.bounds);
@@ -555,6 +697,7 @@ mod tests {
             "#000000",
             1000.0,
             &mut m,
+            &Obstacles::default(),
         )
         .unwrap();
         assert!(b.bounds[1] > 40.0, "{:?}", b.bounds);
@@ -576,8 +719,71 @@ mod tests {
             &st("  "),
             "#000000",
             1000.0,
-            &mut m
+            &mut m,
+            &Obstacles::default()
         )
         .is_none());
+    }
+
+    #[test]
+    fn an_arrow_label_moves_off_what_it_would_cover() {
+        let line = [(0.0, 100.0), (400.0, 100.0)];
+        let clear = on_line(
+            &line,
+            &st("sql"),
+            "#000000",
+            1000.0,
+            &mut m,
+            &Obstacles::default(),
+        )
+        .unwrap();
+        assert_eq!(clear.overlaps, 0);
+        // a frame border runs through the middle: the label slides along the line
+        let obs = Obstacles {
+            frames: vec![[190.0, 0.0, 210.0, 300.0]],
+            ..Obstacles::default()
+        };
+        let p = on_line(&line, &st("sql"), "#000000", 1000.0, &mut m, &obs).unwrap();
+        assert_eq!(p.overlaps, 0, "{:?}", p.bounds);
+        assert!(
+            (p.bounds[0] + p.bounds[2]) / 2.0 > 210.0 || (p.bounds[0] + p.bounds[2]) / 2.0 < 190.0
+        );
+        // a shape covering the whole line cannot be avoided: the overlap is reported
+        let obs = Obstacles {
+            solid: vec![[-10.0, -500.0, 500.0, 500.0]],
+            ..Obstacles::default()
+        };
+        assert!(
+            on_line(&line, &st("sql"), "#000000", 1000.0, &mut m, &obs)
+                .unwrap()
+                .overlaps
+                > 0
+        );
+    }
+
+    #[test]
+    fn a_frame_title_keeps_its_size_however_small_the_frame() {
+        let mut s = st("Build");
+        s.fs = None;
+        let big = in_box(
+            BoxKind::Frame,
+            [0.0, 0.0, 600.0, 400.0],
+            &s,
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        let small = in_box(
+            BoxKind::Frame,
+            [0.0, 0.0, 300.0, 40.0],
+            &s,
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert_eq!(big.size, small.size);
+        assert!(small.bounds[0] < 20.0 && small.bounds[1] < 20.0, "top-left");
     }
 }

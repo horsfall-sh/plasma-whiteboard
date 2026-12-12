@@ -1081,6 +1081,20 @@ impl Room {
         wb_page::svg::export(&items, Some("#ffffff"))
     }
 
+    /// Layout faults on the board as it stands (see [`crate::lint`]), at most 50.
+    pub fn lint_board(&self) -> Vec<serde_json::Value> {
+        let items: Vec<serde_json::Value> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        crate::lint::lint(&items, 50)
+    }
+
     pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
         use serde_json::{json, Value};
         use std::hash::{Hash, Hasher};
@@ -1128,6 +1142,7 @@ impl Room {
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
             "truncated": truncated,
             "board": {"auto_contrast": self.auto_contrast()},
+            "lint": self.lint_board(),
         }))
     }
 
@@ -1219,7 +1234,30 @@ impl Room {
             m.clear();
         }
         m.insert(who, p.last);
-        Ok(p.said)
+        drop(m);
+        let mut said = p.said;
+        // what is wrong with what this call added or changed, so the agent can fix it now
+        let mine: Vec<String> = said["added"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let faults: Vec<serde_json::Value> = self
+            .lint_board()
+            .into_iter()
+            .filter(|f| {
+                f["id"]
+                    .as_str()
+                    .is_some_and(|i| mine.iter().any(|m| m == i))
+            })
+            .collect();
+        if !faults.is_empty() {
+            said["lint"] = serde_json::Value::Array(faults);
+        }
+        Ok(said)
     }
 
     /// The shared half of drawing and editing: join as the agent, build the batch from the

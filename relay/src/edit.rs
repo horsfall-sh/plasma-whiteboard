@@ -103,7 +103,10 @@ fn auto_sides(a: &Value, b: &Value) -> (u8, u8) {
         (bb.0 + bb.2 - ba.0 - ba.2) / 2.0,
         (bb.1 + bb.3 - ba.1 - ba.3) / 2.0,
     );
-    let (s, t) = if dx.abs() >= dy.abs() {
+    // Level shapes (their heights overlap) meet across; otherwise the line leaves the face
+    // toward the other shape and enters the face toward this one.
+    let level = ba.1 < bb.3 && bb.1 < ba.3;
+    let (s, t) = if level {
         if dx >= 0.0 {
             (1, 3)
         } else {
@@ -492,6 +495,17 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
 /// Keep arrows joined: each arrow of yours whose two ends name shapes of yours is redrawn
 /// between the sides it names. An arrow on the automatic elbow route stays on it. Then the
 /// routes asked for in this call are applied.
+/// Whether the sides arrow `i` is attached to face across, at its start and its end.
+fn ends_of(c: &Ctx, i: usize) -> Option<(bool, bool)> {
+    let one = |k: &str| -> Option<bool> {
+        let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
+        let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
+        let j = c.shape(n).ok()?;
+        Some(look::horizontal(kind(&c.es[j].v).unwrap_or("rect"), s))
+    };
+    Some((one("a")?, one("b")?))
+}
+
 fn reroute(c: &mut Ctx) {
     for i in 0..c.es.len() {
         if c.es[i].dead || kind(&c.es[i].v) != Some("line") {
@@ -507,6 +521,10 @@ fn reroute(c: &mut Ctx) {
             continue;
         };
         let (pa, pb) = (mid(&a.0, a.1), mid(&b.0, b.1));
+        let horiz = (
+            look::horizontal(kind(&a.0).unwrap_or("rect"), a.1),
+            look::horizontal(kind(&b.0).unwrap_or("rect"), b.1),
+        );
         let new = [pa.0, pa.1, 0.5, pb.0, pb.1, 0.5];
         let old = pts(&c.es[i].v);
         let same = old.len() == 6 && old.iter().zip(&new).all(|(x, y)| (x - y).abs() < 1e-4);
@@ -520,18 +538,19 @@ fn reroute(c: &mut Ctx) {
                             .collect()
                     })
                     .unwrap_or_default();
-                wb_page::shape::is_auto(&[old[0], old[1], old[3], old[4]], &bends)
+                look::is_auto_sides((old[0], old[1]), horiz.0, (old[3], old[4]), horiz.1, &bends)
             };
             let v = c.edit(i);
             set_pts(v, &new);
             if was_auto {
-                let _ = look::route(v, "elbow");
+                let _ = look::route(v, "elbow", Some(horiz));
             }
         }
     }
     for (i, how) in std::mem::take(&mut c.routes) {
         if !c.es[i].dead {
-            let _ = look::route(c.edit(i), &how);
+            let sides = ends_of(c, i);
+            let _ = look::route(c.edit(i), &how, sides);
         }
     }
 }
@@ -685,6 +704,63 @@ mod tests {
 
     fn run(ops: Value) -> Result<Plan, String> {
         plan(&mine(), &ops, "n", &Last::default(), true)
+    }
+
+    #[test]
+    fn every_elbow_enters_its_target_square_to_the_side_it_meets_and_from_outside() {
+        // targets below left/right/straight, level, above; sources and targets of two kinds
+        let spots = [
+            (0.1, 0.5),
+            (0.7, 0.5),
+            (0.4, 0.6),
+            (0.8, 0.2),
+            (0.7, 0.05),
+            (0.1, 0.05),
+        ];
+        for (n, kind) in ["rect", "diamond", "tri"].iter().enumerate() {
+            for (t, (x, y)) in spots.iter().enumerate() {
+                let ops = json!([
+                    {"op":"add_shape","name":"s","kind":kind,"x":0.4,"y":0.2,"w":0.15,"h":0.08},
+                    {"op":"add_shape","name":"t","kind":kind,"x":x,"y":y,"w":0.15,"h":0.08},
+                    {"op":"add_line","from":"s","to":"t","style":{"route":"elbow"}}]);
+                let p = run(ops).unwrap();
+                let l = p.frames.iter().find(|f| f["sh"]["k"] == "line").unwrap();
+                let pts: Vec<f64> = l["pts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .collect();
+                let mut route = vec![(pts[0], pts[1])];
+                for w in l["sh"]["w"].as_array().cloned().unwrap_or_default() {
+                    route.push((w[0].as_f64().unwrap(), w[1].as_f64().unwrap()));
+                }
+                route.push((pts[3], pts[4]));
+                let (a, b) = (route[route.len() - 2], route[route.len() - 1]);
+                let side = l["sh"]["b"]["s"].as_u64().unwrap() as u8;
+                let horiz = look::horizontal(kind, side);
+                let ctx = format!("{kind} #{t} side {side} route {route:?}");
+                if route.len() > 2 {
+                    // the last piece is square to the side entered
+                    if horiz {
+                        assert!((a.1 - b.1).abs() < 1e-3, "{ctx}");
+                    } else {
+                        assert!((a.0 - b.0).abs() < 1e-3, "{ctx}");
+                    }
+                    // and it arrives from outside the shape, not along its edge
+                    if *kind != "tri" {
+                        let from = match side {
+                            0 => a.1 < b.1,
+                            2 => a.1 > b.1,
+                            1 => a.0 > b.0,
+                            _ => a.0 < b.0,
+                        };
+                        assert!(from, "{ctx}");
+                    }
+                }
+                let _ = n;
+            }
+        }
     }
 
     #[test]

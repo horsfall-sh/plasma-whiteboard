@@ -203,6 +203,10 @@ agent that joins again gets the same layer, by its secret's hash; it holds one l
 it calls, and the board's contributor limit and the 4-session cap bound the rest.
 
 
+### Layout lint
+
+`wb_read` returns `lint`, a list of `{lint, id, ...}` (at most 50) from the page's own label layout run over the stored items: `text_overflow`, `label_overlap` (`with`: how many things), `arrow_crosses_shape` (`shape`), `crosses_page_line`. `wb_edit` returns the faults of the items that call added or changed. An arrow label starts at the middle of its line, off to its upper side, and slides along the line and to the other side to clear shapes, frame borders and other lines. A frame title has a fixed size (`fs`, default M) at the frame's top left, and does not shrink with the frame. An elbow route leaves and enters square to the sides the arrow is attached to; between shapes whose heights overlap the sides face across, otherwise they face each other up and down.
+
 ### Auto-contrast text
 
 A board setting, on by default. When it is on, a fill or opacity set or changed on a box (page style menu, `set_style`, `add_shape`, `wb_diagram`) also stores `sh.tc`: `#1f2937` or `#ffffff`, whichever has the higher WCAG contrast over the fill blended onto white at `sh.o` (black only if neither reaches 4.5:1). It is computed once at that change and stored like any text colour: a `tc` set afterwards stays until the next fill or opacity change, and an explicit `text_color` in the same call wins. Clearing the fill clears `tc`. Nothing is evaluated at render time. Agents read and set it with `wb_read` (`board.auto_contrast`) and the `wb_edit` op `{"op":"set_board","auto_contrast":false}`; the relay keeps it in memory per room.
