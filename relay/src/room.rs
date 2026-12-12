@@ -1103,6 +1103,10 @@ impl Room {
             multi: true,
         });
     }
+    /// Tell one connection it is the board's owner: it gets the Agent access menu.
+    pub fn agent_hello(&self, conn: u64) {
+        self.only(conn, r#"{"t":"adm"}"#.to_string());
+    }
     fn only(&self, conn: u64, text: String) {
         let _ = self.tx.send(Out {
             skip: 0,
@@ -1419,6 +1423,11 @@ impl Room {
                 let mut ag = self.agents.lock().unwrap();
                 let on = ag.enabled();
                 let sessions = ag.sessions();
+                let h = if on {
+                    ag.handle().to_string()
+                } else {
+                    String::new()
+                };
                 let rows: Vec<String> = ag
                     .list(Instant::now())
                     .iter()
@@ -1433,7 +1442,7 @@ impl Room {
                 self.only(
                     conn,
                     format!(
-                        r#"{{"t":"agl","on":{on},"s":{sessions},"a":[{}]}}"#,
+                        r#"{{"t":"agl","on":{on},"h":"{h}","s":{sessions},"a":[{}]}}"#,
                         rows.join(",")
                     ),
                 );
@@ -2424,7 +2433,14 @@ mod tests {
         assert!(on[0].starts_with(r#"{"t":"ag","on":true,"h":""#), "{on:?}");
         assert!(room.agents.lock().unwrap().enabled());
         let l = got(&room, owner, r#"{"t":"agl"}"#);
-        assert_eq!(l, vec![r#"{"t":"agl","on":true,"s":0,"a":[]}"#.to_string()]);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert!(l[0].starts_with(r#"{"t":"agl","on":true,"h":""#), "{l:?}");
+        assert!(l[0].ends_with(r#"","s":0,"a":[]}"#), "{l:?}");
+        // The owner is told so, and only the owner: the page shows the menu on this frame.
+        let mut rx = room.tx.subscribe();
+        room.agent_hello(owner);
+        let told = rx.try_recv().unwrap();
+        assert_eq!((told.only, &*told.text), (owner, r#"{"t":"adm"}"#));
         let a = got(
             &room,
             owner,

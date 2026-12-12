@@ -550,6 +550,12 @@ impl Page {
                     .dyn_ref::<MessageEvent>()
                     .and_then(|m| m.data().as_string())
                 {
+                    // The owner's Agent access menu lives in boot.js: its frames go there.
+                    if (text.starts_with(r#"{"t":"adm""#) || text.starts_with(r#"{"t":"ag"#))
+                        && agent_in(&text)
+                    {
+                        return;
+                    }
                     let App { conn, inp, page } = a;
                     conn.frame(page, inp, n, &text);
                     inp.sel_check(page);
@@ -688,6 +694,7 @@ impl Page {
             &JsValue::from_str("wbSock"),
             &JsValue::from_f64(n as f64),
         );
+        let _ = Reflect::set(&win(), &JsValue::from_str("wbAgentWs"), &ws);
         ws.set_onopen(Some(&self.d.on_open));
         ws.set_onmessage(Some(&self.d.on_message));
         ws.set_onclose(Some(&self.d.on_close));
@@ -2210,6 +2217,14 @@ fn hue_of(v: &str) -> f64 {
 }
 
 /// A socket handler: the socket's number comes from the event's target.
+/// Hand an owner-menu frame to `window.wbAgentIn` (boot.js); false when it is not there.
+fn agent_in(text: &str) -> bool {
+    Reflect::get(&win(), &JsValue::from_str("wbAgentIn"))
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .is_some_and(|f| f.call1(&JsValue::NULL, &JsValue::from_str(text)).is_ok())
+}
+
 fn sock_handler(f: impl Fn(&mut App, u64, &Event) + 'static) -> Function {
     let c = Closure::<dyn FnMut(Event)>::new(move |e: Event| {
         let n = e.target().map_or(0.0, |t| num(&t, "wbSock")) as u64;

@@ -294,3 +294,16 @@ body.local #bar #pingBtn { display: none; }
 /* The eraser's outline: a thin circle the eraser's size at the pointer, never in the way. */
 #eraserRing { position: fixed; z-index: 3; pointer-events: none; box-sizing: border-box; border: 1px solid rgba(60, 60, 60, .85); border-radius: 50%; box-shadow: 0 0 0 1px rgba(255, 255, 255, .8); transform: translate(-50%, -50%); }
 #eraserRing[hidden] { display: none; }
+
+/* ---- agent access (board owner only) ---- */
+#agentBtn { position: fixed; right: 8px; bottom: 64px; z-index: 2; min-height: 30px; padding: 4px 10px; border-radius: 15px; font-size: 13px; background: #2b2f36; color: #e8eaed; border: 1px solid #444; cursor: pointer; }
+#agentBtn[hidden], #agentPanel[hidden], #agentWait[hidden] { display: none; }
+body.drawing #agentBtn { opacity: .12; pointer-events: none; }
+#agentPanel label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+#agentPanel h3 { margin: 12px 0 4px; font-size: 13px; font-weight: 600; }
+#agentPanel ul { list-style: none; margin: 0; padding: 0; }
+#agentPanel li { display: flex; gap: 6px; align-items: center; justify-content: space-between; padding: 4px 0; font-size: 13px; }
+#agentPanel li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agentPanel .row { display: flex; gap: 6px; margin-top: 6px; }
+#agentPanel input[type=text] { flex: 1 1 auto; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid #555; background: #1e2126; color: #fff; font-size: 14px; text-transform: uppercase; letter-spacing: .08em; }
+#agentPanel select { padding: 6px; border-radius: 6px; border: 1px solid #555; background: #1e2126; color: #fff; }

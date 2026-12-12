@@ -520,6 +520,10 @@ async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
     // storage after the join is queued. Unknown or none: nobody is admin.
     if let (Some(me), Role::Edit) = (who_hash, role) {
         joined.peer.admin = app.db.owner(board).await == Some(me);
+        if joined.peer.admin {
+            // Only the owner is told, so the page shows the Agent access menu to nobody else.
+            room.agent_hello(joined.peer.conn);
+        }
     }
 
     let reason = relay(&app, &room, &mut sock, &mut joined, guard.budget()).await;

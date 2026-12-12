@@ -103,6 +103,25 @@
 </section>
 
 <button type="button" id="who" aria-expanded="false" aria-controls="whoPanel" title="People on this board"><span class="dot"></span><span id="whoText"></span></button>
+<button type="button" id="agentBtn" aria-expanded="false" aria-controls="agentPanel" title="Let a Claude work on this board (board owner only)" hidden>Agent access</button>
+<section id="agentPanel" class="panel" aria-label="Agent access" hidden>
+  <header>
+    <h2>Agent access</h2>
+    <button type="button" class="close" id="agentClose" aria-label="Close agent access">Close</button>
+  </header>
+  <label class="check"><input id="agentOn" type="checkbox"> Let a Claude ask to join this board</label>
+  <p class="hint" id="agentInfo">Off: no Claude can ask to join.</p>
+  <div id="agentWait" hidden>
+    <h3>Waiting to join</h3>
+    <ul id="agentList"></ul>
+    <p class="hint">Only approve a code your own Claude showed you. Never one that someone else sent you.</p>
+    <label for="agentCode">Code your Claude showed</label>
+    <div class="row"><input id="agentCode" type="text" maxlength="12" spellcheck="false" autocomplete="off" autocapitalize="characters">
+    <select id="agentRole" aria-label="What it may do"><option value="edit">Edit</option><option value="view">View only</option></select></div>
+    <div class="row"><button type="button" id="agentApprove">Approve</button><button type="button" id="agentOut" title="End every Claude session on this board">Sign all out</button></div>
+    <p class="hint" id="agentMsg" role="status"></p>
+  </div>
+</section>
 <section id="whoPanel" class="panel" aria-label="People" hidden>
   <header>
     <h2>People</h2>
