@@ -75,6 +75,10 @@ fn tools() -> Value {
             "ops":{"type":"array","maxItems":100,"items":{"type":"object"}}
         },"required":["ops"]}
     },{
+        "name":"wb_export",
+        "description":"Export the board you were let into as one SVG picture (text, no scripts, no links). Returns the SVG document.",
+        "inputSchema":{"type":"object","properties":{}}
+    },{
         "name":"wb_join",
         "description":"Ask to join a whiteboard. Needs the board's agent handle and a label. Returns a code to show the person at the board; they type it to let you in.",
         "inputSchema":{"type":"object","properties":{
@@ -177,6 +181,16 @@ pub fn answer(
                     Err(why) => text(id, &why, true),
                 });
             }
+            if name == Some("wb_export") {
+                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
+                else {
+                    return Some(text(id, NOPE, true));
+                };
+                if !room.agent_has_session(secret) {
+                    return Some(text(id, NOPE, true));
+                }
+                return Some(text(id, &room.agent_export(), false));
+            }
             if name == Some("wb_edit") {
                 let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
                 let mut nonce = [0u8; 6];
@@ -276,7 +290,8 @@ mod tests {
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
         assert_eq!(v["result"]["tools"][3]["name"], "wb_edit");
-        assert_eq!(v["result"]["tools"][4]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][4]["name"], "wb_export");
+        assert_eq!(v["result"]["tools"][5]["name"], "wb_join");
         assert_eq!(v["result"]["tools"][1]["name"], "wb_diagram");
         // A notification gets no body.
         assert!(a(
@@ -634,5 +649,75 @@ mod tests {
         }
         assert_eq!(items().len(), n);
         assert_eq!(by_node("human")["x"].as_f64().unwrap(), 0.5);
+    }
+
+    /// `wb_export` gives one SVG of the live board: shapes and escaped text, nothing that runs
+    /// or loads, and only to a session that was let in.
+    #[tokio::test]
+    async fn an_agent_exports_the_board_as_plain_svg() {
+        use crate::db::{Db, Role};
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-export-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let rpc = |name: &str, args: Value, s: Option<&str>| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+        };
+        // Not let in: refused, and nothing of the board comes out.
+        assert_eq!(
+            rpc("wb_export", json!({}), Some(secret))["result"]["isError"],
+            true
+        );
+        assert_eq!(rpc("wb_export", json!({}), None)["result"]["isError"], true);
+        let v = rpc(
+            "wb_join",
+            json!({"handle":handle,"label":"me"}),
+            Some(secret),
+        );
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(room.test_approve_agent(t.rsplit(' ').next().unwrap()));
+        room.handle(
+            j.peer,
+            r##"{"t":"s","id":"h1","c":"#000000","w":0.004,"pts":[0.5,0.5,0,0.7,0.7,0],"sh":{"k":"rect","n":"human","f":false}}"##,
+            &db,
+            &mut budget,
+        );
+        let r = rpc(
+            "wb_diagram",
+            json!({"nodes":[{"name":"a","text":"<script>x</script> & \"q\""},{"name":"b"}],
+                   "edges":[{"from":"a","to":"b"}]}),
+            Some(secret),
+        );
+        assert_ne!(r["result"]["isError"], true, "{r}");
+        let r = rpc("wb_export", json!({}), Some(secret));
+        assert_ne!(r["result"]["isError"], true, "{r}");
+        let svg = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(svg.starts_with("<svg") || svg.starts_with("<?xml"), "{svg}");
+        assert!(svg.contains("&lt;script&gt;"), "text is escaped");
+        for bad in ["<script", "foreignObject", "href=", "javascript:", "onload"] {
+            assert!(!svg.contains(bad), "{bad} in {svg}");
+        }
+        assert!(svg.matches("<rect").count() + svg.matches("<path").count() >= 3);
     }
 }

@@ -18,6 +18,7 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 getrandom = "0.3"
+wb-page = { path = "../page" }
 
 [dev-dependencies]
 tokio-tungstenite = "0.30"

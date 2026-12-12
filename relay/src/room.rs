@@ -947,6 +947,22 @@ impl Room {
     /// A-248: what an agent sees of the board: every live item in plain words, and what
     /// changed since this agent's last read (`first` on its first read, when nothing is a
     /// change). None when the secret is not a live session.
+    /// The live board as one SVG document, drawn by the page's own exporter (A-250). Items are
+    /// the stored JSON, in board order; at most `AGENT_READ_MAX` of them.
+    pub fn agent_export(&self) -> String {
+        let items: Vec<wb_page::proto::Item> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
+                .filter_map(|v| wb_page::proto::Item::from_value(&v))
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        wb_page::svg::export(&items, Some("#ffffff"))
+    }
+
     pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
         use serde_json::{json, Value};
         use std::hash::{Hash, Hasher};
