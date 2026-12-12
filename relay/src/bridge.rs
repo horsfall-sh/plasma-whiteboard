@@ -22,6 +22,8 @@ pub const DEBOUNCE: Duration = Duration::from_millis(1500);
 /// The detached relay stops after this long with no request and no open socket.
 pub const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
 const WAIT: Duration = Duration::from_secs(30);
+/// No answer from the relay is larger than this (the biggest board file is 64 MiB).
+const MAX_REPLY: u64 = 80 * 1024 * 1024;
 
 /// The text `initialize` hands every client: how to work here.
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
@@ -61,19 +63,27 @@ fn make_dir(p: &Path, _mode: u32) -> io::Result<()> {
 /// Write a file only its owner can read, all at once (a reader never sees half of it).
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(io::Error::other(
+            "refusing to write through a symbolic link",
+        ));
+    }
+    let tmp = path.with_extension(format!("tmp-{}", keys::random_key()));
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
     let mut f = o.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let r = f.write_all(bytes).and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)
+    if let Err(e) = r.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 impl Dirs {
@@ -207,7 +217,7 @@ async fn http(
         s.write_all(head.as_bytes()).await?;
         s.write_all(body).await?;
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).await?;
+        (&mut s).take(MAX_REPLY).read_to_end(&mut raw).await?;
         parse_response(&raw)
     };
     match tokio::time::timeout(WAIT, go).await {
@@ -229,9 +239,10 @@ fn parse_response(raw: &[u8]) -> io::Result<(u16, Vec<u8>)> {
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| bad("no status"))?;
     let body = &raw[at + 4..];
-    let chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.contains("chunked"));
+    let chunked = head.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("transfer-encoding:") && l.contains("chunked")
+    });
     if !chunked {
         return Ok((status, body.to_vec()));
     }
@@ -255,7 +266,7 @@ fn parse_response(raw: &[u8]) -> io::Result<(u16, Vec<u8>)> {
         if n == 0 {
             return Ok((status, out));
         }
-        if rest.len() < n + 2 {
+        if n.checked_add(2).is_none_or(|m| rest.len() < m) {
             return Err(bad("short chunk"));
         }
         out.extend_from_slice(&rest[..n]);
@@ -518,7 +529,7 @@ impl Bridge {
     }
 
     async fn sign_in(&mut self, name: &str, edit: String) -> Result<String, String> {
-        let secret = keys::random_key();
+        let secret = format!("{}{}", keys::random_key(), keys::random_key());
         self.admit(&edit, &secret).await?;
         let link = self.link(&edit);
         self.cur = Some(Cur {
@@ -628,8 +639,14 @@ impl Bridge {
         if !local::valid_board_name(name) {
             return Err("a board name is 1 to 40 letters, digits, - or _".into());
         }
-        let text = std::fs::read(self.dirs.board_file(name))
+        let file = self.dirs.board_file(name);
+        let meta = std::fs::symlink_metadata(&file)
             .map_err(|_| format!("no board named {name}: use wb_create"))?;
+        if !meta.is_file() || meta.len() > store::MAX_DOC as u64 {
+            return Err("that board file is not a plain file of a size a board can have".into());
+        }
+        let text =
+            std::fs::read(&file).map_err(|_| format!("no board named {name}: use wb_create"))?;
         let doc: Value = serde_json::from_slice(&text).map_err(|_| "not a board file")?;
         self.put(name, &doc).await
     }

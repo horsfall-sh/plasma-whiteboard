@@ -335,7 +335,7 @@ async fn create_board(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if foreign_origin(&headers) {
+    if foreign_origin(&headers) || (app.cfg.local_key.is_some() && !loopback_host(&headers)) {
         return plain(StatusCode::FORBIDDEN, "wrong origin");
     }
     let ip = client_ip(&app, &headers, addr);
@@ -380,12 +380,19 @@ fn loopback_host(headers: &HeaderMap) -> bool {
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let name = if let Some(rest) = h.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+    let (name, port) = if let Some(rest) = h.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((n, tail)) => (n, tail.strip_prefix(':').or(tail.is_empty().then_some(""))),
+            None => return false,
+        }
     } else {
-        h.rsplit_once(':').map_or(h, |(n, _)| n)
+        match h.split_once(':') {
+            Some((n, p)) => (n, Some(p)),
+            None => (h, Some("")),
+        }
     };
-    name == "127.0.0.1" || name == "localhost" || name == "::1"
+    let port_ok = port.is_some_and(|p| p.is_empty() || p.parse::<u16>().is_ok());
+    port_ok && (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost") || name == "::1")
 }
 
 /// A-265: a peer on this machine, asking for a loopback Host, with no browser Origin.
@@ -622,7 +629,7 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if foreign_origin(&headers) {
+    if foreign_origin(&headers) || (app.cfg.local_key.is_some() && !loopback_host(&headers)) {
         return plain(StatusCode::FORBIDDEN, "wrong origin");
     }
     let ip = client_ip(&app, &headers, addr);

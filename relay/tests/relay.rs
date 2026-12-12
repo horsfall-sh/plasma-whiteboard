@@ -2364,3 +2364,338 @@ async fn local_relay_exits_when_idle_but_not_while_a_socket_is_open() {
     let ended = tokio::time::timeout(Duration::from_secs(15), &mut task).await;
     assert!(ended.is_ok(), "the relay should have exited when idle");
 }
+
+// ---- A-265 round 4: the local-mcp bridge --------------------------------------------------
+
+mod bridge_tests {
+    use super::*;
+    use wb_relay::bridge::{Bridge, Dirs, Relay};
+
+    fn store_dir(name: &str) -> std::path::PathBuf {
+        let mut r = [0u8; 6];
+        getrandom::fill(&mut r).unwrap();
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        std::env::temp_dir()
+            .join(format!("wb-bridge-{name}-{hex}"))
+            .join(".whiteboard")
+    }
+
+    fn local_cfg(db: &str) -> Config {
+        Config {
+            local_key: Some(RUN_KEY.into()),
+            ..config(db)
+        }
+    }
+
+    fn bridge(dirs: &Dirs, s: &Srv, label: &str) -> Bridge {
+        let port: u16 = s.addr.rsplit(':').next().unwrap().parse().unwrap();
+        Bridge::new(dirs.clone(), Relay::new(port, RUN_KEY.into()), None).with_label(label)
+    }
+
+    /// Call a tool; the text of the answer and whether it is an error.
+    async fn tool(b: &mut Bridge, name: &str, args: Value) -> (String, bool) {
+        let r = b
+            .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+            .await
+            .unwrap();
+        let t = r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        (t, r["result"]["isError"] == true)
+    }
+
+    fn draw() -> Value {
+        json!({"nodes":[{"name":"a","text":"Alpha"},{"name":"b","text":"Beta"}],"edges":[{"from":"a","to":"b"}]})
+    }
+
+    #[tokio::test]
+    async fn the_bridge_joins_with_no_code_and_works_out_of_the_box() {
+        let root = store_dir("nocode");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge1"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let init = b
+            .handle(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
+            .await
+            .unwrap();
+        let ins = init["result"]["instructions"].as_str().unwrap();
+        assert!(ins.contains("Never ask the user for a code or a key"));
+        assert!(ins.contains("wb_save"));
+        let tools = b
+            .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await
+            .unwrap();
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for n in [
+            "wb_boards",
+            "wb_create",
+            "wb_open",
+            "wb_save",
+            "wb_load",
+            "wb_diagram",
+            "wb_read",
+            "wb_export",
+        ] {
+            assert!(names.contains(&n), "{n} missing from {names:?}");
+        }
+        assert!(!names.contains(&"wb_join"), "there is no code step here");
+        // Before a board is open, drawing says what to do instead of failing obscurely.
+        let (t, bad) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(bad && t.contains("wb_create"), "{t}");
+        let (t, bad) = tool(&mut b, "wb_create", json!({"name":"first"})).await;
+        assert!(!bad, "{t}");
+        assert!(t.contains("http://127.0.0.1:") && t.contains("/b/"), "{t}");
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(!bad && t.contains("Alpha") && t.contains("Beta"), "{t}");
+        let (t, _) = tool(&mut b, "wb_boards", json!({})).await;
+        assert!(t.contains("first (open)"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_store_is_private_and_ignored_by_git_and_an_existing_ignore_file_is_left_alone() {
+        let root = store_dir("layout");
+        let dirs = Dirs::prepare(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "*\n!.gitignore\n"
+        );
+        for d in ["secrets", "boards", "exports", "assets"] {
+            assert!(root.join(d).is_dir(), "{d}");
+        }
+        let s = start_with(local_cfg(&temp_db("bridge2"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b, "wb_create", json!({"name":"plan"})).await;
+        assert!(!bad, "{t}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&root.join("secrets")), 0o700);
+            assert_eq!(mode(&root.join("secrets/plan.edit")), 0o600);
+        }
+        assert!(root.join("boards/plan.wb.json").is_file());
+        assert!(root.join("index.json").is_file());
+        // A name cannot climb out of the store.
+        let (_, bad) = tool(&mut b, "wb_create", json!({"name":"../x"})).await;
+        assert!(bad);
+        // An ignore file that is already there is the user's: never overwritten.
+        let root2 = store_dir("keepignore");
+        std::fs::create_dir_all(&root2).unwrap();
+        std::fs::write(root2.join(".gitignore"), "mine\n").unwrap();
+        Dirs::prepare(&root2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root2.join(".gitignore")).unwrap(),
+            "mine\n"
+        );
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_board_survives_close_and_relay_restart_and_reloads_identical() {
+        let root = store_dir("survive");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let db = temp_db("bridge3");
+        let s = start_with(local_cfg(&db)).await;
+        let mut b = bridge(&dirs, &s, "claude-one");
+        tool(&mut b, "wb_create", json!({"name":"keep"})).await;
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad && t.contains("keep.wb.json"), "{t}");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/keep.wb.json")).unwrap())
+                .unwrap();
+        assert!(!saved["strokes"].as_array().unwrap().is_empty());
+        s.stop().await;
+        drop(b);
+        // Same database: the same board opens again under the same keys.
+        let s2 = start_with(local_cfg(&db)).await;
+        let mut b2 = bridge(&dirs, &s2, "claude-two");
+        let (t, bad) = tool(&mut b2, "wb_open", json!({"name":"keep"})).await;
+        assert!(!bad, "{t}");
+        let (t, _) = tool(&mut b2, "wb_read", json!({})).await;
+        assert!(t.contains("Alpha") && t.contains("Beta"), "{t}");
+        let (_, bad) = tool(&mut b2, "wb_save", json!({})).await;
+        assert!(!bad);
+        let again: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/keep.wb.json")).unwrap())
+                .unwrap();
+        assert_eq!(again, saved);
+        s2.stop().await;
+        // The database gone: the board file brings it back, identical.
+        let s3 = start_with(local_cfg(&temp_db("bridge3b"))).await;
+        let mut b3 = bridge(&dirs, &s3, "claude-three");
+        let (t, bad) = tool(&mut b3, "wb_open", json!({"name":"keep"})).await;
+        assert!(!bad, "{t}");
+        let (t, _) = tool(&mut b3, "wb_read", json!({})).await;
+        assert!(t.contains("Alpha") && t.contains("Beta"), "{t}");
+        let (_, bad) = tool(&mut b3, "wb_save", json!({})).await;
+        assert!(!bad);
+        let third: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/keep.wb.json")).unwrap())
+                .unwrap();
+        assert_eq!(third, saved);
+        s3.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_is_saved_after_the_quiet_period_and_an_export_lands_in_exports() {
+        let root = store_dir("export");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge4"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"pic"})).await;
+        let empty = std::fs::read(root.join("boards/pic.wb.json")).unwrap();
+        tool(&mut b, "wb_diagram", draw()).await;
+        b.tick().await;
+        assert_eq!(
+            std::fs::read(root.join("boards/pic.wb.json")).unwrap(),
+            empty,
+            "not before the quiet period"
+        );
+        tokio::time::sleep(wb_relay::bridge::DEBOUNCE + Duration::from_millis(200)).await;
+        b.tick().await;
+        assert_ne!(
+            std::fs::read(root.join("boards/pic.wb.json")).unwrap(),
+            empty,
+            "after it"
+        );
+        let (t, bad) = tool(&mut b, "wb_export", json!({})).await;
+        assert!(!bad && t.contains("<svg"), "{t}");
+        let files: Vec<String> = std::fs::read_dir(root.join("exports"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            files
+                .iter()
+                .any(|f| f.starts_with("pic-") && f.ends_with(".svg")),
+            "{files:?}"
+        );
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_bridge_joins_the_same_board_with_its_own_name_and_sees_the_first_ones_drawing(
+    ) {
+        let root = store_dir("two");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge5"))).await;
+        let mut one = bridge(&dirs, &s, "claude-one");
+        let mut two = bridge(&dirs, &s, "claude-two");
+        tool(&mut one, "wb_create", json!({"name":"shared"})).await;
+        let (t, bad) = tool(&mut one, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut two, "wb_open", json!({"name":"shared"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut two, "wb_read", json!({})).await;
+        assert!(!bad && t.contains("Alpha"), "{t}");
+        let (t, bad) = tool(
+            &mut two,
+            "wb_diagram",
+            json!({"nodes":[{"name":"c","text":"Gamma"}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (t, _) = tool(&mut one, "wb_read", json!({})).await;
+        assert!(t.contains("Gamma"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn local_routes_and_mcp_refuse_a_browser_from_elsewhere_and_a_foreign_host() {
+        let s = start_with(local_cfg(&temp_db("bridge6"))).await;
+        let run = format!("x-wb-run: {RUN_KEY}\r\n");
+        let q = json!({"edit":"x"}).to_string();
+        let (st, _) = raw(
+            &s.addr,
+            "POST",
+            "/local/dump",
+            "127.0.0.1",
+            &format!("{run}Origin: https://evil.example\r\n"),
+            &q,
+        )
+        .await;
+        assert_eq!(st, 403);
+        let (st, _) = raw(&s.addr, "POST", "/local/dump", "evil.example", &run, &q).await;
+        assert_eq!(st, 403);
+        let (st, _) = raw(
+            &s.addr,
+            "POST",
+            "/mcp",
+            "127.0.0.1",
+            "Origin: https://evil.example\r\n",
+            "{}",
+        )
+        .await;
+        assert_ne!(st, 200);
+        s.stop().await;
+    }
+
+    #[test]
+    fn a_non_loopback_bind_is_refused() {
+        for bad in ["0.0.0.0:8787", "192.0.2.1:1", "[::]:1"] {
+            assert!(
+                wb_relay::local::check_bind(&bad.parse().unwrap()).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(wb_relay::local::check_bind(&"127.0.0.1:0".parse().unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn local_gate_refuses_bad_keys_malformed_hosts_oversize_bodies_and_never_echoes_the_key()
+    {
+        let s = start_with(local_cfg(&temp_db("bridge7"))).await;
+        let run = format!("x-wb-run: {RUN_KEY}\r\n");
+        let q = json!({"edit":"x"}).to_string();
+        // G2: a wrong or empty key.
+        for h in ["x-wb-run: nope\r\n", "x-wb-run: \r\n", ""] {
+            let (st, b) = raw(&s.addr, "POST", "/local/dump", "127.0.0.1", h, &q).await;
+            assert_eq!(st, 403, "{h}");
+            assert!(!b.contains(RUN_KEY));
+        }
+        // Malformed Host headers are not loopback.
+        for host in [
+            "127.0.0.1:garbage",
+            "[::1]evil.example",
+            "[::1",
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+        ] {
+            let (st, _) = raw(&s.addr, "POST", "/local/dump", host, &run, &q).await;
+            assert_eq!(st, 403, "{host}");
+        }
+        // G4: a body far over the limit is refused.
+        let big = "x".repeat(1 << 20);
+        let (st, b) = raw(&s.addr, "POST", "/local/dump", "127.0.0.1", &run, &big).await;
+        assert!(st == 413 || st == 400 || st == 403, "{st}");
+        assert!(!b.contains(RUN_KEY));
+        // DNS rebinding: a board cannot be made, nor a socket opened, under a foreign Host.
+        let (st, _) = raw(&s.addr, "POST", "/api/boards", "evil.example", "", "").await;
+        assert_eq!(st, 403);
+        // G3: a bad document leaves a board as it was.
+        let (st, b) = raw(
+            &s.addr,
+            "POST",
+            "/local/import",
+            "127.0.0.1",
+            &run,
+            "{\"format\":\"wb-board/1\",\"strokes\":7}",
+        )
+        .await;
+        assert_eq!(st, 400, "{b}");
+        s.stop().await;
+    }
+}
