@@ -49,6 +49,8 @@ use crate::view::{Grid, View, V, WW, WX, WY};
 
 /// How long a ping from someone else lights the people button.
 const NUDGE_MS: i32 = 20_000;
+/// How long another person's pointer stays after it last moved.
+const CURSOR_MS: f64 = 3000.0;
 /// A-250: where a chosen diagram waits (as board JSON) for the board made for it to open.
 const IMPORT_KEY: &str = "wb.import.";
 
@@ -493,6 +495,11 @@ pub struct Page {
     shelf: Vec<ShelfEntry>,
     previews: HashMap<i64, HtmlCanvasElement>,
     pings: Vec<Rc<Ping>>,
+    /// Other people's pointers: layer, board point, when it came. Never stored; one is
+    /// shown for `CURSOR_MS` after its last move.
+    cursors: Vec<(Layer, f64, f64, f64)>,
+    /// When my own pointer was last sent.
+    cursor_sent: f64,
     last_ping: HashMap<Option<Layer>, Rc<Ping>>,
     nudge: Option<Rc<Ping>>,
     nudge_timer: i32,
@@ -554,6 +561,10 @@ impl Page {
                     if (text.starts_with(r#"{"t":"adm""#) || text.starts_with(r#"{"t":"ag"#))
                         && agent_in(&text)
                     {
+                        return;
+                    }
+                    if text.starts_with(r#"{"t":"cu""#) {
+                        a.page.cursor_in(&text);
                         return;
                     }
                     let App { conn, inp, page } = a;
@@ -625,6 +636,8 @@ impl Page {
             shelf: vec![],
             previews: HashMap::new(),
             pings: vec![],
+            cursors: vec![],
+            cursor_sent: 0.0,
             last_ping: HashMap::new(),
             nudge: None,
             nudge_timer: 0,
@@ -1031,6 +1044,7 @@ impl Page {
             s.l.is_some_and(|l| hidden.contains(&l))
         });
         self.draw_pings();
+        self.draw_cursors();
         self.draw_overlay();
     }
 
@@ -1129,6 +1143,92 @@ impl Page {
             if render::draw_live(&mut lctx, &mut bctx, &mut ictx, s, bw, h) {
                 erasing.insert(id.to_string());
             }
+        }
+    }
+
+    /// A `cu` frame: remember the pointer and draw it, then draw again when it is stale.
+    fn cursor_in(&mut self, text: &str) {
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        let (Some(l), Some(x), Some(y)) = (m["l"].as_i64(), m["x"].as_f64(), m["y"].as_f64())
+        else {
+            return;
+        };
+        if Some(l) == self.me || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let t = now();
+        self.cursors.retain(|c| c.0 != l && t - c.3 <= CURSOR_MS);
+        self.cursors.push((l, x, y, t));
+        self.cursors.truncate(32);
+        self.live_redraw();
+        timeout(CURSOR_MS as i32 + 50, || {
+            with(|a| {
+                let t = now();
+                let p = &mut a.page;
+                let n = p.cursors.len();
+                p.cursors.retain(|c| t - c.3 <= CURSOR_MS);
+                if p.cursors.len() != n {
+                    p.live_redraw();
+                }
+            });
+        });
+    }
+
+    /// Send my pointer as a `cu`, at most every 60 ms.
+    fn cursor_out(&mut self, cx: f64, cy: f64) {
+        let t = now();
+        if t - self.cursor_sent < 60.0 {
+            return;
+        }
+        self.cursor_sent = t;
+        let (rx, ry) = self.rect();
+        let (x, y) = self.view.board_point(cx - rx, cy - ry);
+        net::Host::sock_send(self, format!(r#"{{"t":"cu","x":{x:.4},"y":{y:.4}}}"#));
+    }
+
+    fn draw_cursors(&self) {
+        if self.cursors.is_empty() {
+            return;
+        }
+        let t = now();
+        let ctx = &self.d.lctx;
+        let u = 1.0 / self.view.zoom;
+        let bw = self.view.bw;
+        for &(l, x, y, t0) in &self.cursors {
+            if t - t0 > CURSOR_MS || self.is_hidden_layer(Some(l)) {
+                continue;
+            }
+            let c = self.layer_c(Some(l)).unwrap_or_else(|| PING_COLOR.into());
+            let (px, py) = (x * bw, y * bw);
+            ctx.save();
+            let _ = ctx.set_global_composite_operation("source-over");
+            ctx.set_global_alpha(if t - t0 > CURSOR_MS - 600.0 {
+                0.45
+            } else {
+                1.0
+            });
+            ctx.set_fill_style_str(&c);
+            ctx.set_stroke_style_str("#fff");
+            ctx.set_line_width(1.5 * u);
+            ctx.begin_path();
+            ctx.move_to(px, py);
+            ctx.line_to(px + 4.0 * u, py + 16.0 * u);
+            ctx.line_to(px + 8.5 * u, py + 11.5 * u);
+            ctx.line_to(px + 15.0 * u, py + 11.0 * u);
+            ctx.close_path();
+            ctx.fill();
+            ctx.stroke();
+            let name = self.name_of(Some(l));
+            ctx.set_font(&format!("600 {}px {}", 12.0 * u, FONT));
+            ctx.set_text_align("left");
+            ctx.set_text_baseline("top");
+            let w = ctx.measure_text(&name).map_or(40.0 * u, |m| m.width());
+            ctx.fill_rect(px + 14.0 * u, py + 14.0 * u, w + 8.0 * u, 17.0 * u);
+            ctx.set_fill_style_str("#fff");
+            let _ = ctx.fill_text(&name, px + 18.0 * u, py + 16.0 * u);
+            ctx.restore();
         }
     }
 
@@ -3486,6 +3586,7 @@ fn wire(page: &Page) {
             let App { inp, page, .. } = a;
             inp.moved(page, &ptr, &co);
             eraser_ring(page, Some(&ptr));
+            page.cursor_out(ptr.x, ptr.y);
         });
     });
     listen(live, "pointerleave", |e| {

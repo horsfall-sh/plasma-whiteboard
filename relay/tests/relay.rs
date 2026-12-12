@@ -1309,6 +1309,38 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
 }
 
 #[tokio::test]
+async fn a_cursor_reaches_the_others_only_and_is_not_stored() {
+    let s = start(&temp_db("cursor")).await;
+    let (edit, view) = new_board(&s.addr).await;
+    let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+    let (mut b, _, _) = Client::join(&s.addr, &edit, Some(WHO_B)).await;
+    a.expect("l").await;
+    let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
+
+    a.send(json!({"t": "cu", "x": 0.25, "y": 0.5})).await;
+    for c in [&mut b, &mut v] {
+        let m = c.expect("cu").await;
+        assert_eq!(
+            (m["l"].as_u64(), m["x"].as_f64(), m["y"].as_f64()),
+            (Some(1), Some(0.25), Some(0.5))
+        );
+    }
+    // Never to the sender; a second one inside 50 ms is dropped; a viewer's is ignored.
+    a.send(json!({"t": "cu", "x": 0.3, "y": 0.5})).await;
+    v.send(json!({"t": "cu", "x": 0.3, "y": 0.5})).await;
+    a.quiet().await;
+    b.quiet().await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    a.send(json!({"t": "cu", "x": 1e30, "y": 0.5})).await;
+    a.send(json!({"t": "cu", "x": "no", "y": 0.5})).await;
+    b.quiet().await;
+
+    let (_c, _, strokes) = Client::join(&s.addr, &view, None).await;
+    assert!(strokes.is_empty());
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn presence_lists_the_layers_that_are_connected() {
     let s = start(&temp_db("online")).await;
     let (edit, _) = new_board(&s.addr).await;

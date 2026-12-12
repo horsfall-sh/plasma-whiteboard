@@ -39,6 +39,7 @@ pub const MAX_SHELF: usize = 5;
 /// An attention ping is a rough circle, not a drawing.
 const MAX_PING_POINTS: usize = 300;
 const PING_EVERY: Duration = Duration::from_secs(2);
+const CURSOR_EVERY: Duration = Duration::from_millis(50);
 const SNAPSHOT_CHUNK: usize = 200;
 
 /// A message on its way to the board's connections.
@@ -116,6 +117,10 @@ pub enum In {
     /// never stored.
     #[serde(rename = "pg")]
     Ping { pts: Vec<f32> },
+    /// Where my pointer is, in board units: shown to the others for a moment, never
+    /// stored, at most 20 a second.
+    #[serde(rename = "cu")]
+    Cursor { x: f32, y: f32 },
     /// Several `s` and `u` from one edit (a move of a selection, a group, an ungroup),
     /// applied together or not at all, and undone in one step by the page.
     #[serde(rename = "x")]
@@ -165,6 +170,8 @@ struct Layer {
     /// Connections open on this layer now.
     on: u32,
     pinged: Option<Instant>,
+    /// When this contributor's pointer was last passed on (`cu`).
+    cursed: Option<Instant>,
 }
 
 struct Live {
@@ -865,6 +872,7 @@ impl Room {
                 name: None,
                 on: 0,
                 pinged: None,
+                cursed: None,
             })
             .collect();
         let (tx, _) = broadcast::channel(256);
@@ -1271,6 +1279,7 @@ impl Room {
                     name: None,
                     on: 1,
                     pinged: None,
+                    cursed: None,
                 });
             }
             Seat::Reclaim(i) => {
@@ -1289,6 +1298,7 @@ impl Room {
                     name: None,
                     on: 1,
                     pinged: None,
+                    cursed: None,
                 };
             }
             Seat::Full => role = Role::View,
@@ -1527,6 +1537,25 @@ impl Room {
                     peer.layer,
                     pts_json(&pts)
                 ));
+            }
+            In::Cursor { x, y } => {
+                if !x.is_finite() || !y.is_finite() || x.abs() > 1.0e6 || y.abs() > 1.0e6 {
+                    return;
+                }
+                let now = Instant::now();
+                let Some(l) = st.layers.iter_mut().find(|l| l.n == peer.layer) else {
+                    return;
+                };
+                if l.cursed
+                    .is_some_and(|t| now.duration_since(t) < CURSOR_EVERY)
+                {
+                    return;
+                }
+                l.cursed = Some(now);
+                self.others(
+                    conn,
+                    format!(r#"{{"t":"cu","l":{},"x":{x:.4},"y":{y:.4}}}"#, peer.layer),
+                );
             }
             In::Begin { id, c, w } => {
                 if !valid_id(&id) || !valid_color(&c) || !valid_width(w) {
