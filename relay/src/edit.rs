@@ -688,6 +688,19 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_given_at_creation_stores_a_label_colour_and_the_setting_can_turn_it_off() {
+        let ops = json!([{"op":"add_shape","name":"b","x":0.5,"y":0.5,"text":"B","style":{"fill":"blue"}},
+            {"op":"add_shape","name":"r","x":0.5,"y":0.7,"text":"R","fill":"red"},
+            {"op":"add_shape","name":"p","x":0.5,"y":0.9,"fill":"purple"}]);
+        let p = plan(&mine(), &ops, "n", &Last::default(), true).unwrap();
+        for f in &p.frames {
+            assert_eq!(f["sh"]["tc"], "#ffffff", "{f}");
+        }
+        let p = plan(&mine(), &ops, "n", &Last::default(), false).unwrap();
+        assert!(p.frames.iter().all(|f| f["sh"].get("tc").is_none()));
+    }
+
+    #[test]
     fn an_edit_of_ones_own_item_plans_the_swap() {
         let p = run(json!([{"op":"move","id":"a1","dx":0.1}])).unwrap();
         assert_eq!(p.undo, vec!["a1".to_string()]);

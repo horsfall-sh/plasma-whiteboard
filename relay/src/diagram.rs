@@ -352,6 +352,17 @@ mod tests {
     }
 
     #[test]
+    fn a_node_fill_stores_a_label_colour_unless_the_setting_is_off() {
+        let v = json!({"nodes":[{"name":"a","text":"A","style":{"fill":"blue"}},
+            {"name":"b","text":"B","style":{"fill":"light-blue"}}]});
+        let f = frames(v.clone());
+        assert_eq!(shape(&f, "a")["sh"]["tc"], "#ffffff");
+        assert_eq!(shape(&f, "b")["sh"]["tc"], "#1f2937");
+        let off = layout(&v, "t", false).unwrap().frames;
+        assert!(shape(&off, "a")["sh"].get("tc").is_none());
+    }
+
+    #[test]
     fn layers_follow_the_edges_left_to_right() {
         let f = frames(json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],
             "edges":[{"from":"a","to":"b"},{"from":"b","to":"c"}]}));

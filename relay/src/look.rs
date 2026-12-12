@@ -521,8 +521,14 @@ mod tests {
             assert!(v["sh"]["tc"].is_string(), "{name}");
         }
         // dark text on light, light on dark, an explicit colour wins, no fill clears
-        assert_eq!(wb_page::colour::label_colour("#dbeafe", 1.0).unwrap().0, INK);
-        assert_eq!(wb_page::colour::label_colour("#1f2937", 1.0).unwrap().0, "#ffffff");
+        assert_eq!(
+            wb_page::colour::label_colour("#dbeafe", 1.0).unwrap().0,
+            INK
+        );
+        assert_eq!(
+            wb_page::colour::label_colour("#1f2937", 1.0).unwrap().0,
+            "#ffffff"
+        );
         let mut v = json!({"c":INK,"w":LINE_W,"sh":{"k":"rect","n":"a","f":false}});
         let st = requested(&json!({"fill":"blue","text_color":"red"})).unwrap();
         apply(&mut v, &st).unwrap();
@@ -533,7 +539,10 @@ mod tests {
         contrast(&mut v, &st);
         assert!(v["sh"].get("tc").is_none());
         // a faint dark fill reads as light: the opacity counts
-        assert_eq!(wb_page::colour::label_colour("#1f2937", 0.1).unwrap().0, INK);
+        assert_eq!(
+            wb_page::colour::label_colour("#1f2937", 0.1).unwrap().0,
+            INK
+        );
     }
 
     #[test]

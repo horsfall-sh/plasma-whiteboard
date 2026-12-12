@@ -123,6 +123,23 @@ impl Dirs {
     fn board_file(&self, name: &str) -> PathBuf {
         self.boards.join(format!("{name}.wb.json"))
     }
+    /// The agent's own identity on a board, kept across relay and bridge restarts so the MCP
+    /// still owns what it drew before. Made on first use, owner-only like the edit key.
+    pub fn agent_secret(&self, name: &str) -> io::Result<String> {
+        let f = self.secrets.join(format!("{name}.agent"));
+        if let Ok(s) = std::fs::read_to_string(&f) {
+            let s = s.trim();
+            if s.len() >= 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Ok(s.to_string());
+            }
+        }
+        let s = format!("{}{}", keys::random_key(), keys::random_key());
+        write_private(&f, s.as_bytes())?;
+        Ok(s)
+    }
     fn key_file(&self, name: &str) -> PathBuf {
         self.secrets.join(format!("{name}.edit"))
     }
@@ -540,7 +557,7 @@ impl Bridge {
     }
 
     async fn sign_in(&mut self, name: &str, edit: String) -> Result<String, String> {
-        let secret = format!("{}{}", keys::random_key(), keys::random_key());
+        let secret = self.dirs.agent_secret(name).map_err(|e| e.to_string())?;
         self.admit(&edit, &secret).await?;
         let link = self.link(&edit);
         self.cur = Some(Cur {
@@ -875,4 +892,23 @@ async fn run_stdio(mut b: Bridge) {
         }
     }
     b.finish().await;
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_keeps_one_identity_per_board_across_restarts() {
+        let root = std::env::temp_dir().join(format!("wb-ident-{}", keys::random_key()));
+        let a = Dirs::prepare(&root).unwrap().agent_secret("one").unwrap();
+        // a new bridge on the same data dir is the same agent, on the same board
+        let again = Dirs::prepare(&root).unwrap().agent_secret("one").unwrap();
+        assert_eq!(a, again);
+        assert_ne!(
+            a,
+            Dirs::prepare(&root).unwrap().agent_secret("two").unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
