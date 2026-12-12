@@ -317,7 +317,7 @@ pub enum NoJoin {
 
 pub struct Room {
     pub board: i64,
-    tx: broadcast::Sender<Out>,
+    pub(crate) tx: broadcast::Sender<Out>,
     link: Arc<Link>,
     mem: Arc<Memory>,
     /// Set while a build of the snapshot is alive that the room's weight counts.
@@ -1018,6 +1018,10 @@ impl Room {
             .iter()
             .filter_map(|f| f.get("id").and_then(|i| i.as_str()).map(String::from))
             .collect();
+        let at = frames.last().and_then(|f| {
+            let p = f.get("pts")?.as_array()?;
+            Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?))
+        });
         let taken = {
             let st = self.st.lock().unwrap();
             frames.iter().any(|f| {
@@ -1045,6 +1049,13 @@ impl Room {
                     .any(|s| &s.id == id && s.state == LIVE && s.layer == peer_layer)
             });
             if drawn {
+                // Claude's pointer, at the last thing it drew, for the page to show for a moment.
+                if let Some((x, y)) = at.filter(|(x, y)| x.abs() < 1.0e6 && y.abs() < 1.0e6) {
+                    self.others(
+                        conn,
+                        format!(r#"{{"t":"cu","l":{peer_layer},"x":{x:.4},"y":{y:.4}}}"#),
+                    );
+                }
                 Ok(ids)
             } else {
                 Err("the board refused the drawing")

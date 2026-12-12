@@ -360,6 +360,7 @@ mod tests {
         let c = read(Some(secret));
         assert_eq!(c["changes"]["added"], json!(["b2"]));
         // The agent draws a diagram: it lands whole, on its own layer, and the next read shows it.
+        let mut heard = room.tx.subscribe();
         let d = rpc(
             "wb_diagram",
             json!({"nodes":[{"name":"app"},{"name":"store","shape":"cylinder"}],
@@ -367,6 +368,14 @@ mod tests {
             Some(secret),
         );
         assert_eq!(d["result"]["isError"], false, "{d}");
+        // ... and its pointer is passed on once, to everyone, at what it drew last.
+        let mut cursors = 0;
+        while let Ok(o) = heard.try_recv() {
+            if o.text.as_str().starts_with(r#"{"t":"cu","l":"#) {
+                cursors += 1;
+            }
+        }
+        assert_eq!(cursors, 1);
         let c = read(Some(secret));
         let added = c["changes"]["added"].as_array().unwrap().len();
         assert_eq!(
