@@ -7171,4 +7171,42 @@ mod tests {
         assert!(i.restyle_sel(&mut h, "route", "straight"));
         assert_eq!(last_line(&h).st.rt, None);
     }
+
+    #[test]
+    fn restyling_or_undoing_a_box_a_routed_arrow_passes_keeps_the_arrow_routed() {
+        use crate::route::RouteKind;
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        h.pen.style.rt = Some(RouteKind::Curve);
+        h.pen.tool = Tool::Line;
+        // box 3 to box 1, round box 2
+        drag(&mut h, &mut i, (x + 0.45, y + 0.09), (x + 0.05, y + 0.09));
+        let ln = last_line(&h);
+        let Some(Shape::Line { a, b, .. }) = &ln.sh else {
+            unreachable!()
+        };
+        assert!(a.is_some() && b.is_some(), "attached at both ends");
+        h.pen.tool = Tool::Select;
+        let mid = [x + 0.2, y, x + 0.3, y + 0.1];
+        let routed = |h: &mut Rec| {
+            let ln = h
+                .board
+                .strokes
+                .iter()
+                .rev()
+                .find(|s| s.st.rt.is_some())
+                .expect("the routed arrow keeps its style")
+                .clone();
+            assert_eq!(ln.st.rt, Some(RouteKind::Curve));
+            assert!(!path_enters(h, &ln, mid), "clear of box 2");
+        };
+        routed(&mut h);
+        click(&mut h, &mut i, x + 0.22, y + 0.02, false);
+        assert!(i.restyle_sel(&mut h, "fs", "XL"));
+        assert!(i.restyle_sel(&mut h, "fill", "#dbeafe"));
+        routed(&mut h);
+        i.undo(&mut h);
+        i.undo(&mut h);
+        routed(&mut h);
+    }
 }

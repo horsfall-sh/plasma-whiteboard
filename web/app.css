@@ -367,3 +367,11 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 /* checkbox toggles read as checkboxes in every menu (S2-5) */
 .menu button[role="menuitemcheckbox"]::after { content: "\2610"; margin-left: auto; padding-left: 10px; flex: none; }
 .menu button[role="menuitemcheckbox"][aria-checked="true"]::after { content: "\2611"; }
+
+/* the T menu: rows, not one tall column (S2-7 polish) */
+#textMenu { width: 252px; }
+#textMenu .sw-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0; }
+#textMenu .sw-row button { min-height: 30px; min-width: 30px; padding: 0 8px; justify-content: center; flex: 0 0 auto; }
+#textMenu #boldBtn, #textMenu #italicBtn { display: inline-flex; width: 48%; }
+#textMenu .sw-row button.sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw) !important; border: 2px solid #4b5563; border-radius: 50%; }
+#textMenu #tcAutoBtn { margin-left: auto; }

@@ -902,11 +902,12 @@ impl Page {
         // A box with lines on it moves them; a line drawn under others may hop under theirs:
         // either repaints more than the one item, so the whole base redraws.
         let wide = match &s.sh {
-            Some(Shape::Box { n, .. }) => self
-                .board
-                .strokes
-                .iter()
-                .any(|o| o.sh.as_ref().is_some_and(|x| x.is_line() && x.touches(n))),
+            // an automatic route (S2-5) goes round every shape, so a box that appears, such as
+            // the new copy of one that was restyled, can change any routed line
+            Some(Shape::Box { n, .. }) => self.board.strokes.iter().any(|o| {
+                o.sh.as_ref()
+                    .is_some_and(|x| x.is_line() && (x.touches(n) || o.st.rt.is_some()))
+            }),
             Some(Shape::Line { .. }) => true,
             None => false,
         };
@@ -3215,6 +3216,18 @@ impl App {
 
     /// `boot`.
     fn boot(&mut self) {
+        // the page's style-src refuses inline style attributes, so the menu swatches take their
+        // colour from their data-val here
+        if let Ok(all) = doc().query_selector_all("button.sw[data-val]") {
+            for i in 0..all.length() {
+                if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<HtmlElement>().ok()) {
+                    let v = b.get_attribute("data-val").unwrap_or_default();
+                    if v.starts_with('#') {
+                        css(&b, "--sw", &v);
+                    }
+                }
+            }
+        }
         self.page.layout();
         let path = win().location().pathname().unwrap_or_default();
         match local::route(&path) {
