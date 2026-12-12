@@ -1,6 +1,7 @@
 //! Whiteboard relay: serves the page, makes boards, and relays strokes between
 //! the browsers on a board. See PROTOCOL.md for the wire contract.
 
+pub mod agent;
 pub mod db;
 pub mod keys;
 pub mod limits;
