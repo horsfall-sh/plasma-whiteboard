@@ -253,11 +253,12 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
                 .fold(0.0, f64::max)
         })
         .collect();
+    let along: Vec<f64> = nodes
+        .iter()
+        .map(|n| if right { n.h } else { n.w })
+        .collect();
     let span = |c: &Vec<usize>| -> f64 {
-        c.iter()
-            .map(|&i| if right { nodes[i].h } else { nodes[i].w })
-            .sum::<f64>()
-            + GAP_NODE * (c.len().saturating_sub(1)) as f64
+        c.iter().map(|&i| along[i]).sum::<f64>() + GAP_NODE * (c.len().saturating_sub(1)) as f64
     };
     let longest = cols.iter().map(span).fold(0.0, f64::max);
     let mut pos = 0.0;
