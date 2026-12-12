@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.12 (A-249, the grey tab beside a dropdown)
+
+- With a dropdown open on a phone, the page-turn buttons (`.pg`: 34x64 dark tabs at the edges and top centre) showed beside or behind it as a stray grey tab. Opening any menu now sets `menu-open` on the body, and `body.menu-open .pg` is hidden and takes no touch. Closing the menu brings them back.
+- A page test checks the CSS rule, that `open_menu` sets and clears the class, and that the buttons are `.pg`. It reads markup, CSS and source text, not a rendered page, so the look on a phone still needs a live view.
+- `RELEASE` and the About panel are 0.5.12.
+
 ## v0.5.11 (A-249, menu divider)
 
 - The divider between a menu's choices and its modifiers (Shapes | Filled, Line style | Ripple, Grid | Select what I draw) was only a 4 px margin, so it showed as empty space. Each is now a real 1 px grey rule (`hr.msep`). A page-level test fails if the element or its visible styling is missing.

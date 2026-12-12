@@ -1579,6 +1579,8 @@ impl Page {
 
     /// Shows one of the toolbar's menus under its button, or none.
     fn open_menu(&mut self, m: Option<&str>) {
+        // A-249: an open dropdown hides the page-turn buttons (CSS: `body.menu-open .pg`).
+        toggle(&self.d.body, "menu-open", m.is_some());
         if m == Some("colorMenu") {
             // the dropdown opens on its list: the picker waits behind "New colour"
             set_hidden("colorPicker", true);

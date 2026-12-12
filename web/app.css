@@ -31,6 +31,8 @@ body.grid #paper {
   touch-action: manipulation;
 }
 .pg:hover { background: rgba(35,38,43,.92); }
+/* A-249: while a dropdown is open the page-turn buttons are out of the way, not a grey tab beside it. */
+body.menu-open .pg { visibility: hidden; pointer-events: none; }
 #pgL { left: 6px; top: 50%; margin-top: -32px; }
 #pgR { right: 6px; top: 50%; margin-top: -32px; }
 #pgU { left: 50%; top: 60px; margin-left: -17px; transform: rotate(90deg); }

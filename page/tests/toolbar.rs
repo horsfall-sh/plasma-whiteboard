@@ -731,3 +731,39 @@ fn the_menu_divider_is_a_drawn_line_not_a_gap() {
         "the gap-only rule is gone"
     );
 }
+
+/// A-249: an open dropdown hides the page-turn buttons, so no grey tab shows beside it.
+/// Text-level: the markup, the CSS rule and the source that sets the class. Not a rendered page.
+#[test]
+fn an_open_menu_hides_the_page_turn_buttons() {
+    const SRC: &str = include_str!("../src/web.rs");
+    for id in ["pgL", "pgR", "pgU", "pgD"] {
+        let tag = block(
+            &format!("<button type=\"button\" class=\"pg\" id=\"{id}\""),
+            ">",
+        );
+        assert!(tag.contains("class=\"pg\""), "{id} is not a .pg button");
+    }
+    let rule = CSS
+        .lines()
+        .find(|l| l.trim_start().starts_with("body.menu-open .pg"))
+        .expect("no `body.menu-open .pg` rule");
+    assert!(
+        rule.contains("visibility: hidden"),
+        "the rule does not hide: {rule}"
+    );
+    assert!(
+        rule.contains("pointer-events: none"),
+        "the rule still takes touches: {rule}"
+    );
+    // the class follows the menu: set when one opens, cleared when none is open
+    let f = SRC.find("fn open_menu").expect("open_menu is missing");
+    let body = &SRC[f..SRC[f..].find("\n    }\n").map_or(SRC.len(), |j| f + j)];
+    assert!(
+        body.contains("\"menu-open\", m.is_some()"),
+        "open_menu does not tie menu-open to whether a menu is open"
+    );
+    // set_hidden on the edge buttons must not be the only thing hiding them: the hidden attribute is
+    // the page-edge logic, so the rule uses a class, not [hidden]
+    assert!(!rule.contains("[hidden]"));
+}
