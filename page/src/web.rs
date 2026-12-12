@@ -2148,7 +2148,7 @@ impl Page {
     }
 
     fn not_connected(&mut self) -> bool {
-        if !self.is_local && !(self.online && self.ready) {
+        if !(self.is_local || self.online && self.ready) {
             self.show_toast("Not connected. Try again in a moment.", None, 0);
             return true;
         }
@@ -3502,7 +3502,7 @@ fn wire(page: &Page) {
                         .filter(|p| up && p.kind != Kind::Touch)
                         .map(|p| Ptr {
                             buttons: 0,
-                            ..p.clone()
+                            ..*p
                         })
                         .as_ref(),
                 );
