@@ -15,7 +15,7 @@ use crate::guides::{self, Guide};
 use crate::model::Board;
 use crate::proto::{Item, Layer, Out};
 use crate::shape::{self, Anchor, BoxKind, Heads, Hover, Node, Scene, Shape, Style};
-use crate::view::{clamp, js_round, View, MAX_ZOOM, WH, WY};
+use crate::view::{clamp, js_round, View, MAX_ZOOM, WH, WW, WX, WY};
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
@@ -1107,11 +1107,14 @@ impl Input {
     }
 
     /// A-250: put the items of an imported diagram on the board as mine, one frame each, so a
-    /// refusal of one leaves the rest. Each is a step the person can undo.
-    pub fn add_items(&mut self, h: &mut impl Host, items: Vec<Item>) {
+    /// refusal of one leaves the rest. Each is a step the person can undo. Nothing is sent here:
+    /// the ids come back in order for `Conn::upload`, which sends them in bites the relay's rate
+    /// limit allows (v0.5.7: a 600-item import used to trip the limit and drop the socket).
+    pub fn add_items(&mut self, h: &mut impl Host, items: Vec<Item>) -> Vec<String> {
         let me = h.pen().me;
+        let mut ids = Vec::new();
         if me.is_none() {
-            return;
+            return ids;
         }
         for mut f in items {
             f.l = me;
@@ -1119,10 +1122,9 @@ impl Input {
             h.insert_stroke(f.clone());
             h.board().pending.insert(f.id.clone(), f.clone());
             h.mine().push(f.id.clone());
-            if online_ready(h) {
-                h.send(out_of(&f));
-            }
+            ids.push(f.id.clone());
         }
+        ids
     }
 
     /// `textAt`: a tap with the text tool edits my text under it, or starts a new one there.
@@ -2429,7 +2431,7 @@ impl Input {
             })
             .map(|(i, _)| i)
             .unwrap_or(0);
-        bends.insert(at, (r5(clamp(x, 0.0, 1.0)), r5(clamp(y, WY, WY + WH))));
+        bends.insert(at, (r5(clamp(x, WX, WX + WW)), r5(clamp(y, WY, WY + WH))));
         let nl = Self::with_bends(h, &ln, bends);
         self.replace_sel(h, vec![ln], vec![nl]);
     }
@@ -2656,7 +2658,7 @@ impl Input {
                 }
             }
             Gest::BendNode { old, idx, at, .. } => {
-                *at = (clamp(x, 0.0, 1.0), clamp(y, WY, WY + WH));
+                *at = (clamp(x, WX, WX + WW), clamp(y, WY, WY + WH));
                 let seg = h.scene().seg(&old.id).map(|s| (s.p, s.bends.clone(), s.h));
                 match seg {
                     Some((p, mut bends, heads)) => {
@@ -2999,7 +3001,10 @@ impl Input {
                 if moved {
                     bends[idx] = (r5(at.0), r5(at.1));
                     let nl = Self::with_bends(h, &old, bends);
+                    let nid = nl.id.clone();
                     self.replace_sel(h, vec![old], vec![nl]);
+                    // the line has a new id now: Delete right after the drag still means this node
+                    self.node_pick = Some((nid, idx));
                 }
             }
             return self.show_sel(h, Overlay::default());
@@ -4651,6 +4656,31 @@ mod tests {
             "Delete took the node, not the line"
         );
         assert_eq!(i.sel.len(), 1);
+    }
+
+    /// v0.5.7: Delete right after a drag still takes the node out, not the whole line (the drag
+    /// gives the line a new id; the picked node followed the old one).
+    #[test]
+    fn delete_after_dragging_a_bend_node_takes_the_node_not_the_line() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        click(&mut h, &mut i, x + 0.2, y, false);
+        assert_eq!(line_bends(&h).len(), 1);
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        i.key(&mut h, Key::Delete);
+        assert!(line_bends(&h).is_empty(), "the node went, the line stays");
+        assert_eq!(i.sel.len(), 1);
+    }
+
+    /// v0.5.7: a bend node may sit anywhere on the board (x -1..2), not only on the middle page.
+    #[test]
+    fn a_bend_node_can_be_dragged_past_the_middle_page() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        click(&mut h, &mut i, x + 0.2, y, false);
+        drag(&mut h, &mut i, (x + 0.2, y), (1.5, y));
+        let b = line_bends(&h);
+        assert!(b[0].0 > 1.2, "{b:?}");
     }
 
     /// A-251: a double-click on a node removes it.

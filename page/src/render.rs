@@ -21,6 +21,7 @@ use crate::proto::Item;
 use crate::shape::{self, Scene};
 use crate::view::{View, V};
 use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Milliseconds a frame spends redrawing finished items (`REDRAW_BUDGET_MS`).
@@ -414,6 +415,7 @@ impl Redraw {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Surface for CanvasRenderingContext2d {
     fn set_matrix(&mut self, m: [f64; 6]) {
         let _ = CanvasRenderingContext2d::set_transform(self, m[0], m[1], m[2], m[3], m[4], m[5]);
@@ -496,6 +498,7 @@ impl Surface for CanvasRenderingContext2d {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// The end of a buffered redraw: the spare canvas, pixel for pixel, onto the wiped base.
 pub fn blit(base: &CanvasRenderingContext2d, spare: &HtmlCanvasElement) {
     // a clone of the handle (the same context), only because wipe() takes &mut self

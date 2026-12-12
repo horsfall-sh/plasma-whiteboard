@@ -486,6 +486,9 @@ pub struct Page {
     outbox: Vec<Out>,
     /// A-250: the items of an imported diagram, waiting for the new board to be ready.
     import: Vec<Item>,
+    /// The storage key the waiting diagram is kept under until it is drawn (v0.5.7: not removed
+    /// before the board is ready, so a reload in between does not lose it).
+    import_key: Option<String>,
     // panels drawn by [`App::after`]
     who_dirty: bool,
     share_dirty: bool,
@@ -593,6 +596,7 @@ impl Page {
             local: Local::default(),
             mine: vec![],
             import: vec![],
+            import_key: None,
             hidden: IndexSet::new(),
             scene: Scene::default(),
             scene_dirty: false,
@@ -2841,8 +2845,12 @@ impl App {
             return;
         }
         let items = std::mem::take(&mut self.page.import);
-        let App { inp, page, .. } = self;
-        inp.add_items(page, items);
+        let App { conn, inp, page } = self;
+        let ids = inp.add_items(page, items);
+        conn.upload(page, ids);
+        if let Some(key) = page.import_key.take() {
+            page.ls_remove(&key);
+        }
     }
 
     /// `localSend` for each frame in the outbox.
@@ -2951,9 +2959,13 @@ impl App {
         // A-250: a diagram chosen on the landing page waits under this board's key
         let key = format!("{IMPORT_KEY}{k}");
         if let Some(text) = page.ls_get(&key) {
-            page.ls_remove(&key);
-            if let Ok(items) = crate::import::parse(&text, "#111111", &mut new_id) {
-                page.import = items;
+            match crate::import::parse(&text, "#111111", &mut new_id) {
+                Ok(items) => {
+                    page.import = items;
+                    page.import_key = Some(key);
+                }
+                // a file that cannot be read now will not be later either
+                Err(_) => page.ls_remove(&key),
             }
         }
         page.hidden = local::parse_hidden(page.ls_get(&local::hide_key(k)).as_deref());

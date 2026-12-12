@@ -82,10 +82,35 @@ fn board(v: &Value, colour: &str) -> Result<Vec<Item>, String> {
             a.len()
         ));
     }
+    if a.is_empty() {
+        return Err("That file has no items, so there is nothing to import.".to_string());
+    }
     let mut out: Vec<Item> = Vec::with_capacity(a.len());
     for (i, m) in a.iter().enumerate() {
         let mut it =
             Item::from_value(m).ok_or_else(|| format!("Item {} in that file has no id.", i + 1))?;
+        // what the relay checks (`keys::valid_id`, `valid_width`, `MAX_POINTS`), so a refusal does
+        // not leave a half-drawn board
+        if !(1..=40).contains(&it.id.len())
+            || !it
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!(
+                "Item {} in that file has an id the board cannot hold.",
+                i + 1
+            ));
+        }
+        if !(it.w.is_finite() && it.w > 0.0 && it.w <= 0.2) {
+            return Err(format!(
+                "Item {} in that file has a width the board cannot hold.",
+                i + 1
+            ));
+        }
+        if it.pts.len() > 20_000 * 3 {
+            return Err(format!("Item {} in that file has too many points.", i + 1));
+        }
         if it.pts.len() < 3 || it.pts.len() % 3 != 0 || it.pts.iter().any(|p| !p.is_finite()) {
             return Err(format!("Item {} in that file has no usable points.", i + 1));
         }
@@ -236,7 +261,15 @@ fn simple(
                 )
             })
         };
-        links.push((end("from")?, end("to")?, m));
+        let (a, b) = (end("from")?, end("to")?);
+        if a == b {
+            // the relay refuses a line from a shape to itself, after part of the board was drawn
+            return Err(format!(
+                "Connector {} joins a shape to itself, which a board cannot hold.",
+                i + 1
+            ));
+        }
+        links.push((a, b, m));
     }
 
     // scale to board units and centre: at most 1000 px to a board width, and inside the first
@@ -579,6 +612,36 @@ mod tests {
             "connectors":[{"from":"a","to":"ghost"}]}"#;
         let e = run(f).unwrap_err();
         assert!(e.contains("ghost"), "{e}");
+    }
+
+    #[test]
+    fn a_board_file_the_relay_would_refuse_makes_nothing() {
+        let item = |id: &str, w: &str| {
+            format!(r##"{{"items":[{{"id":"{id}","c":"#111111","w":{w},"pts":[0.1,0.1,0.5]}}]}}"##)
+        };
+        assert!(run(&item("ok_1-a", "0.004")).is_ok());
+        for bad in ["", "a b", "a/b", &"x".repeat(41)] {
+            let e = run(&item(bad, "0.004")).unwrap_err();
+            assert!(e.contains("id"), "{bad}: {e}");
+        }
+        for w in ["0", "-1", "0.3"] {
+            let e = run(&item("a", w)).unwrap_err();
+            assert!(e.contains("width"), "{w}: {e}");
+        }
+        let pts = vec!["0.5"; 20_001 * 3].join(",");
+        let big = format!(r##"{{"items":[{{"id":"a","c":"#111111","w":0.004,"pts":[{pts}]}}]}}"##);
+        assert!(run(&big).unwrap_err().contains("points"));
+    }
+
+    #[test]
+    fn an_empty_board_file_and_a_self_loop_make_nothing() {
+        let e = run(r#"{"items":[]}"#).unwrap_err();
+        assert!(e.contains("nothing to import"), "{e}");
+        let f = r#"{"format":"wb-diagram","version":1,
+            "shapes":[{"id":"a","kind":"rect","x":0,"y":0,"w":10,"h":10}],
+            "connectors":[{"from":"a","to":"a"}]}"#;
+        let e = run(f).unwrap_err();
+        assert!(e.contains("itself"), "{e}");
     }
 
     #[test]
