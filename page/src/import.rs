@@ -19,6 +19,9 @@ use std::collections::HashMap;
 pub const MAX_SHAPES: usize = 200;
 pub const MAX_CONNECTORS: usize = 400;
 pub const MAX_BYTES: usize = 512 * 1024;
+/// The largest x, y, width or height (in the file's pixels) the simple format may carry. Beyond it
+/// sums and scales can overflow to infinity, and every board point becomes NaN.
+pub const MAX_COORD: f64 = 1.0e7;
 pub const MAX_TEXT: usize = 200;
 /// The most items a `board_json` file may carry: every shape, connector and its text.
 pub const MAX_ITEMS: usize = 2 * MAX_SHAPES + MAX_CONNECTORS;
@@ -192,6 +195,12 @@ fn simple(
         if w <= 0.0 || h <= 0.0 {
             return Err(format!("Shape \"{id}\" has no size."));
         }
+        if [x, y, w, h].iter().any(|n| n.abs() > MAX_COORD) {
+            return Err(format!(
+                "Shape \"{id}\" is too large or too far out: a position or size is outside the range of plus or minus {} pixels.",
+                MAX_COORD as u64
+            ));
+        }
         let text = m
             .get("text")
             .and_then(Value::as_str)
@@ -243,11 +252,17 @@ fn simple(
             ]
         });
     let (dw, dh) = (bb[2] - bb[0], bb[3] - bb[1]);
+    if !(dw.is_finite() && dh.is_finite() && dw > 0.0 && dh > 0.0) {
+        return Err("That diagram's size is outside the range I can place on a board.".to_string());
+    }
     let k = (1.0 / CANVAS_W).min(FILL / dw).min(FILL * ASPECT / dh);
     let (ox, oy) = (
         0.5 - (bb[0] + bb[2]) / 2.0 * k,
         ASPECT / 2.0 - (bb[1] + bb[3]) / 2.0 * k,
     );
+    if ![k, ox, oy].iter().all(|n| n.is_finite()) || k <= 0.0 {
+        return Err("That diagram's size is outside the range I can place on a board.".to_string());
+    }
     let to_board = |p: [f64; 4]| {
         [
             r5(p[0] * k + ox),

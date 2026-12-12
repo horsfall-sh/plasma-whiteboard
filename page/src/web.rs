@@ -3264,6 +3264,14 @@ fn import_chosen() {
     fn say(text: String) {
         with(|a| a.page.show_toast(&text, None, 8000));
     }
+    // refuse a huge file before it is read into memory
+    if file.size() > crate::import::MAX_BYTES as f64 {
+        say(format!(
+            "That file is over {} KB, so I will not read it.",
+            crate::import::MAX_BYTES / 1024
+        ));
+        return;
+    }
     then(
         &file.text(),
         move |t: JsValue| {

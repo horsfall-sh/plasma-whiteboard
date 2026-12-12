@@ -17,8 +17,11 @@ export_svg:
   no_network: built in the page from the model; no relay change.
   text_safety: all text and colours are XML-escaped; no script, no foreignObject, no external href.
 import:
-  where: the landing page gets "Import a diagram" (a file picker). It makes a new board with the existing board-create
+  where: the "Import a diagram" entry (a file picker) is in the Share panel of the private board, not on the landing page
+    (a deviation from the first draft, which said landing page). It makes a new board with the existing board-create
     call, opens it, and the importing page draws the shapes into it as the creator. No relay change, no new protocol.
+  limits: a file over 512 KB is refused before it is read; in the simple format every x, y, w and h must be within plus
+    or minus 10,000,000 pixels, and a computed size or scale that is not finite is refused with a message and no board.
   one_way: there is no export to the same format promised; SVG is the output format, the JSON below is the input format.
   accepts:
     - board_json: the page's own wire items (what a line {"k":"line","h","a","b","d","g","w"} and a box carry), as an array under "items".
