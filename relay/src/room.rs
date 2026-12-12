@@ -839,6 +839,23 @@ impl Room {
             multi: false,
         });
     }
+    /// Several frames for one connection in one ring slot. A frame with a line break in it
+    /// (none is built that way) would be cut wrong, so such a set goes one slot each.
+    fn only_many(&self, conn: u64, frames: Vec<String>) {
+        if frames.len() < 2 || frames.iter().any(|f| f.contains('\n')) {
+            for f in frames {
+                self.only(conn, f);
+            }
+            return;
+        }
+        let _ = self.tx.send(Out {
+            skip: 0,
+            only: conn,
+            text: frames.join("\n").into(),
+            end: false,
+            multi: true,
+        });
+    }
     fn only(&self, conn: u64, text: String) {
         let _ = self.tx.send(Out {
             skip: 0,
@@ -1491,6 +1508,23 @@ impl Room {
     /// The author's `ok`, to send from the storage thread once the stroke is
     /// committed. An ok is a promise that the stroke is on disk: the page
     /// forgets its own copy on it.
+    /// The acks of a batch, sent together once it is stored: one ring slot for all of them.
+    fn ok_all_stored(&self, conn: u64, oks: Vec<String>) -> crate::db::Ack {
+        let tx = self.tx.clone();
+        Box::new(move || {
+            if oks.is_empty() {
+                return;
+            }
+            let _ = tx.send(Out {
+                skip: 0,
+                only: conn,
+                text: oks.join("\n").into(),
+                end: false,
+                multi: oks.len() > 1,
+            });
+        })
+    }
+
     fn ok_once_stored(&self, conn: u64, id: &str, seq: u64) -> crate::db::Ack {
         let tx = self.tx.clone();
         let text = format!(r#"{{"t":"ok","id":"{id}","q":{seq}}}"#);
@@ -1641,9 +1675,7 @@ impl Room {
             }
         }
         if let Some(why) = why {
-            for n in &new {
-                self.only(conn, refusal(&n.0, why));
-            }
+            let mut frames: Vec<String> = new.iter().map(|n| refusal(&n.0, why)).collect();
             // The copies come from the sender's own request, so they are charged to its reply
             // budget; a sender that has spent it gets the refusals only and must reload.
             for id in &gone {
@@ -1655,9 +1687,10 @@ impl Room {
                     if !out_budget.lock().unwrap().take_n(s.json.len() as f64) {
                         break;
                     }
-                    self.only(conn, format!(r#"{{"t":"e",{}"#, &s.json[1..]));
+                    frames.push(format!(r#"{{"t":"e",{}"#, &s.json[1..]));
                 }
             }
+            self.only_many(conn, frames);
             return;
         }
         // Apply: the old items go, then the new ones come, in the order sent.
@@ -1674,13 +1707,13 @@ impl Room {
             cmds.push(db.stroke_state_cmd(&self.link, id.clone(), UNDONE));
             out.push(format!(r#"{{"t":"u","id":"{id}"}}"#));
         }
-        let mut oks = Vec::new();
+        let mut oks: Vec<String> = Vec::new();
         for ((n, (_, pj)), json) in new.into_iter().zip(sizes).zip(jsons) {
             let seq = st.next_seq;
             st.next_seq += 1;
             let (id, c, w, _, txt, sh) = n;
             out.push(format!(r#"{{"t":"e",{}"#, &json[1..]));
-            oks.push(self.ok_once_stored(conn, &id, seq));
+            oks.push(format!(r#"{{"t":"ok","id":"{id}","q":{seq}}}"#));
             cmds.push(db.add_stroke_cmd(
                 &self.link,
                 seq,
@@ -1705,11 +1738,7 @@ impl Room {
         }
         st.snap = None;
         self.others(conn, format!(r#"{{"t":"x","a":[{}]}}"#, out.join(",")));
-        db.many(
-            &self.link,
-            cmds,
-            Box::new(move || oks.into_iter().for_each(|ok| ok())),
-        );
+        db.many(&self.link, cmds, self.ok_all_stored(conn, oks));
     }
 
     /// Store a finished stroke and tell everyone.

@@ -589,7 +589,11 @@ fn absorb(
             if *held > CATCH_UP_BYTES || !charge.add(out.text.len()) {
                 return Err(Some(SLOW));
             }
-            queue.push_back(out.text);
+            if out.multi {
+                queue.extend(out.frames().map(|f| Utf8Bytes::from(f.to_string())));
+            } else {
+                queue.push_back(out.text);
+            }
             Ok(())
         }
         Err(RecvError::Lagged(_)) => Err(Some(SLOW)),
@@ -764,8 +768,10 @@ async fn relay(
                     if !for_peer(&out, peer) {
                         continue;
                     }
-                    if let Err(e) = send(sock, Message::Text(out.text)).await {
-                        return Some(e.why());
+                    for f in out.frames() {
+                        if let Err(e) = send(sock, Message::Text(Utf8Bytes::from(f.to_string()))).await {
+                            return Some(e.why());
+                        }
                     }
                 }
                 // Too far behind: drop the connection, saying why; the page
