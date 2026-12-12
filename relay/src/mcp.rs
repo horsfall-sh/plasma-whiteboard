@@ -63,11 +63,11 @@ fn err(id: &Value, code: i64, msg: &str) -> Value {
 fn tools() -> Value {
     json!({"tools":[{
         "name":"wb_read",
-        "description":"Read the board you were let into: every item with id, kind, place, size, text and what arrows join, and what changed since your last read.",
+        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow. An item's id stays the same when it is moved, resized or restyled.",
         "inputSchema":{"type":"object","properties":{}}
     },{
         "name":"wb_diagram",
-        "description":"Draw a diagram on the board you were let into, in one call. nodes: [{name, text?, shape?: rect|ellipse|tri|cylinder, group?}]; edges: [{from, to, label?, dir?: forward|back|both|none}] naming nodes of this call; direction?: right|down; origin?: {x,y}. Laid out for you; arrows stay attached when the shapes are moved. Returns the node names drawn.",
+        "description":"Draw a diagram on the board you were let into, in one call. nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame, group?, style?}]; edges: [{from, to, label?, dir?: forward|back|both|none, style?}] naming nodes of this call; direction?: right|down; origin?: {x,y}. A node's text is a label bound to its shape (centred, wrapped, shrunk to fit), and an edge's label is bound to its arrow. style = {fill, stroke, stroke_width, dash, text_color, font_size, bold, italic, align, radius, opacity, route}: colours are blue|green|amber|red|purple|teal|grey|ink|black|white, light-<colour> for fills, or #rrggbb; stroke_width thin|normal|thick|heavy or a number; dash solid|dashed|dotted; font_size XS|S|M|L|XL or a number 0.006-0.1; align left|center|right; radius 0-0.5; opacity 0.05-1; route (arrows) straight|elbow. The same keys may also be written directly on the node or edge. Laid out for you; arrows stay attached when the shapes are moved. Returns the node names drawn.",
         "inputSchema":{"type":"object","properties":{
             "nodes":{"type":"array","maxItems":40,"items":{"type":"object"}},
             "edges":{"type":"array","maxItems":80,"items":{"type":"object"}},
@@ -86,7 +86,7 @@ fn tools() -> Value {
         }}
     },{
         "name":"wb_edit",
-        "description":"Change items YOU drew, in one call (all or nothing). ops: [{op, ...}] with op = add_shape {name, kind?: rect|ellipse|tri|cylinder, x, y, w?, h?, text?} | add_line {from, to, heads?: end|start|both|none, label?} (from/to are shape names) | move {id|ids, dx, dy} | resize {id, w, h} | repoint {id, from?, to?} | copy {id, name? (shapes), dx?, dy?} | delete {id|ids} | set_text {id, text} | undo (alone: takes back your last edit). Ids come from wb_read. Arrows stay joined to their shapes. Items of other people cannot be edited. Returns the ids added and removed.",
+        "description":"Change items YOU drew, in one call (all or nothing). ops: [{op, ...}] with op = add_shape {name, kind?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame, x, y, w?, h?, text? (the label bound to the shape; a frame's is its title), style?} | add_line {from, to, heads?: end|start|both|none, label? (bound to the arrow), style?} (from/to are shape names) | add_text {x, y, text, style? (text_color, font_size, bold, italic)} (free text) | set_style {id|ids, style?: {...}, heads?} | move {id|ids, dx, dy} | resize {id, w, h} | repoint {id, from?, to?} | copy {id, name? (shapes), dx?, dy?} | delete {id|ids} | set_text {id, text} (a shape's or arrow's label, or a text item; text null clears a label) | undo (alone: takes back your last edit). style = {fill, stroke, stroke_width, dash, text_color, font_size, bold, italic, align, radius, opacity, route}: colours blue|green|amber|red|purple|teal|grey|ink|black|white, light-<colour> for fills, or #rrggbb; fill none clears; stroke_width thin|normal|thick|heavy or a number; dash solid|dashed|dotted; font_size XS|S|M|L|XL or a number 0.006-0.1; align left|center|right; radius 0-0.5 (boxes); opacity 0.05-1; route straight|elbow (arrows). The same keys may be written directly on the op. Ids come from wb_read and stay the same when an item is moved, resized or restyled. Arrows stay joined to their shapes. Items of other people cannot be edited. Returns the ids added or changed, and removed.",
         "inputSchema":{"type":"object","properties":{
             "ops":{"type":"array","maxItems":100,"items":{"type":"object"}}
         },"required":["ops"]}
@@ -558,9 +558,27 @@ mod tests {
         let c = read(Some(secret));
         let added = c["changes"]["added"].as_array().unwrap().len();
         assert_eq!(
-            added, 6,
-            "two shapes, two texts, an arrow and its label: {c}"
+            added, 3,
+            "two shapes and an arrow, labels bound to them: {c}"
         );
+        let by = |n: &str| {
+            c["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["node"] == n)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by("store")["label"], "store");
+        assert_eq!(by("store")["node"], "store", "no cyl_ prefix on the name");
+        let arrow = c["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "arrow")
+            .unwrap();
+        assert_eq!(arrow["label"], "sql");
         let kinds: Vec<&str> = c["items"]
             .as_array()
             .unwrap()
@@ -582,11 +600,11 @@ mod tests {
         // Import: a Mermaid flowchart lands as ordinary shapes and arrows; JSON goes the same way;
         // what is not in the subset is refused in words and draws nothing.
         for (src, n) in [
-            ("graph TD\nr1[R] --> r2[S]", 5),
-            ("graph TD\ne1(E) --> e2([F])", 5),
-            ("graph TD\nc1[(C)] --> c2[D]", 5),
-            ("graph LR\nl1 -->|http| l2", 6),
-            ("graph LR\nw1[Web] -->|http| a1(API)\na1 --> d1[(DB)]", 9),
+            ("graph TD\nr1[R] --> r2[S]", 3),
+            ("graph TD\ne1(E) --> e2([F])", 3),
+            ("graph TD\nc1[(C)] --> c2{D}", 3),
+            ("graph LR\nl1 -->|http| l2", 3),
+            ("graph LR\nw1[Web] -->|http| a1(API)\na1 --> d1[(DB)]", 5),
         ] {
             let m = rpc("wb_import", json!({"mermaid":src}), Some(secret));
             assert_eq!(m["result"]["isError"], false, "{src}: {m}");
@@ -693,10 +711,11 @@ mod tests {
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(
             items().len(),
-            1 + 3 + 1 + 1 + 1,
-            "human + 3 shapes + 1 text + line + label"
+            1 + 3 + 1,
+            "human + 3 shapes + line; labels are bound"
         );
-        assert_eq!(by_node("cyl_c1")["kind"], "cylinder");
+        assert_eq!(by_node("c1")["kind"], "cylinder", "the given name is kept");
+        assert_eq!(by_node("a1")["label"], "A");
         let line = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
         assert_eq!(line["from"]["n"], "a1");
         // move: the shape goes; its arrow follows and stays joined.
@@ -706,10 +725,13 @@ mod tests {
         assert_eq!(r["result"]["isError"], false, "{r}");
         let a2 = by_node("a1");
         assert!((a2["x"].as_f64().unwrap() - before - 0.05).abs() < 1e-3);
-        assert_ne!(a2["id"], a["id"], "an edit is a new item");
+        assert_eq!(a2["id"], a["id"], "a move keeps the id the agent knows");
         let line2 = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
         assert_eq!(line2["from"]["n"], "a1");
-        assert_ne!(line2["id"], line["id"], "the arrow was redrawn with it");
+        assert_eq!(
+            line2["id"], line["id"],
+            "the arrow keeps its id when redrawn with it"
+        );
         // resize.
         let r = edit(json!([{"op":"resize","id":by_node("a1")["id"],"w":0.3,"h":0.12}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
@@ -719,20 +741,62 @@ mod tests {
         let r = edit(json!([{"op":"repoint","id":line["id"],"to":"c1"}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
         let line = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
-        assert_eq!(line["to"]["n"], "cyl_c1");
+        assert_eq!(line["to"]["n"], "c1");
         // copy: a shape needs a name of its own; a taken name is refused.
         let r = edit(json!([{"op":"copy","id":by_node("b1")["id"],"name":"b2","dx":0.0,"dy":0.2}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert!((by_node("b2")["y"].as_f64().unwrap() - 0.3).abs() < 1e-3);
         let r = edit(json!([{"op":"copy","id":by_node("b1")["id"],"name":"b2"}]));
         assert_eq!(r["result"]["isError"], true);
-        // set_text.
-        let tx = items().into_iter().find(|i| i["text"] == "A").unwrap();
-        let r = edit(json!([{"op":"set_text","id":tx["id"],"text":"Alpha"}]));
+        // set_text sets the shape's own label.
+        let r = edit(json!([{"op":"set_text","id":by_node("a1")["id"],"text":"Alpha"}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
-        assert!(items().iter().any(|i| i["text"] == "Alpha"));
+        assert_eq!(by_node("a1")["label"], "Alpha");
+        // set_style: colours by name, a dash, a size; read back; the id stays.
+        let id = by_node("a1")["id"].clone();
+        let r = edit(json!([{"op":"set_style","id":id,
+            "style":{"fill":"light-blue","stroke":"blue","dash":"dashed","font_size":"L","bold":true},
+            "radius":0.3}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let a3 = by_node("a1");
+        assert_eq!(a3["id"], id);
+        assert_eq!(a3["style"]["fill"], "#dbeafe");
+        assert_eq!(a3["style"]["stroke"], "#2563eb");
+        assert_eq!(a3["style"]["dash"], "dashed");
+        assert_eq!(a3["style"]["font_size"], "L");
+        assert_eq!(a3["style"]["bold"], true);
+        assert_eq!(a3["kind"], "rrect", "a radius makes it rounded");
+        // a style that is wrong is refused whole
+        for st in [
+            json!({"fill":"mauve"}),
+            json!({"dash":"wavy"}),
+            json!({"colour":"red"}),
+            json!({"font_size":9}),
+        ] {
+            let r = edit(json!([{"op":"set_style","id":id,"style":st}]));
+            assert_eq!(r["result"]["isError"], true, "{st}: {r}");
+        }
+        // add_text, an elbow arrow, a new kind with a style, in one call
+        let r = edit(json!([
+            {"op":"add_text","x":0.1,"y":0.6,"text":"note","style":{"font_size":"S","text_color":"red"}},
+            {"op":"add_shape","name":"d1","kind":"diamond","x":0.7,"y":0.1,"text":"ok?","fill":"light-amber"},
+            {"op":"add_line","from":"a1","to":"d1","route":"elbow","style":{"dash":"dotted","stroke":"grey"}}
+        ]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert_eq!(by_node("d1")["kind"], "diamond");
+        assert_eq!(by_node("d1")["style"]["fill"], "#fef3c7");
+        let note = items().into_iter().find(|i| i["text"] == "note").unwrap();
+        assert_eq!(note["style"]["text_color"], "#dc2626");
+        let el = items().into_iter().find(|i| i["to"]["n"] == "d1").unwrap();
+        assert_eq!(el["route"], "elbow");
+        assert_eq!(el["style"]["dash"], "dotted");
+        // set_text on a text item still works
+        let r = edit(json!([{"op":"set_text","id":note["id"],"text":"note 2"}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert!(items().iter().any(|i| i["text"] == "note 2"));
         // delete: the shape goes, and an arrow that joined it is left free, not dangling.
         let n = items().len();
+        let b2_id = by_node("b2")["id"].clone();
         let r = edit(json!([{"op":"delete","id":by_node("b2")["id"]}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(items().len(), n - 1);
@@ -741,6 +805,7 @@ mod tests {
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(items().len(), n);
         assert_eq!(by_node("b2")["kind"], "ellipse");
+        assert_eq!(by_node("b2")["id"], b2_id, "undo of a delete keeps the id");
         // The person's shape cannot be named, moved or deleted, and a bad call changes nothing.
         let n = items().len();
         for ops in [

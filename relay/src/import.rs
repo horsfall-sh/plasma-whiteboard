@@ -45,7 +45,7 @@ fn node(s: &str) -> Result<Parsed<'_>, String> {
     } else if rest.starts_with('(') {
         ("(", ")", "ellipse")
     } else if rest.starts_with('{') {
-        ("{", "}", "rect")
+        ("{", "}", "diamond")
     } else if rest.starts_with(">") {
         (">", "]", "rect")
     } else {

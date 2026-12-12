@@ -477,12 +477,13 @@ fn stroke_json(
 /// Most items one agent read lists.
 pub const AGENT_READ_MAX: usize = 500;
 
-/// One stored item in plain words for an agent: its id, kind, place, size, text and what its
-/// arrows join. A cylinder is a `rect` named `cyl_...` (ADR 0002) and reads back as one.
+/// One stored item in plain words for an agent: its id, kind, place, size, label, style and
+/// what its arrows join. The id is the item's stable `rf` when it has one (an edit gives the
+/// item a new stroke id but keeps its `rf`), else its stroke id.
 fn plain_item(json: &str) -> Option<serde_json::Value> {
     use serde_json::{json, Value};
     let v: Value = serde_json::from_str(json).ok()?;
-    let id = v.get("id")?.as_str()?;
+    let stroke_id = v.get("id")?.as_str()?;
     let layer = v.get("l").and_then(Value::as_u64).unwrap_or(0);
     let pts: Vec<f64> = v
         .get("pts")?
@@ -493,15 +494,28 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
     let r = |x: f64| (x * 1000.0).round() / 1000.0;
     let sh = v.get("sh");
     let k = sh.and_then(|s| s.get("k")).and_then(Value::as_str);
+    let id = sh
+        .and_then(|s| s.get("rf"))
+        .and_then(Value::as_str)
+        .unwrap_or(stroke_id);
     let group = sh.and_then(|s| s.get("g")).cloned();
-    Some(match k {
-        Some("rect" | "ellipse" | "tri") if pts.len() >= 6 => {
+    let c = v
+        .get("c")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::look::INK);
+    let w = v
+        .get("w")
+        .and_then(Value::as_f64)
+        .unwrap_or(crate::look::LINE_W);
+    let style = crate::look::describe(k.unwrap_or(""), c, w, sh);
+    let label = sh.and_then(|s| s.get("l")).cloned();
+    let mut out = match k {
+        Some(k) if is_box_kind(k) && pts.len() >= 6 => {
             let sh = sh?;
             let name = sh.get("n").and_then(Value::as_str).unwrap_or("");
             let kind = match k {
-                Some("rect") if name.starts_with("cyl_") => "cylinder",
-                Some(other) => other,
-                None => return None,
+                "rect" if name.starts_with("cyl_") => "cylinder",
+                other => crate::look::kind_name(other, sh.get("rr").and_then(Value::as_f64)),
             };
             json!({"id":id,"kind":kind,"node":name,"x":r(pts[0].min(pts[3])),"y":r(pts[1].min(pts[4])),
                 "w":r((pts[3]-pts[0]).abs()),"h":r((pts[4]-pts[1]).abs()),
@@ -513,15 +527,28 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
                 Some(e) => e.clone(),
                 None => json!({"x":r(x),"y":r(y)}),
             };
+            let route = if sh.get("w").is_some() {
+                "elbow"
+            } else {
+                "straight"
+            };
             json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
-                "heads":sh.get("h").cloned().unwrap_or(Value::Null),"layer":layer,"group":group})
+                "heads":sh.get("h").cloned().unwrap_or(Value::Null),"route":route,
+                "layer":layer,"group":group})
         }
         Some("text") if pts.len() >= 3 => {
             json!({"id":id,"kind":"text","text":v.get("txt").cloned().unwrap_or(Value::Null),
                 "x":r(pts[0]),"y":r(pts[1]),"layer":layer,"group":group})
         }
         _ => json!({"id":id,"kind":"ink","points":pts.len()/3,"layer":layer}),
-    })
+    };
+    if let Some(l) = label {
+        out["label"] = l;
+    }
+    if style.as_object().is_some_and(|m| !m.is_empty()) {
+        out["style"] = style;
+    }
+    Some(out)
 }
 
 /// Deepest nesting of groups an item can be in.
@@ -546,10 +573,14 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
     let m = v.as_object()?;
     let k = m.get("k")?.as_str()?;
     let allowed: &[&str] = match k {
-        "rect" | "ellipse" | "tri" => &["k", "n", "f", "fc", "d", "g"],
-        "line" => &["k", "h", "a", "b", "w", "d", "g"],
-        "text" => &["k", "b", "i", "g"],
-        "ink" => &["k", "g"],
+        k if is_box_kind(k) => &[
+            "k", "n", "f", "fc", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rr", "o", "rf",
+        ],
+        "line" => &[
+            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "o", "rf",
+        ],
+        "text" => &["k", "b", "i", "g", "rf"],
+        "ink" => &["k", "g", "rf"],
         _ => return None,
     };
     if m.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -573,13 +604,14 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
     let name = |k: &str| m.get(k).and_then(|x| x.as_str()).filter(|s| valid_id(s));
     let mut out = format!(r#"{{"k":"{k}""#);
     match k {
-        "rect" | "ellipse" | "tri" => {
+        k if is_box_kind(k) => {
             let n = name("n")?;
             out += &format!(r#","n":"{n}","f":{}"#, flag("f")?);
             if let Some(fc) = m.get("fc") {
                 let fc = fc.as_str().filter(|c| valid_color(c))?;
                 out += &format!(r#","fc":"{}""#, fc.to_ascii_lowercase());
             }
+            out += &style_fragment(m, true)?;
         }
         "line" => {
             let h = match m.get("h") {
@@ -643,6 +675,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                     .collect();
                 out += &format!(r#","w":[{}]"#, list.join(","));
             }
+            out += &style_fragment(m, false)?;
         }
         "text" => {
             for key in ["b", "i"] {
@@ -650,6 +683,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                     out += &format!(r#","{key}":true"#);
                 }
             }
+            out += &ref_fragment(m)?;
         }
         _ => {}
     }
@@ -672,17 +706,97 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             ids.push(format!(r#""{x}""#));
         }
         out += &format!(r#","g":[{}]"#, ids.join(","));
-    } else if k == "ink" {
-        return None; // a freehand stroke has an `sh` only for its groups
+    } else if k == "ink" && !m.contains_key("rf") {
+        return None; // a freehand stroke has an `sh` only for its groups and its ref
+    }
+    if k == "ink" {
+        out += &ref_fragment(m)?;
     }
     Some(out + "}")
 }
 
+/// The shape kinds that are a box with a node name.
+pub(crate) fn is_box_kind(k: &str) -> bool {
+    matches!(
+        k,
+        "rect" | "ellipse" | "tri" | "cyl" | "diamond" | "hex" | "para" | "doc" | "frame"
+    )
+}
+
+/// Longest bound label, in characters.
+pub const MAX_LABEL_CHARS: usize = 200;
+
+/// `rf`: the stable name an item keeps through every edit (the item is replaced, its ref is not).
+fn ref_fragment(m: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    match m.get("rf") {
+        None => Some(String::new()),
+        Some(r) => {
+            let r = r.as_str().filter(|r| valid_id(r))?;
+            Some(format!(r#","rf":"{r}""#))
+        }
+    }
+}
+
+/// The label and text-style keys of a shape or an arrow, in their canonical order, or None
+/// if one is not allowed: `l` label (1 to 200 characters), `tc` text colour, `fs` font size
+/// (board units, 0.006 to 0.1), `tb` and `ti` bold and italic, `ta` align (`l`, `c`, `r`),
+/// `rr` corner radius (a share of the shorter side, 0 to 0.5; boxes only), `o` opacity
+/// (0.05 to 1) and `rf` the stable ref.
+fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) -> Option<String> {
+    let mut out = String::new();
+    let num = |k: &str, lo: f64, hi: f64| -> Option<Option<f64>> {
+        match m.get(k) {
+            None => Some(None),
+            Some(v) => {
+                let x = v
+                    .as_f64()
+                    .filter(|x| x.is_finite() && (lo..=hi).contains(x))?;
+                Some(Some((x * 10000.0).round() / 10000.0 + 0.0))
+            }
+        }
+    };
+    if let Some(l) = m.get("l") {
+        let l = clean_text(l.as_str()?).filter(|l| l.chars().count() <= MAX_LABEL_CHARS)?;
+        out += &format!(r#","l":{}"#, serde_json::to_string(&l).ok()?);
+    }
+    if let Some(c) = m.get("tc") {
+        let c = c.as_str().filter(|c| valid_color(c))?;
+        out += &format!(r#","tc":"{}""#, c.to_ascii_lowercase());
+    }
+    if let Some(x) = num("fs", 0.006, 0.1)? {
+        out += &format!(r#","fs":{x}"#);
+    }
+    for key in ["tb", "ti"] {
+        if let Some(f) = m.get(key) {
+            if f.as_bool()? {
+                out += &format!(r#","{key}":true"#);
+            }
+        }
+    }
+    if let Some(a) = m.get("ta") {
+        let a = a.as_str().filter(|a| matches!(*a, "l" | "c" | "r"))?;
+        out += &format!(r#","ta":"{a}""#);
+    }
+    if m.contains_key("rr") && !boxy {
+        return None;
+    }
+    if let Some(x) = num("rr", 0.0, 0.5)? {
+        out += &format!(r#","rr":{x}"#);
+    }
+    if let Some(x) = num("o", 0.05, 1.0)? {
+        out += &format!(r#","o":{x}"#);
+    }
+    out += &ref_fragment(m)?;
+    Some(out)
+}
+
 /// The node name of a shape, read from its canonical `sh`. None for anything else.
 fn box_node(sh: &str) -> Option<&str> {
-    let rest = ["rect", "ellipse", "tri"]
-        .iter()
-        .find_map(|k| sh.strip_prefix(&format!(r#"{{"k":"{k}","n":""#)))?;
+    let rest = [
+        "rect", "ellipse", "tri", "cyl", "diamond", "hex", "para", "doc", "frame",
+    ]
+    .iter()
+    .find_map(|k| sh.strip_prefix(&format!(r#"{{"k":"{k}","n":""#)))?;
     // canonical: the name is a valid id, so it holds no quote
     rest.split('"').next()
 }
@@ -973,7 +1087,9 @@ impl Room {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 s.json.hash(&mut h);
                 if let Some(v) = plain_item(&s.json) {
-                    items.push((s.id.clone(), h.finish(), v));
+                    // Changes are tracked by the item's stable id, so a move is a change.
+                    let id = v["id"].as_str().unwrap_or(&s.id).to_string();
+                    items.push((id, h.finish(), v));
                 }
             }
         }
@@ -2477,6 +2593,72 @@ fn strokes_msg<'a>(head: &str, items: impl Iterator<Item = &'a str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Every new `sh` key written by the relay and by the page is the same text, so a shape
+    /// the page sends comes back from the relay byte for byte.
+    #[test]
+    fn the_new_sh_keys_round_trip_through_the_page_and_the_relay() {
+        let two = [0.1f32, 0.1, 0.5, 0.3, 0.2, 0.5];
+        let one = [0.1f32, 0.1, 0.5];
+        for (sh, pts, txt) in [
+            (
+                r##"{"k":"rect","n":"a","f":false,"fc":"#dbeafe","l":"Hi \"there\"","tc":"#dc2626","fs":0.026,"tb":true,"ti":true,"ta":"l","rr":0.25,"o":0.5,"rf":"r1","d":"dash","g":["g1"]}"##,
+                &two[..],
+                false,
+            ),
+            (
+                r##"{"k":"diamond","n":"d","f":false,"l":"ok?"}"##,
+                &two,
+                false,
+            ),
+            (r##"{"k":"cyl","n":"db","f":false}"##, &two, false),
+            (r##"{"k":"hex","n":"h","f":false}"##, &two, false),
+            (r##"{"k":"para","n":"p","f":false}"##, &two, false),
+            (r##"{"k":"doc","n":"p","f":false}"##, &two, false),
+            (
+                r##"{"k":"frame","n":"fr","f":false,"l":"Title"}"##,
+                &two,
+                false,
+            ),
+            (
+                r##"{"k":"line","h":"end","a":{"n":"a","s":1,"t":0.5},"b":{"n":"d","s":3,"t":0.5},"w":[[0.2,0.1],[0.2,0.3]],"l":"yes","tc":"#2563eb","fs":0.014,"tb":true,"o":0.8,"rf":"l1","d":"dot"}"##,
+                &two,
+                false,
+            ),
+            (r##"{"k":"text","b":true,"i":true,"rf":"t1"}"##, &one, true),
+            (r##"{"k":"ink","g":["a"],"rf":"i1"}"##, &two, false),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(sh).unwrap();
+            let out = clean_shape(&v, pts, txt).unwrap_or_else(|| panic!("refused: {sh}"));
+            assert_eq!(out, sh, "the relay's canonical form");
+            use wb_page::shape::{sh_json, Shape, Style};
+            let page = sh_json(
+                Shape::from_value(&v).as_ref(),
+                &Style::from_value(Some(&v)),
+                txt,
+            )
+            .unwrap_or_else(|| panic!("page: {sh}"));
+            assert_eq!(page.stringify(), sh, "the page's form");
+        }
+    }
+
+    #[test]
+    fn a_bad_label_or_style_key_is_refused() {
+        let two = [0.1f32, 0.1, 0.5, 0.3, 0.2, 0.5];
+        for sh in [
+            r##"{"k":"rect","n":"a","f":false,"l":""}"##,
+            r##"{"k":"rect","n":"a","f":false,"fs":5}"##,
+            r##"{"k":"rect","n":"a","f":false,"tc":"red"}"##,
+            r##"{"k":"rect","n":"a","f":false,"ta":"x"}"##,
+            r##"{"k":"rect","n":"a","f":false,"rr":0.9}"##,
+            r##"{"k":"rect","n":"a","f":false,"o":0}"##,
+            r##"{"k":"line","h":"end","rr":0.2}"##,
+            r##"{"k":"rect","n":"a","f":false,"zz":1}"##,
+        ] {
+            let v: serde_json::Value = serde_json::from_str(sh).unwrap();
+            assert!(clean_shape(&v, &two, false).is_none(), "{sh}");
+        }
+    }
+
     use super::*;
 
     /// A refused batch answers the sender in one ring slot, not one per item, so a request of

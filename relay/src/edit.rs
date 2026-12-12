@@ -1,10 +1,13 @@
 //! A-248 step 10: the edit tool's pure half. An agent names what to change (`ops`); this turns
 //! it into one atomic batch for the agent's OWN layer: the old items go (`u` frames) and their
-//! changed copies come (`s` frames, new ids, the same node names, so arrows stay attached).
+//! changed copies come (`s` frames, new stroke ids, the same node names, so arrows stay
+//! attached). The board's items are immutable, so what stays the same across an edit is the
+//! item's `rf` (its stable reference, in `sh`): it is the id the agent is told and names.
 //! Nothing here touches a room. Items of other layers are never in `items`, so they cannot be
 //! named: the board's own rules for people (layers, node names, limits) apply on top.
 
 use crate::keys::valid_id;
+use crate::look;
 use serde_json::{json, Value};
 
 /// Most ops one call may carry.
@@ -12,10 +15,8 @@ pub const MAX_OPS: usize = 100;
 /// Longest text an agent may set.
 pub const MAX_TEXT: usize = 200;
 const FONT: f64 = 0.02;
-const CHAR_W: f64 = 0.55 * FONT;
-const LINE_H: f64 = 1.25 * FONT;
-const INK: &str = "#1f2937";
-const LINE_W: f64 = 0.003;
+const INK: &str = look::INK;
+const LINE_W: f64 = look::LINE_W;
 const FAR: f64 = 4.0;
 
 /// One live item of the agent's own layer: its id and stored JSON.
@@ -55,7 +56,14 @@ fn node(v: &Value) -> Option<&str> {
     v.pointer("/sh/n").and_then(Value::as_str)
 }
 fn is_shape(v: &Value) -> bool {
-    matches!(kind(v), Some("rect" | "ellipse" | "tri"))
+    kind(v).is_some_and(crate::room::is_box_kind)
+}
+/// The id an agent knows an item by: its stable `rf`, else its stroke id.
+fn reported(v: &Value) -> &str {
+    v.pointer("/sh/rf")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("id").and_then(Value::as_str))
+        .unwrap_or("")
 }
 fn pts(v: &Value) -> Vec<f64> {
     v.get("pts")
@@ -82,23 +90,8 @@ fn bbox(v: &Value) -> Option<(f64, f64, f64, f64)> {
 }
 
 /// The point on a shape's side `side`, as the page computes it (a triangle has three sides).
-fn mid(tri: bool, b: (f64, f64, f64, f64), side: u8) -> (f64, f64) {
-    let (x0, y0, x1, y1) = b;
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    if tri {
-        match side.min(2) {
-            0 => ((cx + x1) / 2.0, cy),
-            1 => (cx, y1),
-            _ => ((x0 + cx) / 2.0, cy),
-        }
-    } else {
-        match side % 4 {
-            0 => (cx, y0),
-            1 => (x1, cy),
-            2 => (cx, y1),
-            _ => (x0, cy),
-        }
-    }
+fn mid(v: &Value, side: u8) -> (f64, f64) {
+    look::anchor(kind(v).unwrap_or("rect"), bbox(v).unwrap_or_default(), side)
 }
 
 /// Which sides to leave `a` by and enter `b` by, from where they lie.
@@ -161,6 +154,8 @@ struct Ctx {
     es: Vec<E>,
     nonce: String,
     k: usize,
+    /// Arrows to route once every shape is in place: (item, `straight` or `elbow`).
+    routes: Vec<(usize, String)>,
 }
 
 impl Ctx {
@@ -168,13 +163,24 @@ impl Ctx {
         self.k += 1;
         format!("{}{}", self.nonce, self.k)
     }
+    /// A live item of yours by its id: the stable one `wb_read` gives, or a stroke id.
     fn find(&self, id: &str) -> Result<usize, String> {
-        self.es
-            .iter()
-            .position(|e| !e.dead && e.v.get("id").and_then(Value::as_str) == Some(id))
+        let hit = |by_ref: bool| {
+            self.es.iter().position(|e| {
+                !e.dead
+                    && if by_ref {
+                        e.v.pointer("/sh/rf").and_then(Value::as_str) == Some(id)
+                    } else {
+                        e.v.get("id").and_then(Value::as_str) == Some(id)
+                    }
+            })
+        };
+        hit(true)
+            .or_else(|| hit(false))
             .ok_or_else(|| format!("{id}: not one of your items (or already gone)"))
     }
-    /// A live shape of yours by its name, with or without the cylinder prefix.
+    /// A live shape of yours by its name (a cylinder of the old kind, a rect named `cyl_...`,
+    /// is also found by the name without the prefix).
     fn shape(&self, name: &str) -> Result<usize, String> {
         let cyl = format!("cyl_{name}");
         self.es
@@ -188,14 +194,25 @@ impl Ctx {
         if !valid_id(name) {
             return Err(format!("{name}: a name is 1 to 40 letters, digits, - or _"));
         }
+        if name.starts_with("cyl_") {
+            return Err(format!("{name}: a name may not start with cyl_"));
+        }
         if self.es.iter().any(|e| !e.dead && node(&e.v) == Some(name)) {
             return Err(format!("{name}: a shape of yours already has that name"));
         }
         Ok(())
     }
+    /// Add a new item of yours. It gets a fresh id, which is also its stable reference.
     fn add(&mut self, mut v: Value) -> usize {
         let id = self.fresh();
         v["id"] = json!(id);
+        if v["sh"].is_object() {
+            v["sh"]["rf"] = json!(id);
+        }
+        self.push(v)
+    }
+    /// Add an item that keeps the stable reference it had (an undone delete).
+    fn push(&mut self, v: Value) -> usize {
         self.es.push(E {
             orig: None,
             old: None,
@@ -208,11 +225,6 @@ impl Ctx {
     fn edit(&mut self, i: usize) -> &mut Value {
         self.es[i].dirty = true;
         &mut self.es[i].v
-    }
-    fn text_item(&mut self, t: &str, x: f64, y: f64, sh: Value) -> usize {
-        let n = t.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-        self.add(json!({"c":INK,"w":FONT,"txt":t,"sh":sh,
-            "pts":[r(x - n as f64 * CHAR_W / 2.0), r(y - LINE_H / 2.0), 0.5]}))
     }
 }
 
@@ -233,56 +245,100 @@ fn ids_of(o: &Value) -> Result<Vec<String>, String> {
     }
 }
 
+/// A label for a shape or an arrow: `text` (or `label`), 1 to 200 characters.
+fn label_of(o: &Value) -> Result<Option<String>, String> {
+    match text_of(o, "text")? {
+        Some(t) => Ok(Some(t)),
+        None => text_of(o, "label"),
+    }
+}
+
+/// Lay the style an op asks for over item `i`, and note a route to apply once all is placed.
+fn style_item(c: &mut Ctx, i: usize, o: &Value) -> Result<(), String> {
+    let st = look::requested(o)?;
+    if st.is_empty() {
+        return Ok(());
+    }
+    look::apply(c.edit(i), &st)?;
+    if let Some(rt) = st.get("route") {
+        if kind(&c.es[i].v) == Some("line") {
+            let rt = rt
+                .as_str()
+                .filter(|x| matches!(*x, "straight" | "elbow"))
+                .ok_or("route: straight or elbow")?;
+            c.routes.push((i, rt.to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn heads_of(o: &Value) -> Result<Option<&str>, String> {
+    match o.get("heads") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(h)) if matches!(h.as_str(), "end" | "start" | "both" | "none") => {
+            Ok(Some(h))
+        }
+        _ => Err("heads: end, start, both or none".into()),
+    }
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
         "add_shape" => {
             let name = o.get("name").and_then(Value::as_str).unwrap_or("");
-            let k = o.get("kind").and_then(Value::as_str).unwrap_or("rect");
-            let (k, name) = match k {
-                "rect" | "ellipse" | "tri" => (k, name.to_string()),
-                "cylinder" => ("rect", format!("cyl_{name}")),
-                _ => return Err("kind: rect, ellipse, tri or cylinder".into()),
-            };
-            c.name_free(&name)?;
+            let kname = o.get("kind").and_then(Value::as_str).unwrap_or("rect");
+            let (k, rr) = look::kind(kname).ok_or(format!("kind: {}", look::KINDS))?;
+            c.name_free(name)?;
             let (x, y) = (need(o, "x")?, need(o, "y")?);
             let w = num(o, "w")?.unwrap_or(0.15);
             let h = num(o, "h")?.unwrap_or(0.08);
             if w <= 0.0 || h <= 0.0 {
                 return Err("w and h: more than 0".into());
             }
-            let text = text_of(o, "text")?;
-            c.add(
-                json!({"c":INK,"w":LINE_W,"pts":[r(x),r(y),0.5,r(x+w),r(y+h),0.5],
-                "sh":{"k":k,"n":name,"f":false}}),
-            );
-            if let Some(t) = text {
-                c.text_item(&t, x + w / 2.0, y + h / 2.0, json!({"k":"text"}));
+            let mut sh = json!({"k":k,"n":name,"f":false});
+            if let Some(r) = rr {
+                sh["rr"] = json!(r);
             }
+            if let Some(t) = label_of(o)? {
+                sh["l"] = json!(t);
+            }
+            let i = c.add(
+                json!({"c":INK,"w":LINE_W,"pts":[r(x),r(y),0.5,r(x+w),r(y+h),0.5],"sh":sh}),
+            );
+            style_item(c, i, o)?;
+        }
+        "add_text" => {
+            let (x, y) = (need(o, "x")?, need(o, "y")?);
+            let t = text_of(o, "text")?.ok_or("text: needed")?;
+            let i = c.add(json!({"c":INK,"w":FONT,"txt":t,"sh":{"k":"text"},
+                "pts":[r(x), r(y), 0.5]}));
+            style_item(c, i, o)?;
         }
         "add_line" => {
             let from = c.shape(o.get("from").and_then(Value::as_str).unwrap_or(""))?;
             let to = c.shape(o.get("to").and_then(Value::as_str).unwrap_or(""))?;
             let (a, b) = (c.es[from].v.clone(), c.es[to].v.clone());
             let (sa, sb) = auto_sides(&a, &b);
-            let heads = o.get("heads").and_then(Value::as_str).unwrap_or("end");
-            if !matches!(heads, "end" | "start" | "both" | "none") {
-                return Err("heads: end, start, both or none".into());
-            }
-            let sh = json!({"k":"line","h":heads,
+            let heads = heads_of(o)?.unwrap_or("end");
+            let mut sh = json!({"k":"line","h":heads,
                 "a":{"n":node(&a),"s":sa,"t":0.5},"b":{"n":node(&b),"s":sb,"t":0.5}});
-            c.add(json!({"c":INK,"w":LINE_W,"pts":[0,0,0.5,0,0,0.5],"sh":sh}));
-            if let Some(t) = text_of(o, "label")? {
-                let (pa, pb) = (
-                    mid(kind(&a) == Some("tri"), bbox(&a).unwrap_or_default(), sa),
-                    mid(kind(&b) == Some("tri"), bbox(&b).unwrap_or_default(), sb),
-                );
-                c.text_item(
-                    &t,
-                    (pa.0 + pb.0) / 2.0,
-                    (pa.1 + pb.1) / 2.0 - LINE_H,
-                    json!({"k":"text"}),
-                );
+            if let Some(t) = label_of(o)? {
+                sh["l"] = json!(t);
+            }
+            let i = c.add(json!({"c":INK,"w":LINE_W,"pts":[0,0,0.5,0,0,0.5],"sh":sh}));
+            style_item(c, i, o)?;
+        }
+        "set_style" => {
+            let heads = heads_of(o)?;
+            for id in ids_of(o)? {
+                let i = c.find(&id)?;
+                style_item(c, i, o)?;
+                if let Some(h) = heads {
+                    if kind(&c.es[i].v) == Some("line") {
+                        c.edit(i)["sh"]["h"] = json!(h);
+                    }
+                }
             }
         }
         "move" => {
@@ -298,6 +354,19 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                     }
                 }
                 set_pts(c.edit(i), &p);
+                // a free arrow's bends move with it
+                if let Some(w) = c.es[i].v["sh"].get_mut("w").and_then(Value::as_array_mut) {
+                    for b in w {
+                        if let Some(xy) = b.as_array_mut() {
+                            if let (Some(x), Some(y)) = (
+                                xy.first().and_then(Value::as_f64),
+                                xy.get(1).and_then(Value::as_f64),
+                            ) {
+                                *xy = vec![json!(r(x + dx)), json!(r(y + dy))];
+                            }
+                        }
+                    }
+                }
             }
         }
         "resize" => {
@@ -356,18 +425,14 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             set_pts(&mut v, &p);
             if is_shape(&v) {
                 let name = o.get("name").and_then(Value::as_str).unwrap_or("");
-                let name = if node(&v).is_some_and(|n| n.starts_with("cyl_")) {
-                    format!("cyl_{name}")
-                } else {
-                    name.to_string()
-                };
-                c.name_free(&name)?;
+                c.name_free(name)?;
                 v["sh"]["n"] = json!(name);
             } else if kind(&v) == Some("line") {
                 // A copy of an arrow is a free one: it joins nothing.
                 if let Some(sh) = v["sh"].as_object_mut() {
                     sh.remove("a");
                     sh.remove("b");
+                    sh.remove("w");
                 }
             }
             c.add(v);
@@ -395,46 +460,73 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         }
         "set_text" => {
             let i = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
-            if kind(&c.es[i].v) != Some("text") {
-                return Err("set_text: only text items".into());
+            let t = text_of(o, "text")?;
+            match kind(&c.es[i].v) {
+                Some("text") => c.edit(i)["txt"] = json!(t.ok_or("text: needed")?),
+                Some(k) if is_shape(&c.es[i].v) || k == "line" => match t {
+                    Some(t) => c.edit(i)["sh"]["l"] = json!(t),
+                    // text null or missing clears the label
+                    None => {
+                        if let Some(sh) = c.edit(i)["sh"].as_object_mut() {
+                            sh.remove("l");
+                        }
+                    }
+                },
+                _ => return Err("set_text: only shapes, arrows and text items".into()),
             }
-            let t = text_of(o, "text")?.ok_or("text: needed")?;
-            c.edit(i)["txt"] = json!(t);
         }
         _ => {
             return Err(format!(
-            "op: unknown {op:?}; add_shape add_line move resize repoint copy delete set_text undo"
-        ))
+                "op: unknown {op:?}; add_shape add_text add_line set_style set_text move resize repoint copy delete undo"
+            ))
         }
     }
     Ok(())
 }
 
-/// One end of an arrow: is it a triangle, its box, its side.
-type End = (bool, (f64, f64, f64, f64), u8);
-
 /// Keep arrows joined: each arrow of yours whose two ends name shapes of yours is redrawn
-/// between the sides it names.
+/// between the sides it names. An arrow on the automatic elbow route stays on it. Then the
+/// routes asked for in this call are applied.
 fn reroute(c: &mut Ctx) {
     for i in 0..c.es.len() {
         if c.es[i].dead || kind(&c.es[i].v) != Some("line") {
             continue;
         }
-        let end = |c: &Ctx, k: &str| -> Option<End> {
+        let end = |c: &Ctx, k: &str| -> Option<(Value, u8)> {
             let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
             let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
             let j = c.shape(n).ok()?;
-            Some((kind(&c.es[j].v) == Some("tri"), bbox(&c.es[j].v)?, s))
+            Some((c.es[j].v.clone(), s))
         };
         let (Some(a), Some(b)) = (end(c, "a"), end(c, "b")) else {
             continue;
         };
-        let (pa, pb) = (mid(a.0, a.1, a.2), mid(b.0, b.1, b.2));
+        let (pa, pb) = (mid(&a.0, a.1), mid(&b.0, b.1));
         let new = [pa.0, pa.1, 0.5, pb.0, pb.1, 0.5];
         let old = pts(&c.es[i].v);
         let same = old.len() == 6 && old.iter().zip(&new).all(|(x, y)| (x - y).abs() < 1e-4);
         if !same {
-            set_pts(c.edit(i), &new);
+            let was_auto = old.len() == 6 && {
+                let bends: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
+                    .as_array()
+                    .map(|w| {
+                        w.iter()
+                            .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                wb_page::shape::is_auto(&[old[0], old[1], old[3], old[4]], &bends)
+            };
+            let v = c.edit(i);
+            set_pts(v, &new);
+            if was_auto {
+                let _ = look::route(v, "elbow");
+            }
+        }
+    }
+    for (i, how) in std::mem::take(&mut c.routes) {
+        if !c.es[i].dead {
+            let _ = look::route(c.edit(i), &how);
         }
     }
 }
@@ -462,6 +554,7 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
             .collect(),
         nonce: nonce.to_string(),
         k: 0,
+        routes: Vec::new(),
     };
     let undoing = ops.len() == 1 && ops[0].get("op").and_then(Value::as_str) == Some("undo");
     if undoing {
@@ -476,9 +569,18 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
         for j in &last.removed {
             if let Ok(v) = serde_json::from_str::<Value>(j) {
                 if let Some(n) = node(&v) {
-                    c.name_free(n)?;
+                    c.name_free(n).or_else(|e| {
+                        // an old cylinder still has its prefix; that is not a clash
+                        if n.starts_with("cyl_") && c.shape(n).is_err() {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    })?;
                 }
-                c.add(v);
+                let mut v = v;
+                v["id"] = json!(c.fresh());
+                c.push(v);
             }
         }
     } else {
@@ -510,8 +612,12 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
             (Some(o), false, true) => {
                 undo.push(o.clone());
                 now.removed.extend(e.old.clone());
-                // Ids may not be reused: the edited copy is a new item.
+                // Ids may not be reused: the edited copy is a new item, which keeps the
+                // stable reference the agent knows (the old id, if it had none yet).
                 let mut f = make(e);
+                if f["sh"].is_object() && f["sh"].get("rf").is_none() {
+                    f["sh"]["rf"] = json!(o);
+                }
                 let id = format!("{}{}", c.nonce, 1000 + frames.len());
                 f["id"] = json!(id);
                 now.added.push(id);
@@ -531,7 +637,17 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
     if frames.len() + undo.len() > crate::room::MAX_BATCH {
         return Err("too many changes in one call; send fewer".into());
     }
-    let said = json!({"added":now.added,"removed":undo});
+    // The agent is told stable ids: the reference of what it made or changed.
+    let refs: Vec<String> = frames
+        .iter()
+        .map(|f| reported(&json!({"id":f["id"],"sh":f["sh"]})).to_string())
+        .collect();
+    let gone: Vec<&str> =
+        c.es.iter()
+            .filter(|e| e.dead && e.orig.is_some())
+            .map(|e| reported(&e.v))
+            .collect();
+    let said = json!({"added":refs,"removed":gone});
     Ok(Plan {
         undo,
         frames,

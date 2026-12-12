@@ -10,6 +10,7 @@ pub mod import;
 pub mod keys;
 pub mod limits;
 pub mod local;
+pub mod look;
 pub mod mcp;
 pub mod memory;
 pub mod room;

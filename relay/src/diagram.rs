@@ -3,42 +3,37 @@
 //! `s` frames for one atomic `x` batch. Nothing here touches a room: the room applies the
 //! frames as the agent's own layer, so every rule the board has for people applies too.
 //!
-//! Connectors are attached by anchor `{n,s,t}` so they follow when a shape moves. A cylinder
-//! is a `rect` named `cyl_...` (ADR 0002).
+//! Connectors are attached by anchor `{n,s,t}` so they follow when a shape moves. A node's text
+//! is the shape's own label (`l`), and an edge's text is the arrow's, so both travel with it.
 
 use crate::keys::valid_id;
+use crate::look;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub const MAX_NODES: usize = 40;
 pub const MAX_EDGES: usize = 80;
 pub const MAX_LABEL: usize = 80;
-/// Most items one diagram may add: 2 per node (shape + text) and 2 per edge (line + label),
-/// which stays under the batch limit of 256.
-pub const MAX_ITEMS: usize = 2 * MAX_NODES + 2 * MAX_EDGES;
+/// Most items one diagram may add: 1 per node and 1 per edge, well under the batch limit of 256.
+pub const MAX_ITEMS: usize = MAX_NODES + MAX_EDGES;
 
-const FONT: f64 = 0.02;
+const FONT: f64 = 0.018;
 const CHAR_W: f64 = 0.55 * FONT;
 const LINE_H: f64 = 1.25 * FONT;
 const MIN_W: f64 = 0.10;
 const MIN_H: f64 = 0.07;
 const GAP_LAYER: f64 = 0.11;
 const GAP_NODE: f64 = 0.04;
-const INK: &str = "#1f2937";
-const LINE_W: f64 = 0.003;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    Rect,
-    Ellipse,
-    Tri,
-    Cyl,
-}
+const INK: &str = look::INK;
+const LINE_W: f64 = look::LINE_W;
 
 struct Node {
     name: String,
     text: String,
-    kind: Kind,
+    /// The wire kind, and the corner radius its name implies.
+    kind: &'static str,
+    rr: Option<f64>,
+    style: serde_json::Map<String, Value>,
     group: Option<String>,
     w: f64,
     h: f64,
@@ -71,27 +66,13 @@ fn text_size(t: &str) -> (usize, usize) {
 
 /// The point on a node's side `side` at the middle, as the page computes it.
 fn mid(n: &Node, side: u8) -> (f64, f64) {
-    let (x0, y0, x1, y1) = (n.x, n.y, n.x + n.w, n.y + n.h);
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    match n.kind {
-        Kind::Tri => match side.min(2) {
-            0 => ((cx + x1) / 2.0, (y0 + y1) / 2.0),
-            1 => (cx, y1),
-            _ => ((x0 + cx) / 2.0, (y0 + y1) / 2.0),
-        },
-        _ => match side % 4 {
-            0 => (cx, y0),
-            1 => (x1, cy),
-            2 => (cx, y1),
-            _ => (x0, cy),
-        },
-    }
+    look::anchor(n.kind, (n.x, n.y, n.x + n.w, n.y + n.h), side)
 }
 
 /// Which side to leave `n` by and enter `m` by, for a layout that flows `right` or down.
 fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8) {
     // Box sides run top, right, bottom, left; a triangle's run right edge, base, left edge.
-    let pick = |n: &Node, boxs: u8, tri: u8| if n.kind == Kind::Tri { tri } else { boxs };
+    let pick = |n: &Node, boxs: u8, tri: u8| if n.kind == "tri" { tri } else { boxs };
     if same {
         // Two nodes in one layer: leave by the near cross side.
         return if right {
@@ -153,31 +134,41 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
         if text.chars().count() > MAX_LABEL || text.lines().count() > 4 {
             return Err("node text: up to 80 characters, 4 lines".into());
         }
-        let kind = match s(n, "shape") {
-            None | Some("rect") => Kind::Rect,
-            Some("ellipse") => Kind::Ellipse,
-            Some("tri") => Kind::Tri,
-            Some("cylinder") => Kind::Cyl,
-            _ => return Err("shape: rect, ellipse, tri or cylinder".into()),
+        let (kind, rr) = match s(n, "shape") {
+            None => ("rect", None),
+            Some(k) => look::kind(k).ok_or(format!("shape: {}", look::KINDS))?,
         };
+        let style = look::requested(n)?;
         let group = match s(n, "group") {
             None => None,
             Some(g) if valid_id(g) => Some(g.to_string()),
             _ => return Err("group: letters, digits, - and _, up to 40".into()),
         };
+        // The label wraps to the shape, so size it for its text: a shape that holds its text
+        // in less of the box (an ellipse, a diamond, a triangle) is made bigger for it.
         let (cw, lines) = text_size(&text);
-        // A triangle and an ellipse hold their text in less of the box.
-        let pad = if matches!(kind, Kind::Ellipse | Kind::Tri) {
-            0.07
-        } else {
-            0.03
+        let fac = match kind {
+            "ellipse" | "diamond" | "tri" => 1.5,
+            "hex" | "para" | "cyl" | "doc" => 1.25,
+            _ => 1.0,
         };
-        let w = (cw as f64 * CHAR_W + pad * 2.0).clamp(MIN_W, 0.30);
-        let h = (lines as f64 * LINE_H + pad * 1.4).max(MIN_H);
+        let pad = 0.03;
+        let text_w = cw as f64 * CHAR_W * fac;
+        let w = (text_w + pad * 2.0).clamp(MIN_W, 0.30);
+        // text that does not fit one line wraps: count the lines it needs
+        let per_line = ((w - pad * 2.0) / (fac * CHAR_W)).max(1.0);
+        let wrapped: usize = text
+            .lines()
+            .map(|l| (l.chars().count() as f64 / per_line).ceil().max(1.0) as usize)
+            .sum();
+        let rows = wrapped.max(lines);
+        let h = (rows as f64 * LINE_H * fac.max(1.1) + pad * 1.4).max(MIN_H);
         nodes.push(Node {
             name: name.to_string(),
             text,
             kind,
+            rr,
+            style,
             group,
             w,
             h,
@@ -192,6 +183,7 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
         b: usize,
         label: String,
         heads: &'static str,
+        style: serde_json::Map<String, Value>,
     }
     let mut edges: Vec<Edge> = Vec::new();
     for e in edges_in {
@@ -214,7 +206,14 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
             Some("none") => "none",
             _ => return Err("dir: forward, back, both or none".into()),
         };
-        edges.push(Edge { a, b, label, heads });
+        let style = look::requested(e)?;
+        edges.push(Edge {
+            a,
+            b,
+            label,
+            heads,
+            style,
+        });
     }
 
     // Layers: the longest path from a node with nothing leading to it, over the edges that
@@ -293,74 +292,46 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
         k += 1;
         format!("{nonce}{k}")
     };
-    let groups = |g: &Option<String>| g.as_ref().map(|g| json!([g]));
-    let put_text =
-        |frames: &mut Vec<Value>, id: String, t: &str, x: f64, y: f64, g: Option<Value>| {
-            let mut sh = json!({"k":"text"});
-            if let Some(g) = g {
-                sh["g"] = g;
-            }
-            frames.push(
-                json!({"t":"s","id":id,"c":INK,"w":FONT,"pts":[r(x),r(y),0.5],"txt":t,"sh":sh}),
-            );
-        };
     for nd in &nodes {
-        let (kind, name) = match nd.kind {
-            Kind::Rect => ("rect", nd.name.clone()),
-            Kind::Ellipse => ("ellipse", nd.name.clone()),
-            Kind::Tri => ("tri", nd.name.clone()),
-            // The name is the shape's: 40 characters, 4 for the prefix.
-            Kind::Cyl => ("rect", format!("cyl_{}", nd.name)),
-        };
-        if !valid_id(&name) {
-            return Err("cylinder names: up to 36 characters".into());
+        let mut sh = json!({"k":nd.kind,"n":nd.name,"f":false,"l":nd.text});
+        if let Some(rr) = nd.rr {
+            sh["rr"] = json!(rr);
         }
-        let mut sh = json!({"k":kind,"n":name,"f":false});
-        if let Some(g) = groups(&nd.group) {
+        if let Some(g) = nd.group.as_ref().map(|g| json!([g])) {
             sh["g"] = g;
         }
-        frames.push(json!({"t":"s","id":id(),"c":INK,"w":LINE_W,
-            "pts":[r(nd.x),r(nd.y),0.5,r(nd.x+nd.w),r(nd.y+nd.h),0.5],"sh":sh}));
-        let (cw, lines) = text_size(&nd.text);
-        put_text(
-            &mut frames,
-            id(),
-            &nd.text,
-            nd.x + nd.w / 2.0 - cw as f64 * CHAR_W / 2.0,
-            nd.y + nd.h / 2.0 - lines as f64 * LINE_H / 2.0,
-            groups(&nd.group),
-        );
+        let i = id();
+        sh["rf"] = json!(i);
+        let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
+            "pts":[r(nd.x),r(nd.y),0.5,r(nd.x+nd.w),r(nd.y+nd.h),0.5],"sh":sh});
+        look::apply(&mut f, &nd.style)?;
+        frames.push(f);
     }
-    let shape_name = |nd: &Node| match nd.kind {
-        Kind::Cyl => format!("cyl_{}", nd.name),
-        _ => nd.name.clone(),
-    };
     for e in &edges {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
         let same = a.layer == b.layer;
         let forward = a.layer < b.layer || (same && e.a < e.b);
         let (sa, sb) = sides(a, b, right, forward, same);
         let (pa, pb) = (mid(a, sa), mid(b, sb));
-        let sh = json!({"k":"line","h":e.heads,
-            "a":{"n":shape_name(a),"s":sa,"t":0.5},"b":{"n":shape_name(b),"s":sb,"t":0.5}});
-        frames.push(json!({"t":"s","id":id(),"c":INK,"w":LINE_W,
-            "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh}));
+        let mut sh = json!({"k":"line","h":e.heads,
+            "a":{"n":a.name,"s":sa,"t":0.5},"b":{"n":b.name,"s":sb,"t":0.5}});
         if !e.label.is_empty() {
-            let (cw, _) = text_size(&e.label);
-            put_text(
-                &mut frames,
-                id(),
-                &e.label,
-                (pa.0 + pb.0) / 2.0 - cw as f64 * CHAR_W / 2.0,
-                (pa.1 + pb.1) / 2.0 - LINE_H - 0.004,
-                None,
-            );
+            sh["l"] = json!(e.label);
         }
+        let i = id();
+        sh["rf"] = json!(i);
+        let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
+            "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
+        look::apply(&mut f, &e.style)?;
+        if let Some(rt) = e.style.get("route") {
+            look::route(&mut f, rt.as_str().unwrap_or(""))?;
+        }
+        frames.push(f);
     }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
-        nodes: nodes.iter().map(shape_name).collect(),
+        nodes: nodes.iter().map(|n| n.name.clone()).collect(),
     })
 }
 
@@ -398,18 +369,45 @@ mod tests {
     }
 
     #[test]
-    fn arrows_attach_by_anchor_and_a_cylinder_is_a_named_rect() {
+    fn arrows_attach_by_anchor_and_labels_are_bound_to_their_shapes() {
         let f = frames(
-            json!({"nodes":[{"name":"app"},{"name":"db","shape":"cylinder"}],
+            json!({"nodes":[{"name":"app"},{"name":"db","shape":"cylinder","text":"Orders DB"}],
             "edges":[{"from":"app","to":"db","label":"sql","dir":"both"}]}),
         );
-        let cyl = shape(&f, "cyl_db");
-        assert_eq!(cyl["sh"]["k"], "rect");
+        let cyl = shape(&f, "db");
+        assert_eq!(cyl["sh"]["k"], "cyl");
+        assert_eq!(cyl["sh"]["l"], "Orders DB");
         let line = f.iter().find(|x| x["sh"]["k"] == "line").unwrap();
         assert_eq!(line["sh"]["a"], json!({"n":"app","s":1,"t":0.5}));
-        assert_eq!(line["sh"]["b"], json!({"n":"cyl_db","s":3,"t":0.5}));
+        assert_eq!(line["sh"]["b"], json!({"n":"db","s":3,"t":0.5}));
         assert_eq!(line["sh"]["h"], "both");
-        assert!(f.iter().any(|x| x["txt"] == "sql"));
+        assert_eq!(line["sh"]["l"], "sql");
+        assert!(
+            f.iter().all(|x| x.get("txt").is_none()),
+            "no loose text items"
+        );
+    }
+
+    #[test]
+    fn styles_and_new_shapes_are_applied_and_refused_when_wrong() {
+        let f = frames(
+            json!({"nodes":[{"name":"a","shape":"diamond","style":{"fill":"light-green","stroke":"green"}},
+            {"name":"b","shape":"rrect","fill":"light-blue","font_size":"L"},{"name":"c","shape":"frame"}],
+            "edges":[{"from":"a","to":"b","style":{"dash":"dashed","route":"elbow"},"label":"yes"}]}),
+        );
+        let a = shape(&f, "a");
+        assert_eq!(a["sh"]["k"], "diamond");
+        assert_eq!(a["sh"]["fc"], "#dcfce7");
+        assert_eq!(a["c"], "#16a34a");
+        assert_eq!(shape(&f, "b")["sh"]["rr"], 0.25);
+        assert_eq!(shape(&f, "b")["sh"]["fs"], 0.026);
+        assert_eq!(shape(&f, "c")["sh"]["k"], "frame");
+        let line = f.iter().find(|x| x["sh"]["k"] == "line").unwrap();
+        assert_eq!(line["sh"]["d"], "dash");
+        assert!(line["sh"]["w"].is_array(), "an elbow route has bends");
+        let bad = |v: Value| layout(&v, "t").err().unwrap();
+        assert!(bad(json!({"nodes":[{"name":"a","style":{"fill":"mauve"}}]})).contains("fill"));
+        assert!(bad(json!({"nodes":[{"name":"a","style":{"nope":1}}]})).contains("style"));
     }
 
     #[test]
@@ -419,8 +417,7 @@ mod tests {
             "edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}),
         );
         assert_eq!(shape(&f, "a")["sh"]["g"], json!(["g1"]));
-        let t = f.iter().find(|x| x["txt"] == "a").unwrap();
-        assert_eq!(t["sh"]["g"], json!(["g1"]));
+        assert_eq!(shape(&f, "a")["sh"]["l"], "a");
     }
 
     #[test]

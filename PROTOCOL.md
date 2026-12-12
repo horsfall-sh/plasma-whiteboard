@@ -67,22 +67,44 @@ A shape or an arrow is an `s` item whose `pts` is exactly two points (6 numbers:
 twice). Like every item it is immutable: moving or restyling one is an undo `u` plus a new `s`
 under a new `id`, sent together in one `x`.
 
-- **Shape:** `{"k":"rect"|"ellipse"|"tri","n":<node>,"f":<bool>,"fc"?,"d"?,"g"?}`. `pts` holds two
+- **Shape:** `{"k":<kind>,"n":<node>,"f":<bool>,"fc"?,"d"?,"g"?}` plus the label and look keys
+  below. `<kind>` is `rect`, `ellipse`, `tri`, `cyl` (cylinder), `diamond`, `hex`, `para`
+  (parallelogram), `doc` (document) or `frame` (a titled container, always drawn behind what is
+  not a frame). A `rect` whose node name starts `cyl_` is read as a cylinder too (old boards);
+  new cylinders are `cyl` and keep the name they are given. `pts` holds two
   opposite corners of its box. `n` names the shape (the same characters as an `id`) and is kept when
   it is moved, so arrows attached to it follow. Only one layer may hold a node name: an item whose
   `n` is held by a live shape of another layer is refused. `f`: filled in `c`, else outlined at
   width `w`. `fc` (`#rrggbb`, from the paint bucket) fills the inside in that colour while the
   outline stays `c`.
 - **Arrow (a straight line):** `{"k":"line","h":"none"|"end"|"start"|"both","a":<end>?,"b":<end>?,"d"?,"g"?}`.
-  `pts` holds where its start and end were drawn. `h` says which ends carry an arrowhead. An end
+  `pts` holds where its start and end were drawn. Bend nodes `w` (`[[x,y],..]`) make it
+  a bent or elbow route. `h` says which ends carry an arrowhead. An end
   that is absent is free, at its drawn point; an attached end is `{"n":<node>,"s":<side>,"t":<t>}`:
   side `s` 0 to 3 of shape `n`, and `t` 0 to 1 along that side, so it stays on the same spot of the
   shape however the shape moves or resizes. The two ends never name the same shape. An end whose
   shape is gone, or on a hidden layer, falls back to its drawn point.
-- **Text style:** a text annotation may carry `{"k":"text","b"?:true,"i"?:true,"g"?}`: bold and
+- **Label and look (shapes and arrows):** the text of a shape or an arrow is part of it, so it
+  moves, resizes and restyles with it. A shape's label is centred in the area inside its outline
+  (an ellipse about 0.7 of its width, a cylinder below its top cap, a triangle its lower part), a
+  frame's is its title at the top left, an arrow's sits at the middle of its route beside the line
+  on a white halo. It wraps to the width and shrinks to a floor, then is cut with an ellipsis. The
+  keys, all optional and written in this order after `fc` (shapes) or after the bends (arrows):
+  `l` the label (1 to 200 characters), `tc` its colour (`#rrggbb`; absent: the outline colour),
+  `fs` its size in board units (0.006 to 0.1; absent: the default for the kind), `tb` and `ti`
+  bold and italic (`true`, else left out), `ta` alignment (`"l"`, `"c"`, `"r"`), `rr` a box's
+  corner radius as a share of its shorter side (0 to 0.5), `o` opacity of the whole item (0.05 to
+  1; absent: opaque), then `rf`. The outline colour is the item's `c`, its width `w`, its dash `d`
+  and its fill `fc`.
+- **Stable reference (`rf`):** a shape, arrow, text annotation or freehand group may carry `rf`,
+  a name (the characters of an `id`) that an edit keeps. An item is immutable, so an edit is an
+  undo plus a new `s` under a new `id`, but the new one carries the old `rf`; an agent tool reports
+  and accepts `rf` as the item's id, so ids stay put across moves, resizes and restyles. A copy
+  gets a new `rf`.
+- **Text style:** a text annotation may carry `{"k":"text","b"?:true,"i"?:true,"rf"?,"g"?}`: bold and
   italic. It has `txt` and one point, as without `sh`.
 - **Freehand groups:** a freehand stroke carries `{"k":"ink","g":[..]}` only to say which groups
-  it is in.
+  it is in (and an `rf`, after the groups).
 - `d` is the line style of a shape's outline or an arrow: `"dash"` or `"dot"`; absent is solid.
 - `g` is the groups an item is in, outermost first: 1 to 8 distinct ids. Selecting one item of a
   group selects the whole outermost group. Grouping and ungrouping rewrite `g` on every member, in
