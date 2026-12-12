@@ -476,6 +476,12 @@ async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
         }
     };
 
+    // A-248: the owner is the contributor whose secret made layer 1, read from
+    // storage after the join is queued. Unknown or none: nobody is admin.
+    if let (Some(me), Role::Edit) = (who_hash, role) {
+        joined.peer.admin = app.db.owner(board).await == Some(me);
+    }
+
     let reason = relay(&app, &room, &mut sock, &mut joined, guard.budget()).await;
 
     room.leave(joined.peer);
@@ -678,6 +684,7 @@ mod catch_up_tests {
             conn: 7,
             role: db::Role::Edit,
             layer: 0,
+            admin: false,
         };
         let mem = Arc::new(memory::Memory::new(64 << 20, 8));
         let mut charge = memory::Queued::new(mem);
@@ -701,6 +708,7 @@ mod catch_up_tests {
             conn: 7,
             role: db::Role::Edit,
             layer: 0,
+            admin: false,
         };
         let mem = Arc::new(memory::Memory::new(64 << 20, 8));
         let mut charge = memory::Queued::new(mem);

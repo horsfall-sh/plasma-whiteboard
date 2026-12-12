@@ -120,6 +120,21 @@ pub enum In {
     /// applied together or not at all, and undone in one step by the page.
     #[serde(rename = "x")]
     Batch { a: Vec<serde_json::Value> },
+    /// Owner only: turn agent access on or off. Off forgets every request and session.
+    #[serde(rename = "ag")]
+    AgentSwitch { on: bool },
+    /// Owner only: the agents waiting to be let in.
+    #[serde(rename = "agl")]
+    AgentList {},
+    /// Owner only: let in the agent that shows this code, as a viewer or an editor.
+    #[serde(rename = "aga")]
+    AgentApprove { code: String, edit: bool },
+    /// Owner only: turn one waiting request away.
+    #[serde(rename = "agr")]
+    AgentReject { id: u64 },
+    /// Owner only: end every agent session now.
+    #[serde(rename = "ago")]
+    AgentSignOut {},
 }
 
 struct Stroke {
@@ -301,6 +316,8 @@ pub struct Room {
     /// Set while a build of the snapshot is alive that the room's weight counts.
     spare: Arc<AtomicBool>,
     st: Mutex<State>,
+    /// A-248: who may let agents onto this board. Memory only, off by default.
+    agents: Mutex<crate::agent::Agents>,
 }
 
 impl Drop for Room {
@@ -318,6 +335,9 @@ pub struct Peer {
     pub conn: u64,
     pub role: Role,
     pub layer: u32,
+    /// The board's owner (A-248): set by the connection from storage, never by
+    /// the room, and false when the owner is not known.
+    pub admin: bool,
 }
 
 pub struct Joined {
@@ -801,6 +821,7 @@ impl Room {
             link,
             mem,
             spare: Arc::new(AtomicBool::new(false)),
+            agents: Mutex::new(crate::agent::Agents::new()),
             st: Mutex::new(State {
                 next_seq,
                 strokes,
@@ -1087,7 +1108,12 @@ impl Room {
         snapshot.extend(live);
         snapshot.push(Utf8Bytes::from_static(r#"{"t":"ready"}"#));
         Ok(Joined {
-            peer: Peer { conn, role, layer },
+            peer: Peer {
+                conn,
+                role,
+                layer,
+                admin: false,
+            },
             rx,
             snapshot,
             hold: Some(snap),
@@ -1137,6 +1163,91 @@ impl Room {
         let conn = peer.conn;
         match msg {
             In::Join { .. } => {}
+            In::AgentSwitch { .. }
+            | In::AgentList {}
+            | In::AgentApprove { .. }
+            | In::AgentReject { .. }
+            | In::AgentSignOut {}
+                if !peer.admin =>
+            {
+                // Not the owner: no answer, so the frame teaches nothing.
+            }
+            In::AgentSwitch { on } => {
+                if !heavy.take() {
+                    return;
+                }
+                let mut ag = self.agents.lock().unwrap();
+                ag.set_enabled(on);
+                let h = if on {
+                    ag.handle().to_string()
+                } else {
+                    String::new()
+                };
+                drop(ag);
+                self.only(conn, format!(r#"{{"t":"ag","on":{on},"h":"{h}"}}"#));
+            }
+            In::AgentList {} => {
+                if !heavy.take() {
+                    return;
+                }
+                let mut ag = self.agents.lock().unwrap();
+                let on = ag.enabled();
+                let sessions = ag.sessions();
+                let rows: Vec<String> = ag
+                    .list(Instant::now())
+                    .iter()
+                    .map(|p| {
+                        let l = serde_json::to_string(&p.label).unwrap_or_else(|_| "\"\"".into());
+                        let a =
+                            serde_json::to_string(&p.addr_prefix).unwrap_or_else(|_| "\"\"".into());
+                        format!(r#"{{"id":{},"n":{l},"ip":{a},"age":{}}}"#, p.id, p.age_s)
+                    })
+                    .collect();
+                drop(ag);
+                self.only(
+                    conn,
+                    format!(
+                        r#"{{"t":"agl","on":{on},"s":{sessions},"a":[{}]}}"#,
+                        rows.join(",")
+                    ),
+                );
+            }
+            In::AgentApprove { code, edit } => {
+                if !heavy.take() {
+                    return;
+                }
+                let role = if edit { Role::Edit } else { Role::View };
+                let r = self
+                    .agents
+                    .lock()
+                    .unwrap()
+                    .approve(Instant::now(), &code, role);
+                let why = match r {
+                    Ok(()) => "ok",
+                    Err(crate::agent::Refuse::Locked) => "locked",
+                    Err(crate::agent::Refuse::Full) => "full",
+                    Err(crate::agent::Refuse::Off) => "off",
+                    Err(_) => "no",
+                };
+                self.only(
+                    conn,
+                    format!(r#"{{"t":"aga","ok":{},"why":"{why}"}}"#, r.is_ok()),
+                );
+            }
+            In::AgentReject { id } => {
+                if !heavy.take() {
+                    return;
+                }
+                let ok = self.agents.lock().unwrap().reject(id);
+                self.only(conn, format!(r#"{{"t":"agr","ok":{ok}}}"#));
+            }
+            In::AgentSignOut {} => {
+                if !heavy.take() {
+                    return;
+                }
+                self.agents.lock().unwrap().sign_all_out();
+                self.only(conn, r#"{"t":"ago","ok":true}"#.to_string());
+            }
             In::Name { n, c } => {
                 let Some(name) = clean_name(&n) else {
                     return;
@@ -2038,6 +2149,73 @@ mod tests {
         assert_eq!(frames.len(), 5, "one `no` per new item: {frames:?}");
         assert!(frames.iter().all(|f| f.contains(r#""t":"no""#)));
         assert_eq!(slots.len(), 1, "one ring slot, not {}", slots.len());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A-248: only the owner's connection may touch agent access; anyone else gets
+    /// silence, and the switch, the list and the sign-out answer the asker alone.
+    #[tokio::test]
+    async fn only_the_owner_runs_agent_access() {
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-room-agent-{}.db", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let loaded = Loaded {
+            layers: Vec::new(),
+            strokes: Vec::new(),
+        };
+        let room = Room::new(board, loaded, Arc::new(Memory::new(1 << 26, 8)));
+        let mut j = room
+            .join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let mut got = |room: &Room, peer: Peer, m: &str| -> Vec<String> {
+            while j.rx.try_recv().is_ok() {}
+            room.handle(peer, m, &db, &mut budget);
+            let mut v = Vec::new();
+            while let Ok(o) = j.rx.try_recv() {
+                assert_eq!(o.only, peer.conn, "answers go to the asker alone");
+                v.extend(o.frames().map(str::to_string));
+            }
+            v
+        };
+        let guest = j.peer;
+        assert!(!guest.admin);
+        for m in [
+            r#"{"t":"ag","on":true}"#,
+            r#"{"t":"agl"}"#,
+            r#"{"t":"aga","code":"AAAAAAAA","edit":false}"#,
+            r#"{"t":"agr","id":1}"#,
+            r#"{"t":"ago"}"#,
+        ] {
+            assert!(got(&room, guest, m).is_empty(), "not the owner: {m}");
+        }
+        assert!(!room.agents.lock().unwrap().enabled(), "still off");
+        let owner = Peer {
+            admin: true,
+            ..guest
+        };
+        let on = got(&room, owner, r#"{"t":"ag","on":true}"#);
+        assert_eq!(on.len(), 1);
+        assert!(on[0].starts_with(r#"{"t":"ag","on":true,"h":""#), "{on:?}");
+        assert!(room.agents.lock().unwrap().enabled());
+        let l = got(&room, owner, r#"{"t":"agl"}"#);
+        assert_eq!(l, vec![r#"{"t":"agl","on":true,"s":0,"a":[]}"#.to_string()]);
+        let a = got(
+            &room,
+            owner,
+            r#"{"t":"aga","code":"ZZZZZZZZ","edit":false}"#,
+        );
+        assert_eq!(a, vec![r#"{"t":"aga","ok":false,"why":"no"}"#.to_string()]);
+        let o = got(&room, owner, r#"{"t":"ago"}"#);
+        assert_eq!(o, vec![r#"{"t":"ago","ok":true}"#.to_string()]);
+        let off = got(&room, owner, r#"{"t":"ag","on":false}"#);
+        assert_eq!(off, vec![r#"{"t":"ag","on":false,"h":""}"#.to_string()]);
         let _ = std::fs::remove_file(&path);
     }
 
