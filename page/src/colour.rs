@@ -234,8 +234,6 @@ mod tests {
     }
 }
 
-/// The dark label colour: the board's ink.
-
 /// The relative luminance of `#rrggbb` (WCAG 2), or `None` for anything else.
 fn luminance(hex: &str) -> Option<f64> {
     let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
