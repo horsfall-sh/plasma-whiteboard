@@ -437,7 +437,7 @@ async fn local_ping(
     State(app): State<Arc<App>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Response {
     let Some(key) = app.cfg.local_key.as_deref() else {
         return plain(StatusCode::NOT_FOUND, "not found");
@@ -445,7 +445,18 @@ async fn local_ping(
     if !local_peer(&headers, addr) {
         return plain(StatusCode::FORBIDDEN, "local only");
     }
-    let n = q.get("n").map_or("", String::as_str);
+    let n = raw
+        .as_deref()
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("n="))
+        .unwrap_or("");
+    if !n
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return plain(StatusCode::BAD_REQUEST, "bad nonce");
+    }
     if n.is_empty() || n.len() > 64 {
         return plain(StatusCode::BAD_REQUEST, "bad nonce");
     }
