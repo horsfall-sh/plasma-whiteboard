@@ -880,8 +880,23 @@ mod tests {
         let db = Db::open(&path).unwrap();
         let board = db.create_board([1; 32], [2; 32]).await.unwrap();
         let link = Link::new(board, || {});
+        let stroke = |db: &Db, link: &Arc<Link>, seq: u64, id: &str| {
+            db.add_stroke(
+                link,
+                seq,
+                id.into(),
+                1,
+                "#000".into(),
+                1.0,
+                "[0,0,0.5]".into(),
+                None,
+                None,
+                Box::new(|| {}),
+            )
+        };
         db.add_layer(&link, 1, [3; 32], "#000".into());
-        db.add_layer(&link, 1, [3; 32], "#111".into()); // same key: fails
+        stroke(&db, &link, 1, "a");
+        stroke(&db, &link, 1, "dup"); // same seq: fails
         db.add_layer(&link, 2, [3; 32], "#222".into()); // after the failure
         let _ = db.load(board).await;
         assert!(link.is_dead());
