@@ -115,7 +115,11 @@ pub fn mermaid_to_args(src: &str) -> Result<Value, String> {
     let mut direction = "down";
     let mut seen_head = false;
     let mut groups: Vec<String> = Vec::new();
-    let mut put = |nodes: &mut Vec<N>, name: String, text, shape, group: Option<&String>| {
+    let put = |nodes: &mut Vec<N>,
+               name: String,
+               text: Option<String>,
+               shape: Option<&'static str>,
+               group: Option<&String>| {
         if let Some(n) = nodes.iter_mut().find(|n| n.name == name) {
             if text.is_some() {
                 n.text = text;
