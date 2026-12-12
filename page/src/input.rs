@@ -473,6 +473,8 @@ pub struct Input {
     /// A-249: a free point on a box's outline, made by a double-click there. The next press on
     /// it starts a line from it; any other press drops it, so nothing is kept unless a line starts.
     outline: Option<End>,
+    /// S2-6: a line started by a click on a node and waiting for the second click.
+    armed: Option<End>,
     /// A-251: the bend node last picked (line id, index): Delete removes it.
     node_pick: Option<(String, usize)>,
     /// A-251: when and which node was last pressed (for a double-click).
@@ -518,6 +520,7 @@ impl Default for Input {
             group_path: vec![],
             last_click: None,
             outline: None,
+            armed: None,
             node_pick: None,
             last_node: None,
             add_at: None,
@@ -1857,7 +1860,17 @@ impl Input {
             return self.show(h, None);
         }
         let (x, y) = Self::board_at(h, e);
-        let (_, dots) = self.end_at(h, x, y, None);
+        let (end, dots) = self.end_at(h, x, y, None);
+        if let Some(a) = self.armed.clone() {
+            // the first click is down: the line follows the pointer
+            let mut shown = Shown {
+                at: (end.x, end.y),
+                glide: None,
+                dots,
+            };
+            let o = self.line_ghost(h, &a, &end, &mut shown);
+            return self.show(h, Some(o));
+        }
         self.show(
             h,
             (!dots.is_empty()).then(|| Overlay {
@@ -1875,6 +1888,25 @@ impl Input {
             Tool::Line => {
                 let (a, dots) = self.end_at(h, x, y, None);
                 let a = Self::snap_end(h, a);
+                // S2-6: the second click of click-click: the line runs from the first node to
+                // where this one lands
+                let a = match self.armed.take() {
+                    Some(first) => {
+                        let b = Self::snap_end(h, a);
+                        self.gest = Some(Gest::Line {
+                            pointer,
+                            a: first,
+                            b: b.clone(),
+                            shown: Shown {
+                                at: (b.x, b.y),
+                                glide: None,
+                                dots,
+                            },
+                        });
+                        return;
+                    }
+                    None => a,
+                };
                 let shown = Shown {
                     at: (a.x, a.y),
                     glide: None,
@@ -1947,8 +1979,13 @@ impl Input {
             self.queue_flush(h);
         }
         let p = [a.x, a.y, x, y];
-        let bends = if pen.bent { shape::elbow(&p) } else { vec![] };
-        let ops = shape::bent_ops(&p, &bends, w, pen.heads, pen.style.d, bw);
+        // S2-6: the preview is routed by the current style, round the shapes, as it will be
+        let bends = match pen.style.rt {
+            Some(k) => h.scene().route_nodes(k, pen.style.no_av, &a.at, &b.at, &p),
+            None if pen.bent => shape::elbow(&p),
+            None => vec![],
+        };
+        let ops = shape::bent_ops_as(&p, &bends, w, pen.heads, pen.style.d, bw, pen.style.rt);
         Overlay {
             ghosts: vec![(pen.color.clone().unwrap_or_default(), ops)],
             dots: shown.dots.clone(),
@@ -2170,6 +2207,10 @@ impl Input {
             }
             Gest::Line { a, b, .. } => {
                 if (b.x - a.x).hypot(b.y - a.y) < 4.0 * px {
+                    // a click on a node starts a line that the next click finishes
+                    if a.at.is_some() {
+                        self.armed = Some(a);
+                    }
                     return;
                 }
                 let pts = [pt(a.x, a.y), pt(b.x, b.y)].concat();
@@ -2361,6 +2402,7 @@ impl Input {
     /// Escape, a tool change or the page hiding: drop the gesture and its overlay.
     pub fn cancel_shape(&mut self, h: &mut impl Host) {
         self.gest = None;
+        self.armed = None;
         self.hover = Hover::default();
         self.show(h, None);
     }
@@ -7376,5 +7418,43 @@ mod tests {
         assert_eq!(ln.st.rt, None, "the nodes are the line's own now");
         let mid = [x + 0.2, y, x + 0.3, y + 0.1];
         assert!(!path_enters(&mut h, &ln, mid), "clear of box 2");
+    }
+
+    #[test]
+    fn a_line_from_the_bottom_node_of_box_3_round_the_side_into_box_1_is_routed_in_each_style() {
+        use crate::route::RouteKind;
+        for kind in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            let (x, y) = mid(&h);
+            h.pen.tool = Tool::Shape(BoxKind::Rect);
+            for k in 0..3 {
+                let y0 = y + 0.15 * k as f64;
+                drag(&mut h, &mut i, (x, y0), (x + 0.2, y0 + 0.08));
+            }
+            h.pen.style.rt = Some(kind);
+            h.pen.tool = Tool::Line;
+            // box 3's bottom node to box 1's top node
+            drag(&mut h, &mut i, (x + 0.1, y + 0.38), (x + 0.1, y));
+            let ln = last_line(&h);
+            let Some(Shape::Line { a, b, bends, .. }) = &ln.sh else {
+                unreachable!()
+            };
+            let (a, b) = (
+                a.as_ref().expect("starts on a node"),
+                b.as_ref().expect("ends on a node"),
+            );
+            assert_eq!((a.s, b.s), (2, 0), "{kind:?}: bottom of 3 to top of 1");
+            assert!(bends.len() >= 3, "{kind:?}: {bends:?}");
+            // it goes round: some node is outside the right edge of the stack
+            assert!(bends.iter().any(|n| n.0 > x + 0.2), "{kind:?}: {bends:?}");
+            for k in 1..2 {
+                let y0 = y + 0.15 * k as f64;
+                assert!(
+                    !path_enters(&mut h, &ln, [x, y0, x + 0.2, y0 + 0.08]),
+                    "{kind:?}: box {}",
+                    k + 1
+                );
+            }
+        }
     }
 }
