@@ -4343,6 +4343,30 @@ fn wire(page: &Page) {
         });
     });
     listen_id("textMenu", "click", |e| {
+        // S2-3: size, alignment and colour act on the selection; with nothing selected they
+        // are the defaults for what is drawn next
+        if let Some(b) = closest(&e, "button[data-key]") {
+            let (Some(k), Some(v)) = (b.get_attribute("data-key"), b.get_attribute("data-val"))
+            else {
+                return;
+            };
+            with(|a| {
+                let App { inp, page, .. } = a;
+                if inp.sel.is_empty() {
+                    match k.as_str() {
+                        "fs" => page.style.fs = input::fs_key(&v),
+                        "ta" => page.style.ta = crate::shape::Align::from_key(&v),
+                        "tc" => page.style.tc = if v == "auto" { None } else { Some(v.clone()) },
+                        _ => {}
+                    }
+                    page.show_toast("New shapes and arrows will use this.", None, 1500);
+                } else {
+                    inp.restyle_sel(page, &k, &v);
+                }
+                page.mark_tools();
+            });
+            return;
+        }
         let Some(b) = closest(&e, "#boldBtn, #italicBtn") else {
             return;
         };

@@ -1279,14 +1279,7 @@ impl Input {
             return false;
         }
         let colour = |v: &str| shape::rgb(v).map(|_| v.to_ascii_lowercase());
-        let size = |v: &str| match v {
-            "XS" => Some(0.010),
-            "S" => Some(0.014),
-            "M" => Some(0.018),
-            "L" => Some(0.026),
-            "XL" => Some(0.038),
-            _ => None,
-        };
+        let size = fs_key;
         let mut old = Vec::new();
         let mut new = Vec::new();
         for it in self.sel_items(h) {
@@ -1312,6 +1305,14 @@ impl Input {
                     } else {
                         Some(t)
                     };
+                }
+                "tc" if val == "auto" => {
+                    n.st.tc =
+                        n.st.fc
+                            .as_deref()
+                            .filter(|_| boxy)
+                            .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
+                            .map(|(c, _)| c.to_string());
                 }
                 "tc" => n.st.tc = colour(val),
                 "fs" => n.st.fs = size(val),
@@ -3801,6 +3802,18 @@ pub fn editor_box(ed: &Editor, v: &View) -> (f64, f64, f64, f64) {
     (left, top, px, width)
 }
 
+/// The label size a menu key names, in board units; `auto` and anything else: the default.
+pub fn fs_key(v: &str) -> Option<f64> {
+    match v {
+        "XS" => Some(0.010),
+        "S" => Some(0.014),
+        "M" => Some(0.018),
+        "L" => Some(0.026),
+        "XL" => Some(0.038),
+        _ => None,
+    }
+}
+
 /// S2-2: the inner text box of a label editor in CSS px: left, top, width, height.
 pub fn label_editor_box(le: &LabelEdit, v: &View) -> (f64, f64, f64, f64) {
     let k = v.bw * v.zoom;
@@ -5371,6 +5384,34 @@ mod tests {
         assert_eq!(
             lab[0].sh.as_ref().and_then(Shape::node),
             le.shape.sh.as_ref().and_then(Shape::node)
+        );
+    }
+
+    #[test]
+    fn the_text_menu_keys_restyle_the_selection_and_auto_colour_reads_on_the_fill() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        click(&mut h, &mut i, x + 0.02, y + 0.09, false);
+        assert!(i.restyle_sel(&mut h, "fill", "#1e3a8a"));
+        assert!(i.restyle_sel(&mut h, "fs", "XL"));
+        assert!(i.restyle_sel(&mut h, "ta", "r"));
+        assert!(i.restyle_sel(&mut h, "tc", "#ff0000"));
+        assert!(i.restyle_sel(&mut h, "tc", "auto"));
+        let b = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.st.fc.as_deref() == Some("#1e3a8a"))
+            .expect("box");
+        assert_eq!(b.st.fs, Some(0.038));
+        assert_eq!(b.st.ta, Some(shape::Align::Right));
+        // a dark fill gets light text
+        assert!(
+            b.st.tc
+                .as_deref()
+                .is_some_and(|c| c != "#ff0000" && c != "#1f2937"),
+            "{:?}",
+            b.st.tc
         );
     }
 
