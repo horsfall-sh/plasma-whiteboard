@@ -2298,10 +2298,10 @@ async fn local_import_then_dump_gives_the_same_board_and_a_board_survives_a_rela
     let run = format!("x-wb-run: {RUN_KEY}\r\n");
     let doc = json!({
         "format": "wb-board/1",
-        "layers": [{"n": 1, "who": "05".repeat(32), "color": "#f00"}],
+        "layers": [{"n": 1, "who": "05".repeat(32), "color": "#ff0000"}],
         "strokes": [
-            {"seq": 1, "id": "a", "layer": 1, "color": "#f00", "width": 2.0, "pts": "[[0,0],[1,1]]", "txt": null, "sh": null, "state": 0, "sheet": 0},
-            {"seq": 2, "id": "b", "layer": 1, "color": "#f00", "width": 2.0, "pts": "[]", "txt": null, "sh": null, "state": 1, "sheet": 0}
+            {"seq": 1, "id": "a", "layer": 1, "color": "#ff0000", "width": 2.0, "pts": "[0,0,1,1]", "txt": null, "sh": null, "state": 0, "sheet": 0},
+            {"seq": 2, "id": "b", "layer": 1, "color": "#ff0000", "width": 2.0, "pts": "[]", "txt": null, "sh": null, "state": 1, "sheet": 0}
         ]
     });
     let s = start_with(cfg()).await;
@@ -2652,6 +2652,101 @@ mod bridge_tests {
             );
         }
         assert!(wb_relay::local::check_bind(&"127.0.0.1:0".parse().unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn g1_g5_g6_local_routes_need_the_key_a_loopback_host_and_no_origin_and_stay_dark_without_local(
+    ) {
+        let s = start_with(local_cfg(&temp_db("bridge8"))).await;
+        let run = format!("x-wb-run: {RUN_KEY}\r\n");
+        let q = json!({"edit":"x"}).to_string();
+        // G1: the right key is not enough with a browser Origin or a non-loopback Host.
+        for (host, h) in [
+            (
+                "127.0.0.1",
+                format!("{run}Origin: https://evil.example\r\n"),
+            ),
+            ("127.0.0.1", format!("{run}Origin: http://127.0.0.1\r\n")),
+            ("evil.example", run.clone()),
+            ("192.168.1.5", run.clone()),
+        ] {
+            for path in ["/local/dump", "/local/admit", "/local/import"] {
+                let (st, b) = raw(&s.addr, "POST", path, host, &h, &q).await;
+                assert_eq!(st, 403, "{host} {path}");
+                // G5: the key is in no answer.
+                assert!(!b.contains(RUN_KEY));
+            }
+        }
+        let (st, b) = raw(&s.addr, "GET", "/local/ping?n=abc", "127.0.0.1", &run, "").await;
+        assert_eq!(st, 200, "{b}");
+        assert!(!b.contains(RUN_KEY));
+        // G4: a body past 4096 bytes to dump or admit is refused.
+        let big = "x".repeat(5000);
+        for path in ["/local/dump", "/local/admit"] {
+            let (st, b) = raw(&s.addr, "POST", path, "127.0.0.1", &run, &big).await;
+            assert!(st == 413 || st == 400, "{path} {st}");
+            assert!(!b.contains(RUN_KEY));
+        }
+        s.stop().await;
+
+        // G6: a relay without --local, behind a trusted proxy, with a loopback peer and Host.
+        let mut cfg = config(&temp_db("bridge9"));
+        cfg.trust_proxy = true;
+        let s = start_with(cfg).await;
+        for (m, path) in [
+            ("GET", "/local/ping?n=abc"),
+            ("POST", "/local/admit"),
+            ("POST", "/local/dump"),
+            ("POST", "/local/import"),
+        ] {
+            let (st, _) = raw(&s.addr, m, path, "127.0.0.1", &run, &q).await;
+            assert_eq!(st, 404, "{path}");
+        }
+        let (st, _) = raw(&s.addr, "POST", "/mcp", "127.0.0.1", "", "{}").await;
+        assert_eq!(st, 403, "plain http /mcp still wants https");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn g7_board_names_and_the_data_dir_cannot_be_climbed_out_of_or_redirected() {
+        use std::os::unix::fs::symlink;
+        let s = start_with(local_cfg(&temp_db("bridge10"))).await;
+        let root = store_dir("g7");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let mut b = bridge(&dirs, &s, "claude");
+        for bad in [
+            "../evil",
+            "a/b",
+            "..",
+            ".",
+            "",
+            "a.b",
+            &"x".repeat(41),
+            "a\\b",
+        ] {
+            let (_, err) = tool(&mut b, "wb_create", json!({"name": bad})).await;
+            assert!(err, "create {bad:?}");
+            let (_, err) = tool(&mut b, "wb_open", json!({"name": bad})).await;
+            assert!(err, "open {bad:?}");
+        }
+        let outside = root.parent().unwrap().join("evil.wb.json");
+        assert!(!outside.exists());
+        // A store folder that is a symbolic link is refused, and an existing .gitignore
+        // (even a dangling link) is left alone.
+        let other = store_dir("g7b");
+        std::fs::create_dir_all(&other).unwrap();
+        let elsewhere = other.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        symlink(&elsewhere, other.join("secrets")).unwrap();
+        assert!(Dirs::prepare(&other).is_err());
+        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+        let third = store_dir("g7c");
+        std::fs::create_dir_all(&third).unwrap();
+        let target = third.parent().unwrap().join("nowhere");
+        symlink(&target, third.join(".gitignore")).unwrap();
+        Dirs::prepare(&third).unwrap();
+        assert!(!target.exists());
+        s.stop().await;
     }
 
     #[tokio::test]

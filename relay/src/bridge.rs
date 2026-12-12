@@ -48,6 +48,11 @@ pub struct Dirs {
 #[cfg(unix)]
 fn make_dir(p: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(io::Error::other(
+            "refusing to use a symbolic link as a store folder",
+        ));
+    }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(mode)
@@ -92,8 +97,14 @@ impl Dirs {
     pub fn prepare(root: &Path) -> io::Result<Dirs> {
         make_dir(root, 0o755)?;
         let ignore = root.join(".gitignore");
-        if !ignore.exists() {
-            std::fs::write(&ignore, "*\n!.gitignore\n")?;
+        // Never overwrite one that is there (a symbolic link, even a dangling one, counts).
+        if std::fs::symlink_metadata(&ignore).is_err() {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&ignore)?;
+            f.write_all(b"*\n!.gitignore\n")?;
         }
         let d = Dirs {
             root: root.to_path_buf(),
@@ -778,7 +789,15 @@ impl Bridge {
                 if let Some(svg) = res["result"]["content"][0]["text"].as_str() {
                     self.exports += 1;
                     let f = format!("{name}-{}-{}.svg", now_secs(), self.exports);
-                    if std::fs::write(self.dirs.exports.join(&f), svg).is_ok() {
+                    let made = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(self.dirs.exports.join(&f))
+                        .and_then(|mut o| {
+                            use std::io::Write;
+                            o.write_all(svg.as_bytes())
+                        });
+                    if made.is_ok() {
                         if let Some(a) = res["result"]["content"].as_array_mut() {
                             a.push(json!({"type":"text","text":format!("written to .whiteboard/exports/{f}")}));
                         }

@@ -9,8 +9,8 @@ pub const FORMAT: &str = "wb-board/1";
 /// A document larger than this is refused on load.
 pub const MAX_DOC: usize = 64 << 20;
 /// Limits on one stroke's fields and on the whole board; a document past them is refused.
-const MAX_ID: usize = 64;
-const MAX_COLOR: usize = 32;
+const MAX_SHEET: u32 = 1 << 30;
+const MAX_LAYER_N: u32 = 1 << 20;
 const MAX_PTS: usize = 1 << 20;
 const MAX_TXT: usize = 1 << 16;
 const MAX_LAYERS: usize = 4096;
@@ -31,6 +31,18 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
         *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// `pts` is written into a frame as it stands, so it must be one JSON array of finite numbers.
+fn pts_ok(p: &str) -> bool {
+    p.len() <= MAX_PTS
+        && matches!(serde_json::from_str::<Value>(p), Ok(Value::Array(a))
+            if a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)))
+}
+
+/// `sh` is written into a frame as it stands, so it must be one JSON object.
+fn sh_ok(p: &str) -> bool {
+    p.len() <= MAX_TXT && matches!(serde_json::from_str::<Value>(p), Ok(Value::Object(_)))
 }
 
 /// The board as a JSON value: layers by number, strokes in `seq` order.
@@ -74,10 +86,13 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             .get("color")
             .and_then(Value::as_str)
             .ok_or("bad layer color")?;
-        if color.len() > MAX_COLOR {
+        if !crate::keys::valid_color(color) {
             return Err("bad layer color".into());
         }
         let n = u32::try_from(n).map_err(|_| "bad layer n")?;
+        if n > MAX_LAYER_N {
+            return Err("bad layer n".into());
+        }
         if out.layers.iter().any(|x| x.0 == n) {
             return Err("duplicate layer".into());
         }
@@ -118,16 +133,15 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             .get("width")
             .and_then(Value::as_f64)
             .ok_or("bad stroke width")?;
+        let sheet = u32::try_from(u("sheet")?).map_err(|_| "bad stroke sheet")?;
         let layer = u32::try_from(u("layer")?).map_err(|_| "bad stroke layer")?;
-        if id.is_empty()
-            || id.len() > MAX_ID
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || color.len() > MAX_COLOR
-            || pts.len() > MAX_PTS
+        if !crate::keys::valid_id(&id)
+            || !crate::keys::valid_color(&color)
+            || !pts_ok(&pts)
+            || !sh.as_deref().is_none_or(sh_ok)
+            || sheet > MAX_SHEET
+            || layer > MAX_LAYER_N
             || txt.as_ref().is_some_and(|x| x.len() > MAX_TXT)
-            || sh.as_ref().is_some_and(|x| x.len() > MAX_TXT)
             || !width.is_finite()
             || !(0.0..=MAX_WIDTH).contains(&width)
         {
@@ -146,7 +160,7 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             txt,
             sh,
             state: state as u8,
-            sheet: u32::try_from(u("sheet")?).map_err(|_| "bad stroke sheet")?,
+            sheet,
         });
     }
     Ok(out)
@@ -158,13 +172,16 @@ mod tests {
 
     fn sample() -> Loaded {
         Loaded {
-            layers: vec![(2, [7; 32], "#00f".into()), (1, [9; 32], "#f00".into())],
+            layers: vec![
+                (2, [7; 32], "#0000ff".into()),
+                (1, [9; 32], "#ff0000".into()),
+            ],
             strokes: vec![
                 StrokeRow {
                     seq: 2,
                     id: "b".into(),
                     layer: 2,
-                    color: "#00f".into(),
+                    color: "#0000ff".into(),
                     width: 2.5,
                     pts: "[]".into(),
                     txt: Some("hi".into()),
@@ -176,9 +193,9 @@ mod tests {
                     seq: 1,
                     id: "a".into(),
                     layer: 1,
-                    color: "#f00".into(),
+                    color: "#ff0000".into(),
                     width: 1.0,
-                    pts: "[[0,0],[1,1]]".into(),
+                    pts: "[0,0,1,1]".into(),
                     txt: None,
                     sh: Some("{\"k\":1}".into()),
                     state: 0,
@@ -222,6 +239,17 @@ mod tests {
         let mut j = ok.clone();
         j["strokes"][0]["id"] = json!("../x");
         assert!(from_json(&j).is_err());
+        for (k, bad) in [
+            ("color", json!("red\",\"x\":\"")),
+            ("pts", json!("[1,2],\"x\":3")),
+            ("pts", json!("[1,\"a\"]")),
+            ("sh", json!("{\"k\":1},\"y\":2")),
+            ("sheet", json!(u32::MAX)),
+        ] {
+            let mut j = ok.clone();
+            j["strokes"][0][k] = bad;
+            assert!(from_json(&j).is_err(), "{k}");
+        }
         let mut j = ok.clone();
         j["strokes"][0]["width"] = json!(1e30);
         assert!(from_json(&j).is_err());
