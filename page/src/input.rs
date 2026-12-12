@@ -2748,7 +2748,7 @@ impl Input {
                 old, fx, fy, bb, ..
             } => {
                 let (px, py) = Self::snap(h, x, y);
-                let others = Self::other_boxes(h, &[old.id.clone()]);
+                let others = Self::other_boxes(h, std::slice::from_ref(&old.id));
                 let ((px, py), guides) =
                     guides::snap_corner((*fx, *fy), (px, py), &others, Self::guide_tol(h));
                 *bb = [fx.min(px), fy.min(py), fx.max(px), fy.max(py)];

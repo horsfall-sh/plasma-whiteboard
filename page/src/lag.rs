@@ -62,7 +62,7 @@ pub fn keep(path: &str, search: &str) -> String {
 /// anything else. `None` when the stamp is missing or the answer is not believable, which is
 /// what a clock the page cannot compare with its own looks like.
 pub fn age(now: f64, wall: f64, stamp: f64) -> Option<f64> {
-    if !(stamp > 0.0) {
+    if stamp.is_nan() || stamp <= 0.0 {
         return None;
     }
     let a = if stamp > 1e11 {
