@@ -2247,8 +2247,8 @@ impl Page {
             colour::remember(&mut self.recent, &c, None);
             self.build_swatches();
         }
-        // a pick sets the colour and puts the picker away
-        self.open_menu(None);
+        // the menu stays open after a pick
+        self.mark_tools();
     }
 
     fn mark_tools(&self) {
@@ -3467,8 +3467,9 @@ impl App {
             self.page.set_slot(c);
             self.page.build_swatches();
             self.colour_selection();
+            // the menu stays open: fill then line is two taps (outside click, Escape or the
+            // circles close it)
             self.page.mark_tools();
-            self.page.open_menu(None);
             return;
         }
         // a tap on a tool whose options are showing puts the options away and keeps the tool
