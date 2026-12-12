@@ -338,6 +338,9 @@ pub struct Room {
     /// Board setting, on by default, memory only: a fill or opacity change from an agent also
     /// stores a label colour that reads on it (`look::contrast`).
     auto_contrast: AtomicBool,
+    /// Local mode: any editor may undo, restyle or move any item, whoever drew it. The author
+    /// (layer) of an edited item becomes the editor: the layer is attribution, not a lock.
+    open_edit: AtomicBool,
 }
 
 impl Drop for Room {
@@ -814,10 +817,10 @@ fn box_node(sh: &str) -> Option<&str> {
 
 /// Whether a live shape on another layer than `layer` holds node name `n` (S1): a peer must
 /// not take over the arrows attached to someone else's shape.
-fn node_taken(st: &State, n: &str, layer: u32) -> bool {
-    st.strokes
-        .iter()
-        .any(|s| s.state == LIVE && s.layer != layer && s.node.as_deref() == Some(n))
+fn node_taken(st: &State, n: &str, layer: u32, gone: &[String]) -> bool {
+    st.strokes.iter().any(|s| {
+        s.state == LIVE && s.layer != layer && !gone.contains(&s.id) && s.node.as_deref() == Some(n)
+    })
 }
 
 /// A finished item's fields checked, or None to refuse it: a good colour and width, points,
@@ -936,6 +939,14 @@ impl Room {
         true
     }
 
+    pub fn set_open_edit(&self, on: bool) {
+        self.open_edit.store(on, Ordering::Relaxed);
+    }
+
+    fn open_edit(&self) -> bool {
+        self.open_edit.load(Ordering::Relaxed)
+    }
+
     pub fn new(board: i64, loaded: Loaded, mem: Arc<Memory>) -> Room {
         let auto_contrast = !loaded
             .settings
@@ -1026,6 +1037,7 @@ impl Room {
             agents: Mutex::new(crate::agent::Agents::new()),
             last_edit: Mutex::new(HashMap::new()),
             auto_contrast: AtomicBool::new(auto_contrast),
+            open_edit: AtomicBool::new(false),
             st: Mutex::new(State {
                 next_seq,
                 strokes,
@@ -1234,11 +1246,12 @@ impl Room {
             .cloned()
             .unwrap_or_default();
         let mut plan = None;
+        let open = self.open_edit();
         let r = self.agent_apply(secret, conn, db, budget, |st, layer| {
             let items: Vec<crate::edit::Item> = st
                 .strokes
                 .iter()
-                .filter(|s| s.state == LIVE && s.layer == layer)
+                .filter(|s| s.state == LIVE && (open || s.layer == layer))
                 .map(|s| crate::edit::Item {
                     id: s.id.clone(),
                     json: s.json.clone(),
@@ -1669,6 +1682,9 @@ impl Room {
         }
 
         snapshot.push(setting_msg(self.auto_contrast()).into());
+        if self.open_edit() {
+            snapshot.push(r#"{"t":"set","k":"open_edit","v":true}"#.into());
+        }
         snapshot.extend(snap.chunks.iter().cloned());
         snapshot.extend(live);
         snapshot.push(Utf8Bytes::from_static(r#"{"t":"ready"}"#));
@@ -2028,16 +2044,15 @@ impl Room {
                 if !valid_id(&id) {
                     return;
                 }
+                let open = self.open_edit();
                 if st.live.get(&id).is_some_and(|s| s.layer == peer.layer) {
                     st.live.remove(&id);
                     self.others(conn, format!(r#"{{"t":"u","id":"{id}"}}"#));
                     return;
                 }
-                let Some(i) = st
-                    .strokes
-                    .iter()
-                    .rposition(|s| s.id == id && s.layer == peer.layer && s.state == LIVE)
-                else {
+                let Some(i) = st.strokes.iter().rposition(|s| {
+                    s.id == id && (open || s.layer == peer.layer) && s.state == LIVE
+                }) else {
                     return;
                 };
                 let gone = st.strokes.remove(i);
@@ -2181,7 +2196,11 @@ impl Room {
                     .strokes
                     .iter()
                     .filter(|s| s.layer == l && s.state == DELETED)
-                    .any(|s| s.node.as_deref().is_some_and(|n| node_taken(&st, n, l)));
+                    .any(|s| {
+                        s.node
+                            .as_deref()
+                            .is_some_and(|n| node_taken(&st, n, l, &[]))
+                    });
                 if taken {
                     return;
                 }
@@ -2260,6 +2279,7 @@ impl Room {
         out_budget: &Mutex<Bucket>,
     ) {
         let conn = peer.conn;
+        let open = self.open_edit();
         let mut gone: Vec<String> = Vec::new();
         let mut new: Vec<NewStroke> = Vec::new();
         let mut why = None;
@@ -2273,7 +2293,7 @@ impl Room {
                     let mine = st
                         .strokes
                         .iter()
-                        .any(|s| s.id == id && s.layer == peer.layer && s.state == LIVE);
+                        .any(|s| s.id == id && (open || s.layer == peer.layer) && s.state == LIVE);
                     if !mine {
                         why = why.or(Some("part of the change was gone"));
                     }
@@ -2308,7 +2328,7 @@ impl Room {
         if new.iter().any(|n| {
             n.5.as_deref()
                 .and_then(box_node)
-                .is_some_and(|n| node_taken(st, n, peer.layer))
+                .is_some_and(|n| node_taken(st, n, peer.layer, &gone))
         }) {
             why = why.or(Some("another contributor's shape already has that name"));
         }
@@ -2345,7 +2365,7 @@ impl Room {
         let freed: usize = st
             .strokes
             .iter()
-            .filter(|s| gone.contains(&s.id) && s.layer == peer.layer && s.state == LIVE)
+            .filter(|s| gone.contains(&s.id) && (open || s.layer == peer.layer) && s.state == LIVE)
             .map(|s| s.json.len())
             .sum();
         let seq0 = st.next_seq;
@@ -2382,7 +2402,7 @@ impl Room {
                 if let Some(s) = st
                     .strokes
                     .iter()
-                    .find(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE)
+                    .find(|s| &s.id == id && (open || s.layer == peer.layer) && s.state == LIVE)
                 {
                     if !out_budget.lock().unwrap().take_n(s.json.len() as f64) {
                         break;
@@ -2400,7 +2420,7 @@ impl Room {
             if let Some(i) = st
                 .strokes
                 .iter()
-                .rposition(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE)
+                .rposition(|s| &s.id == id && (open || s.layer == peer.layer) && s.state == LIVE)
             {
                 st.strokes.remove(i);
             }
@@ -2486,7 +2506,7 @@ impl Room {
         if sh
             .as_deref()
             .and_then(box_node)
-            .is_some_and(|n| node_taken(st, n, peer.layer))
+            .is_some_and(|n| node_taken(st, n, peer.layer, &[]))
         {
             drop_live(self);
             self.only(
@@ -2810,6 +2830,52 @@ mod tests {
 
     /// The auto-contrast setting is the board's: any editor (page or agent) sets it, every
     /// connection is told, a new connection learns it on joining, and it survives a restart.
+    #[tokio::test]
+    async fn an_open_board_lets_any_editor_replace_any_item_and_a_closed_one_does_not() {
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-room-open-{}.db", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        for open in [false, true] {
+            let room = Room::new(board, Loaded::default(), Arc::new(Memory::new(1 << 26, 8)));
+            room.set_open_edit(open);
+            let a = room
+                .join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+                .unwrap();
+            let b = room
+                .join(2, Role::Edit, Some([4; 32]), None, &db, || true)
+                .unwrap();
+            let stroke = |id: &str| {
+                format!(
+                    r##"{{"t":"s","id":"{id}","c":"#1f2937","w":0.004,"pts":[0.1,0.1,0.5,0.3,0.2,0.5],"sh":{{"k":"rect","n":"n{id}","f":false}}}}"##
+                )
+            };
+            room.handle(a.peer, &stroke("sa1"), &db, &mut budget);
+            // b replaces a's item in one batch: u + s
+            let batch = format!(
+                r#"{{"t":"x","a":[{{"t":"u","id":"sa1"}},{}]}}"#,
+                stroke("sb1").replace("nsb1", "nsa1")
+            );
+            room.handle(b.peer, &batch, &db, &mut budget);
+            let st = room.st.lock().unwrap();
+            let live = |id: &str| st.strokes.iter().any(|s| s.id == id && s.state == LIVE);
+            if open {
+                assert!(!live("sa1") && live("sb1"), "replaced");
+                let layer_b = st.strokes.iter().find(|s| s.id == "sb1").unwrap().layer;
+                assert_eq!(layer_b, b.peer.layer, "the editor is now the author");
+            } else {
+                assert!(live("sa1") && !live("sb1"), "refused");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[tokio::test]
     async fn the_auto_contrast_setting_is_shared_told_and_kept() {
         let path = std::fs::canonicalize(std::env::temp_dir())

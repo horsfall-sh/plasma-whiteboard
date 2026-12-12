@@ -243,3 +243,7 @@ An "address" is one IPv4 address, or one IPv6 /56 (all of a home's networks shar
 ## Z-order
 
 `wb_edit` op `order {id|ids, to: front|back|forward|backward}` changes the stack among the caller's own items. Items are drawn in stored order, so the tail of the stack from the first change is stored again in the new order (new stroke ids, stable ids kept). Frames stay behind everything. An order that changes nothing is refused as `nothing changed`. The page's right-click menu does the same for the selection.
+
+## Open editing (local mode)
+
+In local mode (`local-serve`) any editor, human or agent, may undo, restyle, move or reorder any item. The edited item is stored again under the editor's layer, so the layer is the last author, not a lock. The relay tells each joiner with `{"t":"set","k":"open_edit","v":true}` in the hello. Shared boards (non-local) keep one owner per layer.

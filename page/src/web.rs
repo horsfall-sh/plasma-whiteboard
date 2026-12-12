@@ -512,6 +512,8 @@ pub struct Page {
     ping_loop: bool,
 
     toast_undo: Option<Out>,
+    /// The relay lets every editor edit every item (local mode).
+    open_edit: bool,
     /// Where the right-click menu was opened, in board units.
     ctx_at: (f64, f64),
     /// When the bin was first pressed (`now()` ms): a second press within [`CRUMPLE_CONFIRM_MS`]
@@ -575,6 +577,10 @@ impl Page {
                         return;
                     }
                     // a board-wide setting: every browser's switch follows the board
+                    if text.starts_with(r#"{"t":"set","k":"open_edit""#) {
+                        a.page.open_edit = text.contains(r#""v":true"#);
+                        return;
+                    }
                     if text.starts_with(r#"{"t":"set","k":"auto_contrast""#) {
                         a.inp.auto_contrast = text.contains(r#""v":true"#);
                         if let Some(b) = html("autoContrastBtn") {
@@ -664,6 +670,7 @@ impl Page {
             nudge_timer: 0,
             ping_loop: false,
             toast_undo: None,
+            open_edit: false,
             ctx_at: (0.0, 0.0),
             crumple_armed: None,
             toast_timer: 0,
@@ -2607,6 +2614,7 @@ impl input::Host for Page {
             snap: self.grid == Grid::Snap,
             erase_all: self.erase_all,
             auto_select: self.auto_select,
+            open: self.open_edit,
         }
     }
 

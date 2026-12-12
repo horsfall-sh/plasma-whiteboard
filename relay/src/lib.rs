@@ -1134,11 +1134,16 @@ pub async fn serve(
     let db = Db::open_with(&cfg.db_path, cfg.max_db).map_err(std::io::Error::other)?;
     let grace = cfg.unload_grace;
     let (max_loaded, max_rooms) = (cfg.max_loaded, cfg.max_rooms);
+    let local_mode = cfg.local_key.is_some();
     let ips = IpLimits::new(cfg.max_db, cfg.ttl_days);
     let app = Arc::new(App {
         cfg,
         db: db.clone(),
-        rooms: Rooms::new(grace, memory::Memory::new(max_loaded, max_rooms)),
+        rooms: {
+            let r = Rooms::new(grace, memory::Memory::new(max_loaded, max_rooms));
+            r.set_open_edit(local_mode);
+            r
+        },
         ips,
         next_conn: AtomicU64::new(1),
         last_seen: AtomicU64::new(0),

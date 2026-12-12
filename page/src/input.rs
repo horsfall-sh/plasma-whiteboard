@@ -82,6 +82,11 @@ pub fn eraser_ring(pen: &Pen, v: &View, e: &Ptr) -> Option<f64> {
 }
 
 /// What the toolbar and `hello` have set.
+/// Whether I may edit an item on layer `l`: my own, or anyone's when the board is open.
+pub fn own(open: bool, me: Option<Layer>, l: Option<Layer>) -> bool {
+    me.is_some() && (open || l == me)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pen {
     /// `role === 'edit'`.
@@ -106,6 +111,14 @@ pub struct Pen {
     pub erase_all: bool,
     /// A finished box or line is selected, as if clicked (per viewer, never synced; off by default).
     pub auto_select: bool,
+    /// Local mode: any editor may edit any item (the relay says so in its hello).
+    pub open: bool,
+}
+
+impl Pen {
+    pub fn owns(&self, l: Option<Layer>) -> bool {
+        own(self.open, self.me, l)
+    }
 }
 
 /// The socket as input sees it.
@@ -1154,11 +1167,14 @@ impl Input {
     fn text_at(&mut self, h: &mut impl Host, e: &Ptr) {
         let rect = h.rect();
         let (x, y) = h.view().board_point(e.x - rect.0, e.y - rect.1);
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         let n = h.board().strokes.len();
         for i in (0..n).rev() {
             let s = &h.board().strokes[i];
-            if s.txt.is_none() || s.l != me {
+            if s.txt.is_none() || !own(open, me, s.l) {
                 continue;
             }
             let s = s.clone();
@@ -1233,7 +1249,10 @@ impl Input {
     /// radius, a share of the shorter side), `width` (an outline width in board units).
     /// Returns whether anything was changed.
     pub fn restyle_sel(&mut self, h: &mut impl Host, key: &str, val: &str) -> bool {
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         if self.gest.is_some() || viewer(&h.pen()) {
             return false;
         }
@@ -1251,7 +1270,7 @@ impl Input {
         for it in self.sel_items(h) {
             let boxy = matches!(it.sh, Some(Shape::Box { .. }));
             let liney = matches!(it.sh, Some(Shape::Line { .. }));
-            if it.l != me || !(boxy || liney) {
+            if !own(open, me, it.l) || !(boxy || liney) {
                 continue;
             }
             let mut n = it.clone();
@@ -1373,12 +1392,15 @@ impl Input {
 
     /// Select everything of mine that is on the board and not hidden.
     pub fn select_all(&mut self, h: &mut impl Host) {
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         self.sel = h
             .board()
             .strokes
             .iter()
-            .filter(|s| s.l == me && me.is_some() && s.eraser().is_none() && !is_frame(s))
+            .filter(|s| own(open, me, s.l) && me.is_some() && s.eraser().is_none() && !is_frame(s))
             .map(|s| s.id.clone())
             .collect();
         self.show_sel(h, Overlay::default());
@@ -1422,7 +1444,10 @@ impl Input {
     /// tail of my stack from the first change on is re-stored in its new order, as one edit.
     /// Frames stay behind everything. Returns whether the order changed.
     pub fn order_sel(&mut self, h: &mut impl Host, to: &str) -> bool {
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         if self.gest.is_some() || viewer(&h.pen()) || me.is_none() {
             return false;
         }
@@ -1430,7 +1455,7 @@ impl Input {
             .board()
             .strokes
             .iter()
-            .filter(|s| s.l == me && !is_frame(s))
+            .filter(|s| own(open, me, s.l) && !is_frame(s))
             .cloned()
             .collect();
         mine.sort_by(crate::model::by_q);
@@ -1491,13 +1516,16 @@ impl Input {
             h.editor_style(&ed);
             return;
         }
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         let texts: Vec<Item> = self
             .sel_items(h)
             .into_iter()
             .filter(|s| {
                 (s.txt.is_some() || matches!(s.sh, Some(Shape::Box { .. } | Shape::Line { .. })))
-                    && s.l == me
+                    && own(open, me, s.l)
             })
             .collect();
         if !texts.is_empty() && self.gest.is_none() {
@@ -1612,14 +1640,17 @@ impl Input {
     /// and one undo; the same colour again takes the fill off. Empty board does nothing.
     fn bucket(&mut self, h: &mut impl Host, e: &Ptr, color: &str) {
         let (x, y) = Self::board_at(h, e);
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         let hit = h
             .board()
             .strokes
             .iter()
             .rev()
             .find(|s| {
-                s.l == me
+                own(open, me, s.l)
                     && matches!(s.sh, Some(Shape::Box { .. }))
                     && shape::norm_box(&s.pts)
                         .is_some_and(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
@@ -1722,10 +1753,10 @@ impl Input {
             }
             Tool::Shape(kind) => {
                 let m = 4.0 * Self::per_px(h);
-                let me = pen.me;
+                let (me, open) = (pen.me, pen.open);
                 let mut hit = None;
                 for s in h.board().strokes.iter().rev() {
-                    if s.l != me || !matches!(s.sh, Some(Shape::Box { .. })) {
+                    if !own(open, me, s.l) || !matches!(s.sh, Some(Shape::Box { .. })) {
                         continue;
                     }
                     if let Some([x0, y0, x1, y1]) = shape::norm_box(&s.pts) {
@@ -2068,8 +2099,11 @@ impl Input {
     /// not at all), one undo step. `new` items need fresh ids; a box keeps its name, so its
     /// arrows stay on it. Nothing happens when `old` holds an item that is not mine.
     pub fn edit(&mut self, h: &mut impl Host, old: Vec<Item>, new: Vec<Item>) {
-        let me = h.pen().me;
-        if me.is_none() || old.iter().any(|o| o.l != me) || (old.is_empty() && new.is_empty()) {
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
+        if me.is_none() || old.iter().any(|o| !own(open, me, o.l)) || (old.is_empty() && new.is_empty()) {
             return;
         }
         let gone: Vec<String> = old.iter().map(|o| o.id.clone()).collect();
@@ -2101,6 +2135,14 @@ impl Input {
             }
             h.board().pending.shift_remove(id);
         }
+        let me = h.pen().me;
+        let new: Vec<Item> = new
+            .into_iter()
+            .map(|mut f| {
+                f.l = me;
+                f
+            })
+            .collect();
         for f in &new {
             h.insert_stroke(f.clone());
             h.board().pending.insert(f.id.clone(), f.clone());
@@ -2257,7 +2299,7 @@ fn unit_of(it: &Item, path: &[String]) -> Option<String> {
 impl Input {
     /// Whether the select tool may pick `s`: mine, visible, not an eraser stroke.
     fn pickable(h: &impl Host, s: &Item, me: Option<Layer>) -> bool {
-        s.l == me && me.is_some() && s.eraser().is_none() && !h.hidden(s.l)
+        h.pen().owns(s.l) && me.is_some() && s.eraser().is_none() && !h.hidden(s.l)
     }
 
     /// The nodes of line `old` (nodes `bends`) once its ends are at `p`: an automatic route is
@@ -2326,12 +2368,15 @@ impl Input {
 
     /// Every one of my items in the unit `u` (a group id or an item id).
     fn members(h: &mut impl Host, u: &str) -> Vec<String> {
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         let all: Vec<Item> = h
             .board()
             .strokes
             .iter()
-            .filter(|s| s.l == me)
+            .filter(|s| own(open, me, s.l))
             .cloned()
             .collect();
         let mut ids: Vec<String> = all
@@ -2510,14 +2555,17 @@ impl Input {
         let (Some(bb), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else {
             return;
         };
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         let bid = bind_id(n);
         let bound = h
             .board()
             .strokes
             .iter()
             .rev()
-            .find(|s| s.txt.is_some() && s.l == me && s.st.g.last() == Some(&bid))
+            .find(|s| s.txt.is_some() && own(open, me, s.l) && s.st.g.last() == Some(&bid))
             .cloned();
         if let Some(t) = bound.filter(|t| !h.hidden(t.l)) {
             let [ax, ay] = [t.pts.first(), t.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
@@ -2534,12 +2582,15 @@ impl Input {
     /// The box that text `t` is bound to, if it still is on the board and is mine.
     fn bound_box(h: &mut impl Host, t: &Item) -> Option<Item> {
         let node = t.st.g.last()?.strip_prefix(BIND_PREFIX)?.to_string();
-        let me = h.pen().me;
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
         h.board()
             .strokes
             .iter()
             .rev()
-            .find(|s| s.l == me && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str()))
+            .find(|s| own(open, me, s.l) && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str()))
             .cloned()
     }
 
@@ -2584,8 +2635,11 @@ impl Input {
                 return None; // anything else selected: no handles
             }
         }
-        let me = h.pen().me;
-        if bx.l != me || h.hidden(bx.l) {
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
+        if !own(open, me, bx.l) || h.hidden(bx.l) {
             return None;
         }
         let [x0, y0, x1, y1] = shape::norm_box(&bx.pts)?;
@@ -2609,7 +2663,7 @@ impl Input {
         let Some(Shape::Line { a, b, .. }) = &ln.sh else {
             return None;
         };
-        if ln.l != h.pen().me || h.hidden(ln.l) {
+        if !h.pen().owns(ln.l) || h.hidden(ln.l) {
             return None;
         }
         let p = h.scene().seg(&ln.id)?.p;
@@ -2637,7 +2691,7 @@ impl Input {
     fn sel_line(&self, h: &mut impl Host) -> Option<Item> {
         let items = self.sel_items(h);
         let [ln] = items.as_slice() else { return None };
-        if !matches!(ln.sh, Some(Shape::Line { .. })) || ln.l != h.pen().me || h.hidden(ln.l) {
+        if !matches!(ln.sh, Some(Shape::Line { .. })) || !h.pen().owns(ln.l) || h.hidden(ln.l) {
             return None;
         }
         Some(ln.clone())
@@ -3760,6 +3814,7 @@ mod tests {
                     snap: false,
                     erase_all: false,
                     auto_select: false,
+                    open: false,
                 },
                 net: Net {
                     online: true,

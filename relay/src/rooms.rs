@@ -41,6 +41,8 @@ pub struct Rooms {
     grace: Duration,
     mem: Arc<Memory>,
     loading: tokio::sync::Semaphore,
+    /// Local mode: every editor may edit any item (see `Room::set_open_edit`).
+    open_edit: std::sync::atomic::AtomicBool,
 }
 
 impl Rooms {
@@ -50,7 +52,14 @@ impl Rooms {
             grace,
             mem: Arc::new(mem),
             loading: tokio::sync::Semaphore::new(MAX_LOADING),
+            open_edit: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Local mode: rooms opened from now on let any editor edit any item.
+    pub fn set_open_edit(&self, on: bool) {
+        self.open_edit
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Unload boards no one is connected to (ones in their grace period),
@@ -178,6 +187,7 @@ impl Rooms {
                         return Err(Refused::Unreadable);
                     };
                     let r = Arc::new(Room::new(board, loaded, self.mem.clone()));
+                    r.set_open_edit(self.open_edit.load(std::sync::atomic::Ordering::Relaxed));
                     if !r.admit() && !self.make_room(board, || r.admit()) {
                         if slot.as_ref().is_none_or(|r| r.conns() == 0) {
                             *slot = None;
@@ -238,6 +248,7 @@ impl Rooms {
                 return Err(Refused::Unreadable);
             };
             let r = Arc::new(Room::new(board, loaded, self.mem.clone()));
+            r.set_open_edit(self.open_edit.load(std::sync::atomic::Ordering::Relaxed));
             if !r.admit() && !self.make_room(board, || r.admit()) {
                 *slot = None;
                 self.remove(board, &cell);
