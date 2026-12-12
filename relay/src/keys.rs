@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 pub const KEY_LEN: usize = 24;
 
-fn url_safe(s: &str) -> bool {
+pub fn url_safe(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
