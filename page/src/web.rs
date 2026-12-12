@@ -3317,7 +3317,8 @@ impl App {
         let Some(m) = html("ctxMenu") else { return };
         clear(&m);
         let avoid = inp.sel_value(page, "avoid").map(|v| v == "on");
-        for ent in ctx_entries(kind, page.grid != Grid::Board, avoid) {
+        let shadow = inp.sel_value(page, "shadow").map(|v| v == "on");
+        for ent in ctx_entries(kind, page.grid != Grid::Board, avoid, shadow) {
             m.append_child(&ent.node()).ok();
         }
         // ring the current value of each colour row
@@ -5041,7 +5042,12 @@ fn ctx_tail() -> Vec<Ent> {
 }
 
 /// The entries for what the click was on.
-fn ctx_entries(kind: input::Ctx, grid_on: bool, avoid: Option<bool>) -> Vec<Ent> {
+fn ctx_entries(
+    kind: input::Ctx,
+    grid_on: bool,
+    avoid: Option<bool>,
+    shadow: Option<bool>,
+) -> Vec<Ent> {
     use input::Ctx;
     let mut v = Vec::new();
     match kind {
@@ -5115,6 +5121,13 @@ fn ctx_entries(kind: input::Ctx, grid_on: bool, avoid: Option<bool>) -> Vec<Ent>
             v.push(ctx_row("tc", &CTX_COLOURS));
             v.push(Ent::Head("Corners"));
             v.push(ctx_texts("rr", &[("Square", "0"), ("Round", "0.25")]));
+            if let Some(on) = shadow {
+                v.push(Ent::Item(
+                    "Shadow".into(),
+                    format!("shadow:{}", if on { "off" } else { "on" }),
+                    Some(on),
+                ));
+            }
             v.extend(ctx_order());
             v.extend(ctx_tail());
         }

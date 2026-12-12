@@ -153,8 +153,14 @@ pub fn draw_full(
         if let Some(o) = s.st.o {
             ctx.op(&Op::Alpha(o));
         }
+        if s.st.sd {
+            ctx.op(&Op::Shadow(true));
+        }
         for op in ops {
             ctx.op(&op);
+        }
+        if s.st.sd {
+            ctx.op(&Op::Shadow(false));
         }
         if let Some(p) = label {
             for op in p.halo_ops() {
@@ -496,6 +502,17 @@ impl Surface for CanvasRenderingContext2d {
                 let _ = self.ellipse(x, y, rx, ry, 0.0, 0.0, std::f64::consts::TAU);
             }
             Op::Alpha(a) => self.set_global_alpha(a),
+            Op::Shadow(on) => {
+                if on {
+                    self.set_shadow_color("rgba(0,0,0,0.28)");
+                    self.set_shadow_blur(10.0);
+                    self.set_shadow_offset_y(3.0);
+                } else {
+                    self.set_shadow_color("rgba(0,0,0,0)");
+                    self.set_shadow_blur(0.0);
+                    self.set_shadow_offset_y(0.0);
+                }
+            }
             Op::Dash(d, g) => {
                 let a = js_sys::Array::new();
                 if d > 0.0 || g > 0.0 {

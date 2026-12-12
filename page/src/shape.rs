@@ -307,6 +307,8 @@ pub struct Style {
     pub rt: Option<crate::route::RouteKind>,
     /// A routed line that keeps off no shapes but its own (`av` false).
     pub no_av: bool,
+    /// A soft drop shadow under a box (`sd`).
+    pub sd: bool,
     /// Where the item sits in the stack (`z`): the stored position of the item it replaced, so
     /// an edit keeps its place. Absent: its own stored position.
     pub z: Option<f64>,
@@ -369,6 +371,7 @@ impl Style {
                 .and_then(Value::as_str)
                 .and_then(crate::route::RouteKind::from_key),
             no_av: v.get("av").and_then(Value::as_bool) == Some(false),
+            sd: v.get("sd").and_then(Value::as_bool) == Some(true),
             z: v.get("z")
                 .and_then(Value::as_f64)
                 .filter(|z| *z >= 0.0 && z.is_finite()),
@@ -407,6 +410,9 @@ impl Style {
         }
         if let Some(x) = self.o {
             f.push(("o", J::Num(x)));
+        }
+        if let (true, true) = (boxy, self.sd) {
+            f.push(("sd", J::Bool(true)));
         }
         if let Some(r) = &self.rf {
             f.push(("rf", J::str(r)));

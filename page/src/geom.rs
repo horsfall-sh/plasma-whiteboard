@@ -93,6 +93,8 @@ pub enum Op {
     FillColor(u32),
     /// `setLineDash([dash, gap])` in board px; (0, 0) is solid again.
     Dash(f64, f64),
+    /// A soft drop shadow under what is drawn next (shape shadows).
+    Shadow(bool),
 }
 
 /// `dot`: a one-point stroke.

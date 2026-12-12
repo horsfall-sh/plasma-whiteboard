@@ -1357,6 +1357,9 @@ impl Input {
             "route" if matches!(s.sh, Some(Shape::Line { .. })) => {
                 Some(s.st.rt.map_or("straight", |k| k.key()).to_string())
             }
+            "shadow" if matches!(s.sh, Some(Shape::Box { .. })) => {
+                Some(if s.st.sd { "on" } else { "off" }.into())
+            }
             "avoid" if s.st.rt.is_some() => Some(if s.st.no_av { "off" } else { "on" }.into()),
             _ => None,
         };
@@ -1454,6 +1457,7 @@ impl Input {
                         *lh = hd;
                     }
                 }
+                "shadow" if boxy => n.st.sd = val == "on",
                 "o" => {
                     n.st.o = val
                         .parse::<f64>()
@@ -3050,6 +3054,7 @@ impl Input {
         let st = Style {
             rt: None,
             no_av: false,
+            sd: false,
             ..old.st.clone()
         };
         Item {
@@ -7615,6 +7620,36 @@ mod tests {
             h.board.strokes.iter().all(|s| s.w == 0.009),
             "every item is thick"
         );
+    }
+
+    #[test]
+    fn a_shadow_pick_marks_boxes_only_and_survives_the_wire_and_the_svg() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        three_boxes_and_a_line(&mut h, &mut i);
+        i.sel = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert!(i.restyle_sel(&mut h, "shadow", "on"));
+        let boxes: Vec<_> = h
+            .board
+            .strokes
+            .iter()
+            .filter(|s| !s.sh.as_ref().is_some_and(Shape::is_line))
+            .collect();
+        assert!(
+            !boxes.is_empty() && boxes.iter().all(|s| s.st.sd),
+            "boxes have it"
+        );
+        assert!(
+            h.board
+                .strokes
+                .iter()
+                .filter(|s| s.sh.as_ref().is_some_and(Shape::is_line))
+                .all(|s| !s.st.sd),
+            "lines do not"
+        );
+        i.sel = boxes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(i.sel_value(&mut h, "shadow").as_deref(), Some("on"));
+        assert!(i.restyle_sel(&mut h, "shadow", "off"));
+        assert!(h.board.strokes.iter().all(|s| !s.st.sd));
     }
 
     #[test]

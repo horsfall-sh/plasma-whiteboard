@@ -69,6 +69,9 @@ pub struct SvgSurface {
     skip: bool,
     /// The opacity of what is drawn now (`globalAlpha`).
     alpha: f64,
+    /// A drop shadow is on for what is drawn now, and has been used.
+    shadow: bool,
+    shadow_used: bool,
     /// x0, y0, x1, y1 of everything drawn; `None` until something is.
     bb: Option<[f64; 4]>,
 }
@@ -84,6 +87,8 @@ impl Default for SvgSurface {
             d: String::new(),
             skip: false,
             alpha: 1.0,
+            shadow: false,
+            shadow_used: false,
             bb: None,
         }
     }
@@ -112,6 +117,15 @@ impl SvgSurface {
             format!(" opacity=\"{}\"", n(self.alpha))
         } else {
             String::new()
+        }
+    }
+
+    fn shadow_attr(&mut self) -> &'static str {
+        if self.shadow {
+            self.shadow_used = true;
+            " filter=\"url(#wbsh)\""
+        } else {
+            ""
         }
     }
 
@@ -151,6 +165,13 @@ impl SvgSurface {
                 n(vw),
                 n(vh),
                 colour(bg)
+            );
+        }
+        if self.shadow_used {
+            s.push_str(
+                "<defs><filter id=\"wbsh\" x=\"-20%\" y=\"-20%\" width=\"150%\" height=\"150%\">\
+                 <feDropShadow dx=\"0\" dy=\"3\" stdDeviation=\"5\" flood-color=\"#000\" flood-opacity=\"0.28\"/>\
+                 </filter></defs>\n",
             );
         }
         s.push_str(&self.out);
@@ -212,20 +233,23 @@ impl Surface for SvgSurface {
                 );
             }
             Op::Stroke => {
+                let sh = self.shadow_attr();
                 if !self.d.is_empty() {
                     let _ = writeln!(
                         self.out,
                         "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" \
-                         stroke-linecap=\"round\" stroke-linejoin=\"round\"{}{}/>",
+                         stroke-linecap=\"round\" stroke-linejoin=\"round\"{}{}{}/>",
                         self.d.trim_end(),
                         self.stroke,
                         n(self.lw),
                         self.dash_attr(),
-                        self.alpha_attr()
+                        self.alpha_attr(),
+                        sh
                     );
                 }
             }
             Op::Fill => {
+                let sh = self.shadow_attr();
                 if !self.d.is_empty() {
                     let f = self
                         .fill_over
@@ -233,10 +257,11 @@ impl Surface for SvgSurface {
                         .unwrap_or_else(|| self.stroke.clone());
                     let _ = writeln!(
                         self.out,
-                        "<path d=\"{}\" fill=\"{}\" stroke=\"none\"{}/>",
+                        "<path d=\"{}\" fill=\"{}\" stroke=\"none\"{}{}/>",
                         self.d.trim_end(),
                         f,
-                        self.alpha_attr()
+                        self.alpha_attr(),
+                        sh
                     );
                 }
             }
@@ -252,6 +277,7 @@ impl Surface for SvgSurface {
                     self.alpha_attr()
                 );
             }
+            Op::Shadow(on) => self.shadow = on,
             Op::Alpha(a) => {
                 self.alpha = if a.is_finite() {
                     a.clamp(0.0, 1.0)

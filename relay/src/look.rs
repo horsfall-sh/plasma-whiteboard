@@ -171,6 +171,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "opacity",
     "route",
     "avoid",
+    "shadow",
 ];
 
 /// The style an op asks for: its `style` object with the style keys written on the op itself
@@ -481,6 +482,10 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "av", (!on).then(|| json!(false)));
             }
+            "shadow" if boxy => {
+                let on = truth(val, key)?;
+                set_or_clear(sh_of(v), "sd", on.then(|| json!(true)));
+            }
             "radius" if boxy => {
                 let r = unit(val, key, 0.0, 0.5)?;
                 set_or_clear(sh_of(v), "rr", (r > 0.0).then(|| json!(r)));
@@ -582,6 +587,9 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         if let Some(x) = get("o") {
             m.insert("opacity".into(), x.clone());
         }
+        if get("sd") == Some(&json!(true)) {
+            m.insert("shadow".into(), json!(true));
+        }
     }
     Value::Object(m)
 }
@@ -640,6 +648,19 @@ mod tests {
         assert!(v["sh"].get("tc").is_none());
         // a faint dark fill reads as light: the opacity counts
         assert!(tone("#1f2937", 0.1) <= 24);
+    }
+
+    #[test]
+    fn a_shadow_is_a_boxs_own_and_reads_back() {
+        let mut v = json!({"c":INK,"w":LINE_W,"sh":{"k":"rect","n":"a","f":false}});
+        apply(&mut v, &requested(&json!({"shadow":true})).unwrap()).unwrap();
+        assert_eq!(v["sh"]["sd"], true);
+        assert_eq!(describe("rect", INK, LINE_W, v.get("sh"))["shadow"], true);
+        apply(&mut v, &requested(&json!({"shadow":false})).unwrap()).unwrap();
+        assert!(v["sh"].get("sd").is_none());
+        let mut ln = json!({"c":INK,"w":LINE_W,"sh":{"k":"line","h":"end"}});
+        apply(&mut ln, &requested(&json!({"shadow":true})).unwrap()).unwrap();
+        assert!(ln["sh"].get("sd").is_none());
     }
 
     #[test]
