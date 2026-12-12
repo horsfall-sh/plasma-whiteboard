@@ -199,6 +199,9 @@ pub struct Overlay {
     /// S2-4: a selected line's handles, board units: `(x, y, kind)`, kind `0` an end and `1`
     /// the middle.
     pub handles: Vec<(f64, f64, u8)>,
+    /// S2-4: the path of the line under a hovering pointer, in board px, to be drawn as a
+    /// highlight along the line itself.
+    pub hover: Vec<Op>,
     /// The marquee being dragged, board units.
     pub marquee: Option<[f64; 4]>,
     /// A-247: alignment guides to draw while a box is drawn, moved or resized.
@@ -475,6 +478,8 @@ pub struct Input {
     outline: Option<End>,
     /// S2-6: a line started by a click on a node and waiting for the second click.
     armed: Option<End>,
+    /// S2-4: the line the pointer is over with the select tool.
+    hov: Option<String>,
     /// A-251: the bend node last picked (line id, index): Delete removes it.
     node_pick: Option<(String, usize)>,
     /// A-251: when and which node was last pressed (for a double-click).
@@ -521,6 +526,7 @@ impl Default for Input {
             last_click: None,
             outline: None,
             armed: None,
+            hov: None,
             node_pick: None,
             last_node: None,
             add_at: None,
@@ -862,7 +868,11 @@ impl Input {
             return;
         }
         if self.cur.is_none() && self.gest.is_none() {
-            self.line_hover(h, e);
+            if h.pen().tool == Tool::Select {
+                self.select_hover(h, e);
+            } else {
+                self.line_hover(h, e);
+            }
         }
         if self.cur.as_ref().is_none_or(|c| c.pointer != e.id) {
             return;
@@ -1855,6 +1865,43 @@ impl Input {
     }
 
     /// The line tool over the board with nothing pressed: the anchors of the shape it is near.
+    /// S2-4: with the select tool the line under the pointer is lit along its own path.
+    fn select_hover(&mut self, h: &mut impl Host, e: &Ptr) {
+        let pen = h.pen();
+        let lit = if viewer(&pen) || e.kind == Kind::Touch {
+            None
+        } else {
+            let (x, y) = Self::board_at(h, e);
+            Self::pick(h, x, y).filter(|it| {
+                matches!(it.sh, Some(Shape::Line { .. })) && !self.sel.contains(&it.id)
+            })
+        };
+        if lit.as_ref().map(|i| &i.id) == self.hov.as_ref() {
+            return;
+        }
+        self.hov = lit.as_ref().map(|i| i.id.clone());
+        let Some(it) = lit else {
+            return self.show_sel(h, Overlay::default());
+        };
+        let Some(sg) = h.scene().seg(&it.id).cloned() else {
+            return;
+        };
+        let bw = h.view().bw;
+        let w = sg.w + 6.0 * Self::per_px(h);
+        let ops = shape::bent_ops_as(
+            &sg.p,
+            &sg.bends,
+            w,
+            shape::Heads::None,
+            shape::Dash::default(),
+            bw,
+            it.st.rt,
+        );
+        let mut o = Overlay::default();
+        o.hover = ops;
+        self.show_overlay_with_sel(h, o);
+    }
+
     fn line_hover(&mut self, h: &mut impl Host, e: &Ptr) {
         let pen = h.pen();
         if pen.tool != Tool::Line || viewer(&pen) || e.kind == Kind::Touch {
@@ -2692,6 +2739,10 @@ impl Input {
         bb
     }
 
+    fn show_overlay_with_sel(&mut self, h: &mut impl Host, extra: Overlay) {
+        self.show_sel(h, extra)
+    }
+
     fn show_sel(&mut self, h: &mut impl Host, extra: Overlay) {
         let items = self.sel_items(h);
         self.sel.retain(|id| items.iter().any(|s| &s.id == id));
@@ -2746,6 +2797,7 @@ impl Input {
             }
         }
         let empty = o.ghosts.is_empty()
+            && o.hover.is_empty()
             && o.dots.is_empty()
             && o.sel.is_none()
             && o.handles.is_empty()
@@ -7563,5 +7615,27 @@ mod tests {
             h.board.strokes.iter().all(|s| s.w == 0.009),
             "every item is thick"
         );
+    }
+
+    #[test]
+    fn the_select_tool_lights_the_line_under_the_pointer_along_its_path_and_not_a_selected_one() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x, y), (x + 0.4, y));
+        h.pen.tool = Tool::Select;
+        i.deselect(&mut h);
+        let hov = |h: &Rec| h.over.as_ref().is_some_and(|o| !o.hover.is_empty());
+        let p = at(&h, x + 0.2, y);
+        i.moved(&mut h, &p, &[]);
+        assert!(hov(&h), "over the line");
+        let p = at(&h, x + 0.2, y + 0.3);
+        i.moved(&mut h, &p, &[]);
+        assert!(!hov(&h), "away from it");
+        click(&mut h, &mut i, x + 0.2, y, false);
+        assert_eq!(i.sel.len(), 1);
+        let p = at(&h, x + 0.3, y);
+        i.moved(&mut h, &p, &[]);
+        assert!(!hov(&h), "a selected line has its handles instead");
     }
 }

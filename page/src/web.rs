@@ -1106,6 +1106,13 @@ impl Page {
         let mut ctx = self.d.lctx.clone();
         ctx.save();
         let _ = ctx.set_global_composite_operation("source-over");
+        if !o.hover.is_empty() {
+            render::Surface::prep(&mut ctx, "#2b7cff");
+            ctx.set_global_alpha(0.35);
+            for op in &o.hover {
+                render::Surface::op(&mut ctx, op);
+            }
+        }
         for (c, ops) in &o.ghosts {
             render::Surface::prep(&mut ctx, c);
             ctx.set_global_alpha(0.5);
