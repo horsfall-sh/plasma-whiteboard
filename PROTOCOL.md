@@ -93,8 +93,13 @@ under a new `id`, sent together in one `x`.
   `l` the label (1 to 200 characters), `tc` its colour (`#rrggbb`; absent: the outline colour),
   `fs` its size in board units (0.006 to 0.1; absent: the default for the kind), `tb` and `ti`
   bold and italic (`true`, else left out), `ta` alignment (`"l"`, `"c"`, `"r"`), `rr` a box's
-  corner radius as a share of its shorter side (0 to 0.5), `o` opacity of the whole item (0.05 to
-  1; absent: opaque), then `rf`. The outline colour is the item's `c`, its width `w`, its dash `d`
+  corner radius as a share of its shorter side (0 to 0.5), `rt` an arrow's routing style
+  (`"elbow"` square corners, `"curve"` rounded corners, `"lazy"` a smooth spline; absent: its own
+  nodes) with `av` `false` when it need not keep off the other shapes (arrows only; `av` needs
+  `rt`), `o` opacity of the whole item (0.05 to 1; absent: opaque), then `rf`. A routed arrow
+  leaves and enters each shape square to the side it is attached to; its nodes `w` are the
+  router's (shared by the page and the relay, `route.rs`) and are written again whenever a
+  shape moves. Moving one of its nodes by hand drops `rt`. The outline colour is the item's `c`, its width `w`, its dash `d`
   and its fill `fc`.
 - **Stable reference (`rf`):** a shape, arrow, text annotation or freehand group may carry `rf`,
   a name (the characters of an `id`) that an edit keeps. An item is immutable, so an edit is an

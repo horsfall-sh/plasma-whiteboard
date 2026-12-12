@@ -2245,7 +2245,7 @@ impl Page {
             (
                 "#routeMenu [data-route]",
                 "data-route",
-                if self.bent { "bent" } else { "straight" },
+                self.style.rt.map_or("straight", |k| k.key()),
             ),
             ("#gridMenu [data-grid]", "data-grid", self.grid.key()),
             (
@@ -2276,6 +2276,7 @@ impl Page {
             ("italicBtn", ti),
             ("eraseAllBtn", self.erase_all),
             ("hopBtn", self.hop),
+            ("avoidBtn", !self.style.no_av),
             ("autoSelBtn", self.auto_select),
         ] {
             if let Some(b) = html(id) {
@@ -2299,7 +2300,7 @@ impl Page {
             doc()
                 .query_selector(&format!(
                     "#routeMenu [data-route={}] svg",
-                    if self.bent { "bent" } else { "straight" }
+                    self.style.rt.map_or("straight", |k| k.key())
                 ))
                 .ok()
                 .flatten(),
@@ -3207,11 +3208,12 @@ impl App {
         page.ctx_at = (bx, by);
         let Some(m) = html("ctxMenu") else { return };
         clear(&m);
-        for ent in ctx_entries(kind, page.grid != Grid::Board) {
+        let avoid = inp.sel_value(page, "avoid").map(|v| v == "on");
+        for ent in ctx_entries(kind, page.grid != Grid::Board, avoid) {
             m.append_child(&ent.node()).ok();
         }
         // ring the current value of each colour row
-        for key in ["fill", "stroke", "tc"] {
+        for key in ["fill", "stroke", "tc", "route"] {
             if let Some(v) = inp.sel_value(page, key) {
                 let sel = format!(r#"button[data-act="{key}:{v}"]"#);
                 if let Some(b) = m.query_selector(&sel).ok().flatten() {
@@ -4607,18 +4609,33 @@ fn wire(page: &Page) {
     });
 
     listen_id("routeMenu", "click", |e| {
+        if closest(&e, "#avoidBtn").is_some() {
+            with(|a| {
+                a.page.style.no_av = !a.page.style.no_av;
+                let v = if a.page.style.no_av { "off" } else { "on" };
+                let App { inp, page, .. } = a;
+                inp.restyle_sel(page, "avoid", v);
+                page.mark_tools();
+            });
+            return;
+        }
         let Some(b) = closest(&e, "button[data-route]") else {
             return;
         };
-        let bent = match b.get_attribute("data-route").as_deref() {
-            Some("bent") => true,
-            Some("straight") => false,
-            _ => return,
+        let Some(key) = b.get_attribute("data-route") else {
+            return;
         };
+        let rt = crate::route::RouteKind::from_key(&key);
+        if rt.is_none() && key != "straight" {
+            return;
+        }
         with(|a| {
-            a.page.bent = bent;
-            a.page.open_menu(None);
-            a.page.mark_tools();
+            a.page.bent = false;
+            a.page.style.rt = rt;
+            let App { inp, page, .. } = a;
+            inp.restyle_sel(page, "route", &key);
+            page.open_menu(None);
+            page.mark_tools();
         });
     });
 
@@ -4853,7 +4870,7 @@ fn ctx_tail() -> Vec<Ent> {
 }
 
 /// The entries for what the click was on.
-fn ctx_entries(kind: input::Ctx, grid_on: bool) -> Vec<Ent> {
+fn ctx_entries(kind: input::Ctx, grid_on: bool, avoid: Option<bool>) -> Vec<Ent> {
     use input::Ctx;
     let mut v = Vec::new();
     match kind {
@@ -4942,6 +4959,23 @@ fn ctx_entries(kind: input::Ctx, grid_on: bool) -> Vec<Ent> {
                 "width",
                 &[("Thin", "0.002"), ("Medium", "0.004"), ("Thick", "0.009")],
             ));
+            v.push(Ent::Head("Route"));
+            v.push(ctx_texts(
+                "route",
+                &[
+                    ("Straight", "straight"),
+                    ("Elbow", "elbow"),
+                    ("Curve", "curve"),
+                    ("Lazy", "lazy"),
+                ],
+            ));
+            if let Some(on) = avoid {
+                v.push(Ent::Item(
+                    "Avoid shapes".into(),
+                    format!("avoid:{}", if on { "off" } else { "on" }),
+                    Some(on),
+                ));
+            }
             v.push(Ent::Head("Arrowheads"));
             v.push(ctx_texts(
                 "heads",

@@ -303,6 +303,10 @@ pub struct Style {
     pub o: Option<f64>,
     /// The stable name an item keeps while edits replace it (`rf`).
     pub rf: Option<String>,
+    /// How a line is routed (`rt`); absent: by its own nodes (straight when it has none).
+    pub rt: Option<crate::route::RouteKind>,
+    /// A routed line that keeps off no shapes but its own (`av` false).
+    pub no_av: bool,
 }
 
 /// The deepest a group may nest, as the relay allows.
@@ -357,6 +361,11 @@ impl Style {
             rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
             o: num("o").map(|x| x.clamp(0.05, 1.0)),
             rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
+            rt: v
+                .get("rt")
+                .and_then(Value::as_str)
+                .and_then(crate::route::RouteKind::from_key),
+            no_av: v.get("av").and_then(Value::as_bool) == Some(false),
         }
     }
 
@@ -383,6 +392,12 @@ impl Style {
         }
         if let (true, Some(x)) = (boxy, self.rr) {
             f.push(("rr", J::Num(x)));
+        }
+        if let (false, Some(k)) = (boxy, self.rt) {
+            f.push(("rt", J::str(k.key())));
+            if self.no_av {
+                f.push(("av", J::Bool(false)));
+            }
         }
         if let Some(x) = self.o {
             f.push(("o", J::Num(x)));
@@ -815,7 +830,9 @@ impl Scene {
         let p = [ax, ay, bx, by];
         // an automatic route follows the ends it is attached to; any other keeps its nodes
         let written = [it.pts[0], it.pts[1], it.pts[3], it.pts[4]];
-        let bends = if is_auto(&written, bends) {
+        let bends = if let Some(kind) = it.st.rt {
+            self.routed(kind, it.st.no_av, a, b, &p, &moved)
+        } else if is_auto(&written, bends) {
             elbow(&p)
         } else {
             bends.clone()
@@ -828,6 +845,60 @@ impl Scene {
             ends: [a.clone(), b.clone()],
             bends,
         })
+    }
+
+    /// The nodes of a routed line (S2-5) from `p[0..2]` to `p[2..4]`: square to the sides it is
+    /// attached to, round every shape but its own unless `free`.
+    fn routed(
+        &self,
+        kind: crate::route::RouteKind,
+        free: bool,
+        a: &Option<Anchor>,
+        b: &Option<Anchor>,
+        p: &[f64; 4],
+        moved: &impl Fn(&str) -> Option<Node>,
+    ) -> Vec<(f64, f64)> {
+        let node = |n: &str| moved(n).or_else(|| self.nodes.get(n).copied());
+        let end = |e: &Option<Anchor>, at: (f64, f64)| crate::route::End {
+            at,
+            out: e.as_ref().and_then(|e| {
+                node(&e.n).map(|nd| crate::route::normal(nd.kind == BoxKind::Tri, e.s % 4))
+            }),
+        };
+        let own: Vec<[f64; 4]> = [a, b]
+            .iter()
+            .filter_map(|e| e.as_ref().and_then(|e| node(&e.n)).map(|nd| nd.bb))
+            .collect();
+        let names: Vec<&str> = [a, b]
+            .iter()
+            .filter_map(|e| e.as_ref().map(|e| e.n.as_str()))
+            .collect();
+        let others: Vec<[f64; 4]> = self
+            .nodes
+            .iter()
+            .filter(|(n, nd)| nd.kind != BoxKind::Frame && !names.contains(&n.as_str()))
+            .map(|(_, nd)| nd.bb)
+            .collect();
+        crate::route::route(
+            kind,
+            end(a, (p[0], p[1])),
+            end(b, (p[2], p[3])),
+            &others,
+            &own,
+            !free,
+        )
+    }
+
+    /// The nodes a routed line from `p[0..2]` to `p[2..4]` between the shapes `a` and `b` gets.
+    pub fn route_nodes(
+        &self,
+        kind: crate::route::RouteKind,
+        free: bool,
+        a: &Option<Anchor>,
+        b: &Option<Anchor>,
+        p: &[f64; 4],
+    ) -> Vec<(f64, f64)> {
+        self.routed(kind, free, a, b, p, &|_: &str| None)
     }
 
     /// Every line as drawn.
@@ -1249,6 +1320,21 @@ fn corner_r(w: f64, bw: f64) -> f64 {
 /// drawn as one stroke whose corners are rounded, then its heads. No ripples: a bent line
 /// does not hop. With no bends this is [`line_ops`] without hops.
 pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, bw: f64) -> Vec<Op> {
+    bent_ops_as(p, bends, w, h, d, bw, None)
+}
+
+/// [`bent_ops`] as a routed line draws (S2-5): `Elbow` keeps its corners square, `Lazy` flows
+/// through its nodes as a smooth curve, anything else rounds the corners.
+pub fn bent_ops_as(
+    p: &[f64; 4],
+    bends: &[(f64, f64)],
+    w: f64,
+    h: Heads,
+    d: Dash,
+    bw: f64,
+    rt: Option<crate::route::RouteKind>,
+) -> Vec<Op> {
+    use crate::route::RouteKind;
     if bends.is_empty() {
         return line_ops(p, w, h, &[], d, bw);
     }
@@ -1290,7 +1376,37 @@ pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, b
     };
     let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
     o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
-    let rad = corner_r(w, bw);
+    if rt == Some(RouteKind::Lazy) {
+        let segs = crate::route::spline(v[0], &v[1..n - 1], v[n - 1]);
+        let last = segs.len() - 1;
+        let (mut e1x, mut e1y) = (d1x, d1y);
+        for (k, [c1, c2, e]) in segs.into_iter().enumerate() {
+            if k == last {
+                let (tx, ty, tl) = unit(c2, e);
+                if tl > 1e-9 {
+                    (e1x, e1y) = (tx, ty);
+                }
+                o.push(Op::Bezier(
+                    c1.0,
+                    c1.1,
+                    c2.0,
+                    c2.1,
+                    e.0 - e1x * cut1,
+                    e.1 - e1y * cut1,
+                ));
+            } else {
+                o.push(Op::Bezier(c1.0, c1.1, c2.0, c2.1, e.0, e.1));
+            }
+        }
+        dashed(&mut o, d, lw, bw);
+        heads(&mut o, h, hl, v[0], (d0x, d0y), v[n - 1], (e1x, e1y));
+        return o;
+    }
+    let rad = if rt == Some(RouteKind::Elbow) {
+        0.0
+    } else {
+        corner_r(w, bw)
+    };
     for i in 1..n - 1 {
         let (ix, iy, il) = unit(v[i - 1], v[i]);
         let (ox, oy, ol) = unit(v[i], v[i + 1]);
@@ -1333,7 +1449,7 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
             let ops = if s.bends.is_empty() {
                 line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw)
             } else {
-                bent_ops(&s.p, &s.bends, s.w, s.h, it.st.d, bw)
+                bent_ops_as(&s.p, &s.bends, s.w, s.h, it.st.d, bw, it.st.rt)
             };
             Some((ops, scene.bbox(&it.id, bw)))
         }

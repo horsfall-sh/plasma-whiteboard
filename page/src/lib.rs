@@ -25,6 +25,7 @@ pub mod names;
 pub mod net;
 pub mod proto;
 pub mod render;
+pub mod route;
 pub mod shape;
 pub mod svg;
 pub mod view;
@@ -89,5 +90,20 @@ mod markup_tests {
             !media.split('}').next().unwrap().contains("overflow-x"),
             "no sideways scroll"
         );
+    }
+
+    #[test]
+    fn the_route_menu_offers_four_styles_and_an_avoid_checkbox() {
+        let a = HTML.find(r#"<div id="routeMenu""#).expect("route menu");
+        let menu = &HTML[a..a + HTML[a..].find("</div>").unwrap()];
+        for k in ["straight", "elbow", "curve", "lazy"] {
+            assert!(
+                menu.contains(&format!(r#"role="menuitemradio" data-route="{k}""#)),
+                "{k}"
+            );
+        }
+        assert!(menu.contains(r#"role="menuitemcheckbox" id="avoidBtn""#));
+        let css = include_str!("../../web/app.css");
+        assert!(css.contains(r#".menu button[role="menuitemcheckbox"]"#));
     }
 }

@@ -275,8 +275,8 @@ fn style_item(c: &mut Ctx, i: usize, o: &Value) -> Result<(), String> {
         if kind(&c.es[i].v) == Some("line") {
             let rt = rt
                 .as_str()
-                .filter(|x| matches!(*x, "straight" | "elbow"))
-                .ok_or("route: straight or elbow")?;
+                .filter(|x| matches!(*x, "straight" | "elbow" | "curve" | "lazy"))
+                .ok_or("route: straight, elbow, curve or lazy")?;
             c.routes.push((i, rt.to_string()));
         }
     }
@@ -510,16 +510,6 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
 /// between the sides it names. An arrow on the automatic elbow route stays on it. Then the
 /// routes asked for in this call are applied.
 /// Whether the sides arrow `i` is attached to face across, at its start and its end.
-fn ends_of(c: &Ctx, i: usize) -> Option<(bool, bool)> {
-    let one = |k: &str| -> Option<bool> {
-        let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
-        let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
-        let j = c.shape(n).ok()?;
-        Some(look::horizontal(kind(&c.es[j].v).unwrap_or("rect"), s))
-    };
-    Some((one("a")?, one("b")?))
-}
-
 fn reroute(c: &mut Ctx) {
     // every attached arrow end: (arrow, shape, side, where the other end lies across that side)
     struct End {
@@ -616,8 +606,106 @@ fn reroute(c: &mut Ctx) {
     }
     for (i, how) in std::mem::take(&mut c.routes) {
         if !c.es[i].dead {
-            let sides = ends_of(c, i);
-            let _ = look::route(c.edit(i), &how, sides);
+            rt_route(c, i, Some(&how));
+        }
+    }
+    // a routed line (`sh.rt`) is routed again whenever anything it must keep off has moved
+    for i in 0..c.es.len() {
+        if !c.es[i].dead
+            && kind(&c.es[i].v) == Some("line")
+            && c.es[i].v.pointer("/sh/rt").is_some()
+        {
+            rt_route(c, i, None);
+        }
+    }
+}
+
+/// Route line `i` (S2-5): `how` is straight|elbow|curve|lazy, or None to keep the line's own
+/// `rt`. A routed line keeps its ends square to the shapes it joins and, unless `av` is false,
+/// off every other shape. Edits the line only when its nodes change.
+fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
+    let how = match how {
+        Some(h) => h.to_string(),
+        None => match c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) {
+            Some(h) => h.to_string(),
+            None => return,
+        },
+    };
+    if how == "straight" {
+        let v = &c.es[i].v;
+        if v.pointer("/sh/rt").is_none() && v.pointer("/sh/w").is_none() {
+            return;
+        }
+        if let Some(sh) = c.edit(i)["sh"].as_object_mut() {
+            sh.remove("w");
+            sh.remove("rt");
+            sh.remove("av");
+        }
+        return;
+    }
+    let p = pts(&c.es[i].v);
+    if p.len() < 6 {
+        return;
+    }
+    let mut own: Vec<[f64; 4]> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut end = |k: &str, at: (f64, f64)| {
+        let out = (|| {
+            let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
+            let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
+            let j = c.shape(n).ok()?;
+            let b = bbox(&c.es[j].v)?;
+            own.push([b.0, b.1, b.2, b.3]);
+            names.push(node(&c.es[j].v)?.to_string());
+            Some(wb_page::route::normal(
+                kind(&c.es[j].v) == Some("tri"),
+                s % 4,
+            ))
+        })();
+        wb_page::route::End { at, out }
+    };
+    let (a, b) = (end("a", (p[0], p[1])), end("b", (p[3], p[4])));
+    let avoid = c.es[i].v.pointer("/sh/av").and_then(Value::as_bool) != Some(false);
+    let others: Vec<[f64; 4]> =
+        c.es.iter()
+            .filter(|e| {
+                !e.dead
+                    && is_shape(&e.v)
+                    && kind(&e.v) != Some("frame")
+                    && !node(&e.v).is_some_and(|n| names.iter().any(|m| m == n))
+            })
+            .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
+            .collect();
+    let kind_rt =
+        wb_page::route::RouteKind::from_key(&how).unwrap_or(wb_page::route::RouteKind::Elbow);
+    let w = wb_page::route::route(kind_rt, a, b, &others, &own, avoid);
+    let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
+        .as_array()
+        .map(|w| {
+            w.iter()
+                .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let same_rt = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) == Some(how.as_str());
+    let same = same_rt
+        && old.len() == w.len()
+        && old
+            .iter()
+            .zip(&w)
+            .all(|(x, y)| (x.0 - y.0).abs() < 1e-4 && (x.1 - y.1).abs() < 1e-4);
+    if same {
+        return;
+    }
+    if let Some(sh) = c.edit(i)["sh"].as_object_mut() {
+        sh.insert("rt".into(), json!(how));
+        if w.is_empty() {
+            sh.remove("w");
+        } else {
+            sh.insert(
+                "w".into(),
+                json!(w.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>()),
+            );
         }
     }
 }
@@ -1020,5 +1108,69 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert_eq!(e, "nothing changed");
+    }
+
+    fn stack(route: &str, extra: Value) -> Plan {
+        let mut line = json!({"op":"add_line","from":"c","to":"a","style":{"route":route}});
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            line["style"][k] = v;
+        }
+        run(json!([
+            {"op":"add_shape","name":"a","x":0.4,"y":0.1,"w":0.2,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.4,"y":0.3,"w":0.2,"h":0.08},
+            {"op":"add_shape","name":"c","x":0.4,"y":0.5,"w":0.2,"h":0.08},
+            line
+        ]))
+        .unwrap()
+    }
+
+    fn line_route(p: &Plan) -> (Value, Vec<(f64, f64)>) {
+        let l = p.frames.iter().find(|f| f["sh"]["k"] == "line").unwrap();
+        let w = l["sh"]["w"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|q| (q[0].as_f64().unwrap(), q[1].as_f64().unwrap()))
+            .collect();
+        (l["sh"].clone(), w)
+    }
+
+    #[test]
+    fn every_routing_style_takes_a_line_round_the_box_between_its_ends() {
+        for how in ["elbow", "curve", "lazy"] {
+            let (sh, w) = line_route(&stack(how, json!({})));
+            assert_eq!(sh["rt"], how);
+            // the middle box spans x 0.4 to 0.6, y 0.3 to 0.38: no node and no piece enters it
+            assert!(w.len() >= 2, "{how}: {w:?}");
+            let crosses = |p: (f64, f64), q: (f64, f64)| {
+                p.0.min(q.0) < 0.6
+                    && p.0.max(q.0) > 0.4
+                    && p.1.min(q.1) < 0.38
+                    && p.1.max(q.1) > 0.3
+            };
+            let mut path = vec![(0.5, 0.5)];
+            path.extend(w.iter().copied());
+            path.push((0.5, 0.18));
+            assert!(
+                path.windows(2).all(|s| !crosses(s[0], s[1])),
+                "{how}: {path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn avoid_false_lets_a_routed_line_run_straight_through_and_straight_clears_the_route() {
+        let (sh, w) = line_route(&stack("elbow", json!({"avoid": false})));
+        assert_eq!(sh["av"], false);
+        assert!(w.is_empty(), "{w:?}");
+        let (sh, w) = line_route(&stack("straight", json!({})));
+        assert!(sh.get("rt").is_none() && w.is_empty());
+        assert!(run(json!([
+            {"op":"add_shape","name":"a","x":0.1,"y":0.1,"w":0.1,"h":0.1},
+            {"op":"add_shape","name":"b","x":0.5,"y":0.5,"w":0.1,"h":0.1},
+            {"op":"add_line","from":"a","to":"b","style":{"route":"zigzag"}}
+        ]))
+        .is_err());
     }
 }

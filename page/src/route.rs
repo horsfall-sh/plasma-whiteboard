@@ -1,0 +1,424 @@
+//! The line router (S2-5): the nodes of a smart route from one end to another that keeps off
+//! the shapes in between. Page and relay share it, so a line routed over MCP looks the same as
+//! one dragged on the board.
+//!
+//! Elbow and curve lines are orthogonal: each end leaves its shape square to the side it sits
+//! on, and the path turns as few times as it can. A lazy line runs the same channel but is
+//! drawn as a smooth spline through the nodes. The search is A* over the grid the shapes' padded
+//! edges make, with a cost for every turn.
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+/// How a line is routed (`rt` on the wire). No `rt` at all is the old behaviour: straight
+/// without nodes, or an elbow with rounded corners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteKind {
+    /// Square corners.
+    Elbow,
+    /// The elbow path with rounded corners.
+    Curve,
+    /// A smooth spline that flows round the shapes.
+    Lazy,
+}
+
+impl RouteKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            RouteKind::Elbow => "elbow",
+            RouteKind::Curve => "curve",
+            RouteKind::Lazy => "lazy",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<RouteKind> {
+        Some(match k {
+            "elbow" => RouteKind::Elbow,
+            "curve" => RouteKind::Curve,
+            "lazy" => RouteKind::Lazy,
+            _ => return None,
+        })
+    }
+}
+
+/// How far the line keeps from a shape, board units.
+pub const PAD: f64 = 0.012;
+/// What a turn costs, in board units of extra length.
+const TURN: f64 = 0.03;
+
+/// The unit direction a line leaves side `side` of a shape in (`tri`: a triangle, whose sides
+/// run right edge, base, left edge).
+pub fn normal(tri: bool, side: u8) -> (f64, f64) {
+    if tri {
+        return match side {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    match side {
+        0 => (0.0, -1.0),
+        1 => (1.0, 0.0),
+        2 => (0.0, 1.0),
+        _ => (-1.0, 0.0),
+    }
+}
+
+/// One end of a route: where it is and which way it leaves (a unit vector pointing away from
+/// the shape it is attached to), if it is attached.
+#[derive(Clone, Copy, Debug)]
+pub struct End {
+    pub at: (f64, f64),
+    pub out: Option<(f64, f64)>,
+}
+
+fn inside(r: &[f64; 4], p: (f64, f64)) -> bool {
+    p.0 > r[0] + 1e-9 && p.0 < r[2] - 1e-9 && p.1 > r[1] + 1e-9 && p.1 < r[3] - 1e-9
+}
+
+/// Whether the axis-aligned segment `p`-`q` passes through the inside of `r`.
+fn hits(r: &[f64; 4], p: (f64, f64), q: (f64, f64)) -> bool {
+    let (x0, x1) = (p.0.min(q.0), p.0.max(q.0));
+    let (y0, y1) = (p.1.min(q.1), p.1.max(q.1));
+    x1 > r[0] + 1e-9 && x0 < r[2] - 1e-9 && y1 > r[1] + 1e-9 && y0 < r[3] - 1e-9
+}
+
+#[derive(PartialEq)]
+struct Q(f64, usize, u8);
+impl Eq for Q {}
+impl PartialOrd for Q {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Q {
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.0.partial_cmp(&self.0).unwrap_or(Ordering::Equal)
+    }
+}
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    v
+}
+
+fn r4(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4
+}
+
+/// The nodes between `a` and `b` of an orthogonal route that keeps clear of `obstacles` (board
+/// boxes `[x0, y0, x1, y1]`, already the shapes the line must avoid; the two it is attached to
+/// are `own`, kept clear of by a smaller margin so the line does not run back through them).
+/// Empty when the ends are level and nothing is in the way. Falls back to the plain elbow when
+/// no clear path exists.
+pub fn orthogonal(
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    pad: f64,
+) -> Vec<(f64, f64)> {
+    search(a, b, obstacles, own, pad)
+        .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
+}
+
+/// [`orthogonal`], or `None` when no clear path exists.
+fn search(
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    pad: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let stub = |e: &End| match e.out {
+        Some((dx, dy)) => (e.at.0 + dx * pad, e.at.1 + dy * pad),
+        None => e.at,
+    };
+    let (sa, sb) = (stub(&a), stub(&b));
+    let grow = |r: &[f64; 4], m: f64| [r[0] - m, r[1] - m, r[2] + m, r[3] + m];
+    let mut rects: Vec<[f64; 4]> = obstacles.iter().map(|r| grow(r, pad)).collect();
+    rects.extend(own.iter().map(|r| grow(r, pad * 0.5)));
+    let mut xs = vec![sa.0, sb.0, (sa.0 + sb.0) / 2.0];
+    let mut ys = vec![sa.1, sb.1, (sa.1 + sb.1) / 2.0];
+    for r in &rects {
+        xs.extend([r[0], r[2]]);
+        ys.extend([r[1], r[3]]);
+    }
+    let (xs, ys) = (sorted(xs), sorted(ys));
+    let (nx, ny) = (xs.len(), ys.len());
+    let at = |i: usize, j: usize| (xs[i], ys[j]);
+    let idx = |p: (f64, f64)| {
+        let i = xs.iter().position(|x| (x - p.0).abs() < 1e-6)?;
+        let j = ys.iter().position(|y| (y - p.1).abs() < 1e-6)?;
+        Some((i, j))
+    };
+    let (Some(s), Some(t)) = (idx(sa), idx(sb)) else {
+        return None;
+    };
+    let free = |i: usize, j: usize| !rects.iter().any(|r| inside(r, at(i, j)));
+    let (mx, my) = ((sa.0 + sb.0) / 2.0, (sa.1 + sb.1) / 2.0);
+    let span = (sb.0 - sa.0).abs().max((sb.1 - sa.1).abs()).max(1e-6);
+    // state: node * 4 + direction (0 up, 1 right, 2 down, 3 left); 4 = none yet
+    let dir_of = |o: Option<(f64, f64)>| match o {
+        Some((dx, dy)) if dx.abs() >= dy.abs() => Some(if dx > 0.0 { 1u8 } else { 3 }),
+        Some((_, dy)) => Some(if dy > 0.0 { 2u8 } else { 0 }),
+        None => None,
+    };
+    let start_dir = dir_of(a.out).unwrap_or(4);
+    // the direction the path must arrive in: into the shape b is attached to
+    let end_dir = dir_of(b.out.map(|(x, y)| (-x, -y)));
+    let nodes = nx * ny;
+    let sid = |n: usize, d: u8| n * 5 + d as usize;
+    let mut dist = vec![f64::INFINITY; nodes * 5];
+    let mut prev: Vec<Option<usize>> = vec![None; nodes * 5];
+    let mut heap = BinaryHeap::new();
+    let s0 = sid(s.1 * nx + s.0, start_dir);
+    dist[s0] = 0.0;
+    heap.push(Q(0.0, s0, start_dir));
+    let mut goal = None;
+    while let Some(Q(c, st, d)) = heap.pop() {
+        if c > dist[st] + 1e-12 {
+            continue;
+        }
+        let n = st / 5;
+        let (i, j) = (n % nx, n / nx);
+        if (i, j) == t {
+            let extra = match end_dir {
+                Some(e) if e != d && d != 4 => TURN,
+                _ => 0.0,
+            };
+            if goal.is_none_or(|(_, g)| c + extra < g) {
+                goal = Some((st, c + extra));
+            }
+            continue;
+        }
+        for nd in 0u8..4 {
+            let (ni, nj) = match nd {
+                0 if j > 0 => (i, j - 1),
+                2 if j + 1 < ny => (i, j + 1),
+                1 if i + 1 < nx => (i + 1, j),
+                3 if i > 0 => (i - 1, j),
+                _ => continue,
+            };
+            if !free(ni, nj) {
+                continue;
+            }
+            let (p, q) = (at(i, j), at(ni, nj));
+            if rects.iter().any(|r| hits(r, p, q)) {
+                continue;
+            }
+            let len = (q.0 - p.0).abs() + (q.1 - p.1).abs();
+            // a little pull towards the middle channel, so a Z turns halfway
+            let dev = if nd % 2 == 0 {
+                (p.0 - mx).abs()
+            } else {
+                (p.1 - my).abs()
+            };
+            let mut step = len * (1.0 + 0.2 * (dev / span).min(1.0));
+            if d != 4 && d != nd {
+                step += TURN;
+            }
+            let (nn, ns) = (nj * nx + ni, 0);
+            let _ = ns;
+            let id = sid(nn, nd);
+            if c + step < dist[id] {
+                dist[id] = c + step;
+                prev[id] = Some(st);
+                heap.push(Q(c + step, id, nd));
+            }
+        }
+    }
+    let (mut cur, _) = goal?;
+    let mut path = vec![];
+    loop {
+        let n = cur / 5;
+        path.push(at(n % nx, n / nx));
+        match prev[cur] {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    path.reverse();
+    // the ends, the stubs and the path, with every point on a straight run dropped
+    let mut full = vec![a.at];
+    if a.out.is_some() {
+        full.push(sa);
+    }
+    full.extend(path);
+    if b.out.is_some() {
+        full.push(sb);
+    }
+    full.push(b.at);
+    let mut v: Vec<(f64, f64)> = Vec::new();
+    for p in full {
+        if v.last()
+            .is_some_and(|l| (l.0 - p.0).abs() < 1e-9 && (l.1 - p.1).abs() < 1e-9)
+        {
+            continue;
+        }
+        v.push(p);
+    }
+    let mut out: Vec<(f64, f64)> = vec![v[0]];
+    for k in 1..v.len() {
+        if k + 1 < v.len() {
+            let (p, c, n) = (out[out.len() - 1], v[k], v[k + 1]);
+            let straight = ((c.0 - p.0).abs() < 1e-9 && (n.0 - c.0).abs() < 1e-9)
+                || ((c.1 - p.1).abs() < 1e-9 && (n.1 - c.1).abs() < 1e-9);
+            if straight {
+                continue;
+            }
+        }
+        out.push(v[k]);
+    }
+    // only the interior is stored: the ends belong to the line
+    Some(
+        out[1..out.len().saturating_sub(1)]
+            .iter()
+            .map(|&(x, y)| (r4(x), r4(y)))
+            .collect(),
+    )
+}
+
+/// The nodes of a route of `kind` from `a` to `b`. `obstacles` are the boxes to keep off and
+/// `own` the (up to two) shapes the line is attached to. With `avoid` off only the shapes it is
+/// attached to are kept clear of.
+pub fn route(
+    _kind: RouteKind,
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    avoid: bool,
+) -> Vec<(f64, f64)> {
+    let tries: &[&[[f64; 4]]] = if avoid { &[obstacles, &[]] } else { &[&[]] };
+    tries
+        .iter()
+        .find_map(|o| search(a, b, o, own, PAD))
+        .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
+}
+
+/// A smooth curve through `a`, the nodes and `b`, as cubic segments `(c1, c2, end)` from `a`
+/// on (a Catmull-Rom spline, tension 0.5).
+pub fn spline(a: (f64, f64), nodes: &[(f64, f64)], b: (f64, f64)) -> Vec<[(f64, f64); 3]> {
+    let mut p = vec![a];
+    p.extend_from_slice(nodes);
+    p.push(b);
+    let n = p.len();
+    let mut out = Vec::new();
+    for i in 0..n - 1 {
+        let p0 = if i == 0 { p[0] } else { p[i - 1] };
+        let (p1, p2) = (p[i], p[i + 1]);
+        let p3 = if i + 2 < n { p[i + 2] } else { p[n - 1] };
+        let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
+        let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
+        out.push([c1, c2, p2]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(at: (f64, f64), out: (f64, f64)) -> End {
+        End { at, out: Some(out) }
+    }
+
+    /// Whether no piece of the path through `a`, `nodes`, `b` enters any box.
+    fn clear(a: (f64, f64), nodes: &[(f64, f64)], b: (f64, f64), boxes: &[[f64; 4]]) -> bool {
+        let mut p = vec![a];
+        p.extend_from_slice(nodes);
+        p.push(b);
+        p.windows(2)
+            .all(|w| !boxes.iter().any(|r| hits(r, w[0], w[1])))
+    }
+
+    #[test]
+    fn side_normals_point_out_of_the_shape() {
+        assert_eq!(normal(false, 0), (0.0, -1.0));
+        assert_eq!(normal(false, 3), (-1.0, 0.0));
+        assert_eq!(normal(true, 1), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_clear_run_from_a_bottom_to_a_top_is_a_z_turning_halfway() {
+        let a = end((0.2, 0.2), (0.0, 1.0));
+        let b = end((0.5, 0.6), (0.0, -1.0));
+        let v = orthogonal(a, b, &[], &[], PAD);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(
+            (v[0].1 - 0.4).abs() < 0.02 && (v[1].1 - 0.4).abs() < 0.02,
+            "{v:?}"
+        );
+        assert_eq!((v[0].0, v[1].0), (0.2, 0.5));
+    }
+
+    #[test]
+    fn level_ends_with_nothing_between_need_no_nodes() {
+        let a = end((0.2, 0.3), (1.0, 0.0));
+        let b = end((0.6, 0.3), (-1.0, 0.0));
+        assert!(orthogonal(a, b, &[], &[], PAD).is_empty());
+    }
+
+    #[test]
+    fn a_vertical_stack_routes_round_the_side_and_never_through_a_box() {
+        // three boxes, one over the other; from box 3's bottom round the right to box 1's top
+        let boxes = [
+            [0.4, 0.1, 0.6, 0.2],
+            [0.4, 0.3, 0.6, 0.4],
+            [0.4, 0.5, 0.6, 0.6],
+        ];
+        let a = end((0.5, 0.6), (0.0, 1.0));
+        let b = end((0.5, 0.1), (0.0, -1.0));
+        let v = orthogonal(a, b, &[boxes[1]], &[boxes[0], boxes[2]], PAD);
+        assert!(v.len() >= 4, "round the side: {v:?}");
+        assert!(
+            clear(a.at, &v, b.at, &[grow(&boxes[1], PAD * 0.99)]),
+            "{v:?}"
+        );
+        // every piece is horizontal or vertical
+        let mut p = vec![a.at];
+        p.extend(v.iter().copied());
+        p.push(b.at);
+        assert!(p
+            .windows(2)
+            .all(|w| (w[0].0 - w[1].0).abs() < 1e-9 || (w[0].1 - w[1].1).abs() < 1e-9));
+        // it goes right or left of the middle box, not through it
+        assert!(
+            v.iter()
+                .any(|q| q.0 > 0.6 + PAD * 0.9 || q.0 < 0.4 - PAD * 0.9),
+            "{v:?}"
+        );
+    }
+
+    fn grow(r: &[f64; 4], m: f64) -> [f64; 4] {
+        [r[0] - m, r[1] - m, r[2] + m, r[3] + m]
+    }
+
+    #[test]
+    fn with_avoid_off_the_line_ignores_boxes_that_are_not_its_own() {
+        let mid = [0.4, 0.3, 0.6, 0.4];
+        let a = end((0.5, 0.2), (0.0, 1.0));
+        let b = end((0.5, 0.6), (0.0, -1.0));
+        let off = route(RouteKind::Elbow, a, b, &[mid], &[], false);
+        let on = route(RouteKind::Elbow, a, b, &[mid], &[], true);
+        assert!(off.is_empty(), "straight down: {off:?}");
+        assert!(!on.is_empty() && clear(a.at, &on, b.at, &[mid]), "{on:?}");
+    }
+
+    #[test]
+    fn the_spline_passes_through_every_node() {
+        let segs = spline((0.0, 0.0), &[(0.5, 0.0), (0.5, 0.5)], (1.0, 0.5));
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0][2], (0.5, 0.0));
+        assert_eq!(segs[2][2], (1.0, 0.5));
+    }
+
+    #[test]
+    fn route_kinds_round_trip_their_keys() {
+        for k in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
+            assert_eq!(RouteKind::from_key(k.key()), Some(k));
+        }
+        assert_eq!(RouteKind::from_key("straight"), None);
+    }
+}

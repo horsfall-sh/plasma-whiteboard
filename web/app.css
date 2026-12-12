@@ -352,3 +352,7 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 .ctx button[role="menuitemradio"][aria-checked="true"]::before { content: "\25C9"; }
 .ctx button:focus-visible { outline-offset: -2px; }
 .ctx .kbd { margin-left: auto; padding-left: 16px; color: #9aa3ad; font-size: 11px; }
+
+/* checkbox toggles read as checkboxes in every menu (S2-5) */
+.menu button[role="menuitemcheckbox"]::after { content: "\2610"; margin-left: auto; padding-left: 10px; flex: none; }
+.menu button[role="menuitemcheckbox"][aria-checked="true"]::after { content: "\2611"; }

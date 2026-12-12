@@ -1306,6 +1306,10 @@ impl Input {
             "fill" => s.st.fc.clone(),
             "stroke" => Some(s.c.to_ascii_lowercase()),
             "tc" => s.st.tc.clone(),
+            "route" if matches!(s.sh, Some(Shape::Line { .. })) => {
+                Some(s.st.rt.map_or("straight", |k| k.key()).to_string())
+            }
+            "avoid" if s.st.rt.is_some() => Some(if s.st.no_av { "off" } else { "on" }.into()),
             _ => None,
         };
         let first = get(items.first()?)?;
@@ -1369,6 +1373,30 @@ impl Input {
                 "ta" => {
                     if let Some(a) = shape::Align::from_key(val) {
                         n.st.ta = Some(a);
+                    }
+                }
+                "route" if liney => {
+                    let rt = crate::route::RouteKind::from_key(val);
+                    if rt.is_none() && val != "straight" {
+                        continue;
+                    }
+                    n.st.rt = rt;
+                    n.st.no_av = false;
+                    let bends = match rt {
+                        None => vec![],
+                        Some(_) => h.scene().resolve(&n).map(|s| s.bends).unwrap_or_default(),
+                    };
+                    if let Some(Shape::Line { bends: b, .. }) = n.sh.as_mut() {
+                        *b = bends;
+                    }
+                }
+                "avoid" if liney => {
+                    if n.st.rt.is_some() {
+                        n.st.no_av = val != "on";
+                        let bends = h.scene().resolve(&n).map(|s| s.bends).unwrap_or_default();
+                        if let Some(Shape::Line { bends: b, .. }) = n.sh.as_mut() {
+                            *b = bends;
+                        }
                     }
                 }
                 "heads" if liney => {
@@ -2039,7 +2067,7 @@ impl Input {
             if let Some(seg) = h.scene().resolve_with(&it, Some((n, &nd))) {
                 ghosts.push((
                     it.c.clone(),
-                    shape::bent_ops(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw),
+                    shape::bent_ops_as(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw, it.st.rt),
                 ));
             }
         }
@@ -2112,6 +2140,14 @@ impl Input {
                 // the relay refuses a line with both ends on one shape (end_at never makes one)
                 let bt =
                     b.at.filter(|bt| a.at.as_ref().is_none_or(|at| at.n != bt.n));
+                let bends = match pen.style.rt {
+                    Some(k) => {
+                        h.scene()
+                            .route_nodes(k, pen.style.no_av, &a.at, &bt, &[a.x, a.y, b.x, b.y])
+                    }
+                    None if pen.bent => shape::elbow(&[a.x, a.y, b.x, b.y]),
+                    None => vec![],
+                };
                 let id = self.commit(
                     h,
                     c,
@@ -2121,11 +2157,7 @@ impl Input {
                         h: pen.heads,
                         a: a.at,
                         b: bt,
-                        bends: if pen.bent {
-                            shape::elbow(&[a.x, a.y, b.x, b.y])
-                        } else {
-                            vec![]
-                        },
+                        bends,
                     },
                 );
                 self.pick_drawn(h, id);
@@ -2850,10 +2882,17 @@ impl Input {
             }),
             other => other.clone(),
         };
+        // a node edited by hand ends the automatic route (S2-5): the nodes are now the line's
+        let st = Style {
+            rt: None,
+            no_av: false,
+            ..old.st.clone()
+        };
         Item {
             id: h.new_id(),
             q: None,
             sh,
+            st,
             ..old.clone()
         }
     }
@@ -3144,7 +3183,7 @@ impl Input {
                         Overlay {
                             ghosts: vec![(
                                 old.c.clone(),
-                                shape::bent_ops(&p, &bends, w, heads, old.st.d, bwid),
+                                shape::bent_ops_as(&p, &bends, w, heads, old.st.d, bwid, old.st.rt),
                             )],
                             ..Overlay::default()
                         }
@@ -3215,7 +3254,7 @@ impl Input {
                 Overlay {
                     ghosts: vec![(
                         old.c.clone(),
-                        shape::bent_ops(&p, &bends, w, heads, old.st.d, bwid),
+                        shape::bent_ops_as(&p, &bends, w, heads, old.st.d, bwid, old.st.rt),
                     )],
                     dots: dots.clone(),
                     ..Overlay::default()
@@ -3362,7 +3401,7 @@ impl Input {
             if let Some(seg) = h.scene().resolve_in(&it, |n| moved.get(n).copied()) {
                 ghosts.push((
                     it.c.clone(),
-                    shape::bent_ops(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw),
+                    shape::bent_ops_as(&seg.p, &seg.bends, seg.w, seg.h, it.st.d, bw, it.st.rt),
                 ));
             }
         }
@@ -7025,5 +7064,81 @@ mod tests {
         h.now += GLIDE_MS / 2.0;
         i.flush(&mut h);
         assert_eq!(h.log.len(), drawn);
+    }
+
+    fn last_line(h: &Rec) -> Item {
+        h.board
+            .strokes
+            .iter()
+            .rev()
+            .find(|s| matches!(s.sh, Some(Shape::Line { .. })))
+            .expect("a line")
+            .clone()
+    }
+
+    /// Whether a routed line's drawn path enters the box `r` (board units).
+    fn path_enters(h: &mut Rec, it: &Item, r: [f64; 4]) -> bool {
+        let sg = h.scene().seg(&it.id).expect("drawn").clone();
+        let mut p = vec![(sg.p[0], sg.p[1])];
+        p.extend(sg.bends.iter().copied());
+        p.push((sg.p[2], sg.p[3]));
+        p.windows(2).any(|w| {
+            w[0].0.min(w[1].0) < r[2]
+                && w[0].0.max(w[1].0) > r[0]
+                && w[0].1.min(w[1].1) < r[3]
+                && w[0].1.max(w[1].1) > r[1]
+        })
+    }
+
+    #[test]
+    fn a_line_drawn_with_a_routing_style_keeps_off_the_box_between_its_ends() {
+        use crate::route::RouteKind;
+        for kind in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+            h.pen.style.rt = Some(kind);
+            h.pen.tool = Tool::Line;
+            drag(&mut h, &mut i, (x + 0.05, y + 0.05), (x + 0.45, y + 0.05));
+            let ln = last_line(&h);
+            assert_eq!(ln.st.rt, Some(kind));
+            let Some(Shape::Line { bends, .. }) = &ln.sh else {
+                unreachable!()
+            };
+            assert!(bends.len() >= 2, "{kind:?}: {bends:?}");
+            let mid = [x + 0.2, y, x + 0.3, y + 0.1];
+            assert!(!path_enters(&mut h, &ln, mid), "{kind:?}");
+            // the wire form carries the style
+            let j = shape::sh_json(ln.sh.as_ref(), &ln.st, false)
+                .unwrap()
+                .stringify();
+            assert!(j.contains(&format!(r#""rt":"{}""#, kind.key())), "{j}");
+        }
+    }
+
+    #[test]
+    fn the_route_key_restyles_a_selected_line_and_avoid_off_lets_it_cross() {
+        use crate::route::RouteKind;
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        h.pen.tool = Tool::Line;
+        drag(&mut h, &mut i, (x + 0.05, y + 0.05), (x + 0.45, y + 0.05));
+        h.pen.tool = Tool::Select;
+        let ln = last_line(&h);
+        i.sel = vec![ln.id.clone()];
+        assert_eq!(i.sel_value(&mut h, "route").as_deref(), Some("straight"));
+        assert!(i.restyle_sel(&mut h, "route", "lazy"));
+        let ln = last_line(&h);
+        assert_eq!(ln.st.rt, Some(RouteKind::Lazy));
+        let mid = [x + 0.2, y, x + 0.3, y + 0.1];
+        assert!(!path_enters(&mut h, &ln, mid));
+        i.sel = vec![ln.id.clone()];
+        assert_eq!(i.sel_value(&mut h, "avoid").as_deref(), Some("on"));
+        assert!(i.restyle_sel(&mut h, "avoid", "off"));
+        let ln = last_line(&h);
+        assert!(ln.st.no_av);
+        assert!(path_enters(&mut h, &ln, mid), "off: straight across");
+        i.sel = vec![ln.id.clone()];
+        assert!(i.restyle_sel(&mut h, "route", "straight"));
+        assert_eq!(last_line(&h).st.rt, None);
     }
 }

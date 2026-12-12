@@ -347,11 +347,37 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
         if let Some(rt) = e.style.get("route") {
-            look::route(
-                &mut f,
-                rt.as_str().unwrap_or(""),
-                Some((look::horizontal(a.kind, sa), look::horizontal(b.kind, sb))),
-            )?;
+            let how = rt.as_str().unwrap_or("");
+            match wb_page::route::RouteKind::from_key(how) {
+                Some(kind) => {
+                    let end = |n: &Node, s: u8, at: (f64, f64)| wb_page::route::End {
+                        at,
+                        out: Some(wb_page::route::normal(n.kind == "tri", s % 4)),
+                    };
+                    let rect = |n: &Node| [n.x, n.y, n.x + n.w, n.y + n.h];
+                    let others: Vec<[f64; 4]> = nodes
+                        .iter()
+                        .filter(|n| n.name != a.name && n.name != b.name && n.kind != "frame")
+                        .map(rect)
+                        .collect();
+                    let avoid = f["sh"].get("av").is_none();
+                    let w = wb_page::route::route(
+                        kind,
+                        end(a, sa, pa),
+                        end(b, sb, pb),
+                        &others,
+                        &[rect(a), rect(b)],
+                        avoid,
+                    );
+                    f["sh"]["rt"] = json!(how);
+                    if !w.is_empty() {
+                        f["sh"]["w"] =
+                            json!(w.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>());
+                    }
+                }
+                None if how == "straight" => {}
+                None => return Err("route: straight, elbow, curve or lazy".into()),
+            }
         }
         frames.push(f);
     }

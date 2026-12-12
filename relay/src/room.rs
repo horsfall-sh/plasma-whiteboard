@@ -541,14 +541,14 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
                 Some(e) => e.clone(),
                 None => json!({"x":r(x),"y":r(y)}),
             };
-            let route = if sh.get("w").is_some() {
-                "elbow"
-            } else {
-                "straight"
+            let route = match sh.get("rt").and_then(Value::as_str) {
+                Some(k) => k,
+                None if sh.get("w").is_some() => "elbow",
+                None => "straight",
             };
             json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
                 "heads":sh.get("h").cloned().unwrap_or(Value::Null),"route":route,
-                "layer":layer,"group":group})
+                "avoid":sh.get("av").is_none(),"layer":layer,"group":group})
         }
         Some("text") if pts.len() >= 3 => {
             json!({"id":id,"kind":"text","text":v.get("txt").cloned().unwrap_or(Value::Null),
@@ -591,7 +591,8 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             "k", "n", "f", "fc", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rr", "o", "rf",
         ],
         "line" => &[
-            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "o", "rf",
+            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rt", "av", "o",
+            "rf",
         ],
         "text" => &["k", "b", "i", "g", "rf"],
         "ink" => &["k", "g", "rf"],
@@ -796,6 +797,23 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
     }
     if let Some(x) = num("rr", 0.0, 0.5)? {
         out += &format!(r#","rr":{x}"#);
+    }
+    if let Some(k) = m.get("rt") {
+        if boxy {
+            return None;
+        }
+        let k = k
+            .as_str()
+            .filter(|k| matches!(*k, "elbow" | "curve" | "lazy"))?;
+        out += &format!(r#","rt":"{k}""#);
+        if let Some(a) = m.get("av") {
+            if a.as_bool()? {
+                return None;
+            }
+            out += r#","av":false"#;
+        }
+    } else if m.contains_key("av") {
+        return None;
     }
     if let Some(x) = num("o", 0.05, 1.0)? {
         out += &format!(r#","o":{x}"#);

@@ -170,6 +170,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "radius",
     "opacity",
     "route",
+    "avoid",
 ];
 
 /// The style an op asks for: its `style` object with the style keys written on the op itself
@@ -475,6 +476,10 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                     _ => return Err("align: left, center or right".into()),
                 };
                 set_or_clear(sh_of(v), "ta", Some(json!(a)));
+            }
+            "avoid" if line => {
+                let on = truth(val, key)?;
+                set_or_clear(sh_of(v), "av", (!on).then(|| json!(false)));
             }
             "radius" if boxy => {
                 let r = unit(val, key, 0.0, 0.5)?;
