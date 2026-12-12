@@ -1318,6 +1318,8 @@ fn heads(
             Op::Begin,
             Op::MoveTo(tx, ty),
             Op::LineTo(bx - uy * hw, by + ux * hw),
+            // a small notch in the back, so the head reads as swept and not as a plain wedge
+            Op::LineTo(bx + ux * hl * 0.2, by + uy * hl * 0.2),
             Op::LineTo(bx + uy * hw, by - ux * hw),
             Op::Close,
             Op::Fill,
@@ -2334,7 +2336,7 @@ mod tests {
             .rposition(|op| matches!(op, Op::MoveTo(..)))
             .unwrap();
         let (Op::MoveTo(tx, ty), Op::LineTo(x1, y1), Op::LineTo(x2, _)) =
-            (&o[tip], &o[tip + 1], &o[tip + 2])
+            (&o[tip], &o[tip + 1], &o[tip + 3])
         else {
             panic!("{o:?}");
         };

@@ -4953,7 +4953,11 @@ impl Ent {
                 let r = el("div", Some("sw-row"), None);
                 attr(&r, "role", "group");
                 for (label, act, title) in items {
-                    let b = button(if *swatch { "" } else { label });
+                    let icon = !*swatch && label.starts_with("<svg");
+                    let b = button(if *swatch || icon { "" } else { label });
+                    if icon {
+                        b.set_inner_html(label);
+                    }
                     attr(&b, "role", "menuitem");
                     attr(&b, "data-act", act);
                     attr(&b, "title", title);
@@ -5094,6 +5098,15 @@ fn ctx_entries(
             v.push(Ent::Head("Outline"));
             v.push(ctx_row("stroke", &CTX_COLOURS));
             v.push(ctx_texts(
+                "width",
+                &[
+                    ("Thin", "0.002"),
+                    ("Medium", "0.004"),
+                    ("Thick", "0.006"),
+                    ("Heavy", "0.009"),
+                ],
+            ));
+            v.push(ctx_texts(
                 "dash",
                 &[("Solid", "solid"), ("Dashed", "dash"), ("Dotted", "dot")],
             ));
@@ -5112,9 +5125,9 @@ fn ctx_entries(
                 vec![
                     ("B".into(), "bold".into(), "Bold".into()),
                     ("I".into(), "italic".into(), "Italic".into()),
-                    ("Left".into(), "ta:l".into(), "Align left".into()),
-                    ("Centre".into(), "ta:c".into(), "Align centre".into()),
-                    ("Right".into(), "ta:r".into(), "Align right".into()),
+                    ("<svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6H20\"/><path d=\"M4 10H14\"/><path d=\"M4 14H20\"/><path d=\"M4 18H14\"/></svg>".into(), "ta:l".into(), "Align left".into()),
+                    ("<svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6H20\"/><path d=\"M7 10H17\"/><path d=\"M4 14H20\"/><path d=\"M7 18H17\"/></svg>".into(), "ta:c".into(), "Align centre".into()),
+                    ("<svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6H20\"/><path d=\"M10 10H20\"/><path d=\"M4 14H20\"/><path d=\"M10 18H20\"/></svg>".into(), "ta:r".into(), "Align right".into()),
                 ],
                 false,
             ));
@@ -5141,7 +5154,12 @@ fn ctx_entries(
             ));
             v.push(ctx_texts(
                 "width",
-                &[("Thin", "0.002"), ("Medium", "0.004"), ("Thick", "0.009")],
+                &[
+                    ("Thin", "0.002"),
+                    ("Medium", "0.004"),
+                    ("Thick", "0.006"),
+                    ("Heavy", "0.009"),
+                ],
             ));
             v.push(Ent::Head("Route"));
             v.push(ctx_texts(
