@@ -360,7 +360,7 @@ pub fn layout(args: &Value, nonce: &str) -> Result<Laid, String> {
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
-        nodes: nodes.iter().map(|n| shape_name(n)).collect(),
+        nodes: nodes.iter().map(shape_name).collect(),
     })
 }
 
