@@ -981,12 +981,12 @@ impl Room {
         // is reported when it arrives, and not again when it later comes into view.
         let truncated = items.len() > AGENT_READ_MAX;
         let now: HashMap<String, u64> = items.iter().map(|(i, h, _)| (i.clone(), *h)).collect();
-        let before = self.agents.lock().unwrap().swap_seen(
+        let (before, was_read) = self.agents.lock().unwrap().swap_seen(
             std::time::Instant::now(),
             secret,
             now.clone(),
         )?;
-        let first = before.is_empty();
+        let first = !was_read;
         let mut added = Vec::new();
         let mut changed = Vec::new();
         for (id, h, _) in &items {

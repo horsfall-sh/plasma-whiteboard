@@ -69,6 +69,9 @@ struct Session {
     last: Instant,
     /// What this agent saw at its last read: item id to a hash of the item (A-248 change feed).
     seen: HashMap<String, u64>,
+    /// Whether this session has read at all. Apart from `seen`, because an empty board
+    /// leaves `seen` empty and a first read of it must still count as a read.
+    read: bool,
 }
 
 /// What the admin sees of a waiting request. The code is not here: the admin types it from
@@ -287,6 +290,7 @@ impl Agents {
                 at: now,
                 last: now,
                 seen: HashMap::new(),
+                read: false,
             },
         );
         Ok(())
@@ -318,13 +322,13 @@ impl Agents {
     }
 
     /// An agent's read: keep `now_seen` as what it has seen and give back what it had seen
-    /// before. None when the secret is not a live session.
+    /// before, and whether it had read before. None when the secret is not a live session.
     pub fn swap_seen(
         &mut self,
         now: Instant,
         secret: &str,
         now_seen: HashMap<String, u64>,
-    ) -> Option<HashMap<String, u64>> {
+    ) -> Option<(HashMap<String, u64>, bool)> {
         self.expire(now);
         if !self.enabled || secret.len() > SECRET_MAX {
             return None;
@@ -338,7 +342,8 @@ impl Agents {
         }
         let s = found?;
         s.last = now;
-        Some(std::mem::replace(&mut s.seen, now_seen))
+        let was_read = std::mem::replace(&mut s.read, true);
+        Some((std::mem::replace(&mut s.seen, now_seen), was_read))
     }
 
     /// The admin ends every agent session but keeps access on.
@@ -515,6 +520,20 @@ mod tests {
         assert!(a.reject(l[0].id));
         assert!(!a.reject(l[0].id));
         assert_eq!(a.list(t).len(), 1);
+    }
+
+    #[test]
+    fn a_first_read_of_an_empty_board_still_counts_as_a_read() {
+        let (mut a, h, t) = on();
+        let code = a.request(t, &h, "Claude", S1, "10.0.0.1").unwrap();
+        a.approve(t, &code, Role::Edit).unwrap();
+        let (before, was_read) = a.swap_seen(t, S1, HashMap::new()).unwrap();
+        assert!(before.is_empty() && !was_read, "the first read");
+        let mut now = HashMap::new();
+        now.insert("b1".to_string(), 7u64);
+        let (before, was_read) = a.swap_seen(t, S1, now).unwrap();
+        assert!(before.is_empty() && was_read, "the second read follows a read");
+        assert_eq!(a.swap_seen(t, S2, HashMap::new()), None);
     }
 
     #[test]

@@ -396,6 +396,64 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_first_read_of_an_empty_board_is_still_the_first_read() {
+        use crate::db::{Db, Role};
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-empty-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let rpc = |name: &str, args: Value| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            ans(b.to_string().as_bytes(), Some(secret), "192.0.2.9", &rooms, &db, 9).unwrap()
+        };
+        let v = rpc("wb_join", json!({"handle":handle,"label":"me"}));
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        let code = t.rsplit(' ').next().unwrap();
+        assert!(room.test_approve_agent(code));
+        let read = || {
+            let v = rpc("wb_read", json!({}));
+            assert_eq!(v["result"]["isError"], false, "{v}");
+            let t = v["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            serde_json::from_str::<Value>(&t).unwrap()
+        };
+        // An empty board: the first read is the first, and shows no items.
+        let one = read();
+        assert_eq!(one["first"], true);
+        assert_eq!(one["items"], json!([]));
+        // Someone draws; the second read is not a first read and lists the change.
+        room.handle(
+            j.peer,
+            r##"{"t":"s","id":"b1","c":"#000000","w":0.004,"pts":[0.1,0.1,0,0.3,0.4,0],"sh":{"k":"rect","n":"cyl_db","f":false}}"##,
+            &db,
+            &mut budget,
+        );
+        let two = read();
+        assert_eq!(two["first"], false, "{two}");
+        assert_eq!(two["changes"]["added"], json!(["b1"]), "{two}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_approved_agent_reads_the_board_and_its_changes() {
         use crate::db::{Db, Role};
         use crate::limits::{Bucket, Budget};
