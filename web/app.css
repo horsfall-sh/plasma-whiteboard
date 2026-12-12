@@ -307,3 +307,14 @@ body.drawing #agentBtn { opacity: .12; pointer-events: none; }
 #agentPanel .row { display: flex; gap: 6px; margin-top: 6px; }
 #agentPanel input[type=text] { flex: 1 1 auto; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid #555; background: #1e2126; color: #fff; font-size: 14px; text-transform: uppercase; letter-spacing: .08em; }
 #agentPanel select { padding: 6px; border-radius: 6px; border: 1px solid #555; background: #1e2126; color: #fff; }
+
+/* ---- about / licence (AGPL section 13): outside the board, plain HTML, no script ---- */
+#about { position: fixed; left: 8px; bottom: 96px; z-index: 2; }
+#about summary { list-style: none; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 13px; cursor: pointer; background: #2b2f36; color: #9aa3ad; border: 1px solid #444; opacity: .75; }
+#about summary::-webkit-details-marker { display: none; }
+#about summary:hover, #about[open] summary { opacity: 1; color: #e8eaed; }
+#about summary:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+#about .aboutBox { position: absolute; left: 0; bottom: 32px; width: 240px; box-sizing: border-box; padding: 4px 12px 12px; border-radius: 10px; background: #2b2f36; color: #e8eaed; border: 1px solid #444; font-size: 13px; line-height: 1.4; user-select: text; -webkit-user-select: text; }
+#about .aboutBox p { margin: 8px 0 0; }
+#about .aboutBox a { color: #8ab4f8; }
+body.drawing #about { opacity: .12; pointer-events: none; }

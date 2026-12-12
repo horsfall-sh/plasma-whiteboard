@@ -287,6 +287,10 @@ async fn page_and_headers() {
     assert_eq!(http(&s.addr, "GET", "/page.js").await.0, 200);
     assert_eq!(http(&s.addr, "GET", "/app.js").await.0, 404);
     assert_eq!(http(&s.addr, "GET", "/app.css").await.0, 200);
+    let (status, head, body) = http(&s.addr, "GET", "/LICENSE").await;
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/plain"));
+    assert!(body.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));
     assert_eq!(http(&s.addr, "GET", "/nope").await.0, 404);
     assert_eq!(http(&s.addr, "GET", "/api/boards").await.0, 405);
     assert_eq!(http(&s.addr, "GET", "/healthz").await.0, 200);

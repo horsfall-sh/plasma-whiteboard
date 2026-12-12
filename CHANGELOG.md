@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.10 (A-268, licence change)
+
+- **Licence: AGPL-3.0-only.** From this release the whiteboard is under the GNU Affero General Public
+  License v3.0 only (was Apache-2.0 up to and including v0.5.4.1). `LICENSE` is the verbatim AGPL text,
+  every `Cargo.toml` says `AGPL-3.0-only`, `NOTICE` and the README licence section are updated, and
+  commercial licences are available from the copyright holder.
+- **About panel.** A small info icon at the left edge of the page (outside the board, never drawn or
+  exported) opens a plain-text panel: author, copyright, contact, version, the licence line linking to
+  `/LICENSE`, and a Source link (AGPL section 13). No script, no tracking.
+- `GET /LICENSE` serves the licence text.
+- `CONTRIBUTING.md` and `CLA.md` (a template, pending legal review).
+- No change to boards, protocol or the agent interface.
+
 ## Unreleased (A-248, first MCP slice)
 
 - **Agents on a board.** `POST /mcp` lets an AI agent work on one board once a person approves

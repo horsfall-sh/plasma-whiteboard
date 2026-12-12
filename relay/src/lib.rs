@@ -93,8 +93,12 @@ struct Asset {
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
 connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+/// The release the about panel in `web/index.html` shows; a test keeps the two equal.
+#[cfg(test)]
+const RELEASE: &str = "0.5.10";
+
 fn assets() -> Vec<Asset> {
-    let raw: [(&str, &str, &str, &[u8]); 6] = [
+    let raw: [(&str, &str, &str, &[u8]); 7] = [
         (
             "/",
             "index.html",
@@ -130,6 +134,13 @@ fn assets() -> Vec<Asset> {
             "favicon.svg",
             "image/svg+xml",
             include_bytes!("../../web/favicon.svg"),
+        ),
+        // A-268: AGPL section 13 asks us to offer the licence to every user of the service.
+        (
+            "/LICENSE",
+            "LICENSE",
+            "text/plain; charset=utf-8",
+            include_bytes!("../../LICENSE"),
         ),
     ];
     raw.into_iter()
@@ -924,6 +935,7 @@ pub async fn serve(
         .route("/page_bg.wasm", get(file))
         .route("/app.css", get(file))
         .route("/favicon.svg", get(file))
+        .route("/LICENSE", get(file))
         .route(
             "/favicon.ico",
             get(|| async { plain(StatusCode::NO_CONTENT, "") }),
@@ -945,4 +957,41 @@ pub async fn serve(
     jan.abort();
     db.flush().await;
     res
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    #[test]
+    fn the_about_panel_names_the_release_the_licence_and_the_source() {
+        let html = include_str!("../../web/index.html");
+        assert!(html.contains(&format!("Whiteboard</b> v{RELEASE}")));
+        assert!(html.contains("Licensed under AGPL-3.0-only"));
+        assert!(html.contains("href=\"/LICENSE\""));
+        assert!(html.contains("https://github.com/horsfall-sh/plasma-whiteboard"));
+        assert!(html.contains("Copyright 2026 James Horsfall"));
+        // It sits outside the board and needs no script, so nothing is drawn into a board.
+        let board = html.split("<div id=\"board\">").nth(1).unwrap();
+        let board = board.split("<div id=\"bar\"").next().unwrap();
+        assert!(!board.contains("about"));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn the_licence_served_is_the_agpl_text() {
+        let lic = include_str!("../../LICENSE");
+        assert!(lic.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));
+        assert!(lic.contains("13. Remote Network Interaction"));
+        assert!(!lic.contains("Apache License"));
+        assert!(include_str!("../../NOTICE").contains("AGPL-3.0-only"));
+        for toml in [
+            include_str!("../Cargo.toml"),
+            include_str!("../../page/Cargo.toml"),
+            include_str!("../../smooth/Cargo.toml"),
+            include_str!("../../crumple/Cargo.toml"),
+        ] {
+            assert!(toml.contains("license = \"AGPL-3.0-only\""));
+        }
+    }
 }
