@@ -3680,6 +3680,10 @@ fn wire(page: &Page) {
         let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
             return;
         };
+        // the about panel's own <summary> keeps Enter and Space (A-268)
+        if closest(&e, "#about").is_some() {
+            return;
+        }
         let in_input = e
             .target()
             .is_some_and(|t| t.dyn_ref::<HtmlInputElement>().is_some());

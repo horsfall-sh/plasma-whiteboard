@@ -964,6 +964,17 @@ mod about_tests {
     use super::*;
 
     #[test]
+    fn the_page_keyboard_handler_leaves_the_about_panel_its_keys() {
+        let web = include_str!("../../page/src/web.rs");
+        let h = web
+            .split("listen(&w, \"keydown\"")
+            .nth(1)
+            .expect("keydown handler");
+        let head = &h[..h.find("input::key(").expect("key call")];
+        assert!(head.contains("closest(&e, \"#about\").is_some()"));
+    }
+
+    #[test]
     fn the_about_panel_names_the_release_the_licence_and_the_source() {
         let html = include_str!("../../web/index.html");
         assert!(html.contains(&format!("Whiteboard</b> v{RELEASE}")));
