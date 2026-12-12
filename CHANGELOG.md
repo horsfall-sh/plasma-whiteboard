@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.7
+
+- **Review fixes (page side, six findings).**
+  - A bucket-filled shape now exports to SVG with its fill (it used to export empty).
+  - An import is sent in bites the relay's rate limit allows, not in one burst that dropped the
+    connection past about 600 items.
+  - A bend node can be placed and dragged anywhere on the board (x -1 to 2), not only on the middle page.
+  - A board file with an id, width or point count the relay would refuse, an empty `items` list, or a
+    connector from a shape to itself is refused whole, before anything is drawn.
+  - Delete right after dragging a bend node takes that node, not the whole line.
+  - A diagram waiting in storage is kept until it is drawn, so a reload in between does not lose it.
+
 ## v0.5.6
 
 - **Relay hardening (A-256).** A failed write now stops that room's later writes; a shelf move or drop
