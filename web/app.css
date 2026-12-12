@@ -380,3 +380,20 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 #textMenu #boldBtn, #textMenu #italicBtn { display: inline-flex; width: 48%; }
 #textMenu .sw-row button.sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw) !important; border: 2px solid #4b5563; border-radius: 50%; }
 #textMenu #tcAutoBtn { margin-left: auto; }
+
+/* the fill tab's gradient editor */
+#gradPanel { padding: 4px 0 6px; }
+#gradMode, #gradEnds { display: flex; gap: 6px; padding-bottom: 6px; }
+#gradMode button, #gradEnds button { flex: 1; min-height: 32px; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+#gradMode button[aria-pressed="true"], #gradEnds button[aria-pressed="true"] { border-color: #fff; }
+#gradEnds .chip { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255,255,255,.5); background: #fff; }
+#gradDialRow { display: flex; align-items: center; gap: 12px; padding: 4px 0 8px; }
+#gradDial { position: relative; width: 64px; height: 64px; flex: none; border-radius: 50%; background: #2c3036; box-shadow: inset 0 0 0 2px #4a5059; touch-action: none; cursor: grab; }
+#gradDial .tick { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: #9aa3ad; }
+#gradDial .t12 { left: 30px; top: 3px; } #gradDial .t6 { left: 30px; bottom: 3px; }
+#gradDial .t3 { right: 3px; top: 30px; } #gradDial .t9 { left: 3px; top: 30px; }
+#gradHand { position: absolute; left: 31px; top: 4px; width: 2px; height: 28px; background: #fff; border-radius: 1px; transform-origin: 50% 28px; transform: rotate(var(--a, 180deg)); }
+#gradHand::after { content: ""; position: absolute; left: -3px; top: -2px; width: 8px; height: 8px; border-radius: 50%; background: #8ab4f8; }
+#gradDeg { font-variant-numeric: tabular-nums; font-size: 13px; min-width: 44px; }
+#gradHardRow { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+#gradHardRow input { flex: 1; }

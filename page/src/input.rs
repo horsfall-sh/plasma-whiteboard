@@ -1373,6 +1373,15 @@ impl Input {
             .then_some(first)
     }
 
+    /// The gradient of the first selected shape: `None` when nothing selected is a shape,
+    /// `Some(None)` when that shape is flat.
+    pub fn sel_grad(&self, h: &mut impl Host) -> Option<Option<shape::Grad>> {
+        self.sel_items(h)
+            .iter()
+            .find(|s| matches!(s.sh, Some(Shape::Box { .. })))
+            .map(|s| s.st.gr)
+    }
+
     /// The style menu: set `key` to `val` on my selected shapes and arrows, as ONE edit and one
     /// undo. Keys: `fill` (a colour, or `none`), `stroke` (a colour), `tc` (the label's colour,
     /// or `auto`), `fs` (S, M, L, XL or `auto`), `o` (opacity, 1 is opaque), `rr` (corner
@@ -1401,6 +1410,31 @@ impl Input {
                 "fill" if boxy => {
                     n.st.fc = if val == "none" { None } else { colour(val) };
                     n.st.gr = None;
+                }
+                "gset" if boxy => {
+                    let v: Vec<&str> = val.split(',').collect();
+                    let col = |s: &str| shape::rgb(&format!("#{s}"));
+                    n.st.gr = match v[..] {
+                        [f, t, a, h] => {
+                            match (col(f), col(t), a.parse::<f64>(), h.parse::<f64>()) {
+                                (Some(from), Some(to), Ok(a), Ok(h))
+                                    if a.is_finite() && h.is_finite() =>
+                                {
+                                    Some(shape::Grad {
+                                        from,
+                                        to,
+                                        angle: a.rem_euclid(360.0),
+                                        hard: h.clamp(0.0, 1.0),
+                                    })
+                                }
+                                _ => n.st.gr,
+                            }
+                        }
+                        _ => n.st.gr,
+                    };
+                    if let Some(g) = n.st.gr {
+                        n.st.fc = Some(g.mid());
+                    }
                 }
                 "gradient" | "gfrom" | "gto" | "gangle" | "ghard" if boxy => {
                     let base = n.st.gr.or_else(|| {
@@ -1533,7 +1567,7 @@ impl Input {
                 && boxy
                 && matches!(
                     key,
-                    "fill" | "o" | "gradient" | "gfrom" | "gto" | "gangle" | "ghard"
+                    "fill" | "o" | "gradient" | "gset" | "gfrom" | "gto" | "gangle" | "ghard"
                 )
             {
                 n.st.tc =
@@ -7670,6 +7704,34 @@ mod tests {
             h.board.strokes.iter().all(|s| s.w == 0.009),
             "every item is thick"
         );
+    }
+
+    #[test]
+    fn a_gradient_set_from_the_colour_menu_reaches_boxes_with_its_middle_as_the_fill() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        three_boxes_and_a_line(&mut h, &mut i);
+        i.sel = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(i.sel_grad(&mut h), Some(None), "flat to begin with");
+        assert!(i.restyle_sel(&mut h, "gset", "000000,ffffff,90,0.5"));
+        let g = i.sel_grad(&mut h).flatten().expect("now a gradient");
+        assert_eq!((g.from, g.to, g.angle, g.hard), (0, 0xffffff, 90.0, 0.5));
+        let boxes: Vec<_> = h
+            .board
+            .strokes
+            .iter()
+            .filter(|s| !s.sh.as_ref().is_some_and(Shape::is_line))
+            .collect();
+        assert!(boxes
+            .iter()
+            .all(|s| s.st.gr == Some(g) && s.st.fc.as_deref() == Some("#808080")));
+        assert!(h
+            .board
+            .strokes
+            .iter()
+            .filter(|s| s.sh.as_ref().is_some_and(Shape::is_line))
+            .all(|s| s.st.gr.is_none()));
+        assert!(i.restyle_sel(&mut h, "fill", "#dbeafe"));
+        assert_eq!(i.sel_grad(&mut h), Some(None), "a flat fill clears it");
     }
 
     #[test]

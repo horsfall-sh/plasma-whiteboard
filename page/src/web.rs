@@ -466,6 +466,8 @@ pub struct Page {
     my_color: Option<String>,
     /// The colour menu is picking the fill (the back circle) rather than the line colour.
     fill_slot: bool,
+    /// With a gradient set, the colour menu edits its second colour (else its first).
+    grad_to: bool,
     /// Colours picked, newest first, at most [`colour::RECENT`] (not mine, which leads the row).
     recent: Vec<String>,
     picker: colour::Picker,
@@ -655,6 +657,7 @@ impl Page {
             color: None,
             my_color: None,
             fill_slot: false,
+            grad_to: false,
             recent: vec![],
             picker: colour::Picker::default(),
             width: 0.004,
@@ -2202,6 +2205,9 @@ impl Page {
     /// The colour the open menu is picking: the line colour, or the fill (`None` is no fill).
     fn slot_colour(&self) -> Option<String> {
         if self.fill_slot {
+            if let Some(g) = self.style.gr {
+                return Some(format!("#{:06x}", if self.grad_to { g.to } else { g.from }));
+            }
             self.style.fc.clone()
         } else {
             self.color.clone()
@@ -2213,6 +2219,17 @@ impl Page {
     /// that a tool that cannot draw (erase, ping, move) gives way to the pen.
     fn set_slot(&mut self, c: Option<String>) {
         if self.fill_slot {
+            if let Some(g) = self.style.gr.as_mut() {
+                if let Some(x) = c.as_deref().and_then(crate::shape::rgb) {
+                    if self.grad_to {
+                        g.to = x;
+                    } else {
+                        g.from = x;
+                    }
+                    self.style.fc = Some(g.mid());
+                }
+                return;
+            }
             self.style.fc = c;
         } else {
             self.color = c;
@@ -2230,7 +2247,7 @@ impl Page {
         let cur = self.slot_colour();
         let mut all: Vec<(&str, &str)> = CTX_COLOURS.to_vec();
         all.extend(CTX_FILLS);
-        if self.fill_slot {
+        if self.fill_slot && self.style.gr.is_none() {
             all.push(("none", "no fill"));
         }
         for (c, n) in all {
@@ -2269,6 +2286,39 @@ impl Page {
         self.mark_tools();
     }
 
+    /// The gradient editor of the colour menu: only under the fill circle, and its body only
+    /// while the fill is a gradient.
+    fn sync_grad(&self) {
+        set_hidden("gradPanel", !self.fill_slot);
+        let g = self.style.gr;
+        set_hidden("gradBody", g.is_none());
+        let pressed = |id: &str, on: bool| {
+            if let Some(b) = html(id) {
+                attr(&b, "aria-pressed", if on { "true" } else { "false" });
+            }
+        };
+        pressed("gradFlat", g.is_none());
+        pressed("gradOn", g.is_some());
+        pressed("gradFrom", !self.grad_to);
+        pressed("gradTo", self.grad_to);
+        let Some(g) = g else { return };
+        for (id, c) in [("gradFromChip", g.from), ("gradToChip", g.to)] {
+            if let Some(e) = html(id) {
+                css(&e, "background", &format!("#{c:06x}"));
+            }
+        }
+        if let Some(h) = html("gradHand") {
+            css(&h, "--a", &format!("{}deg", g.angle));
+        }
+        if let Some(d) = html("gradDial") {
+            attr(&d, "aria-valuenow", &format!("{}", g.angle.round()));
+        }
+        set_text("gradDeg", &format!("{}\u{b0}", g.angle.round()));
+        if let Some(i) = by_id::<HtmlInputElement>("gradHard") {
+            i.set_value(&format!("{}", (g.hard * 100.0).round()));
+        }
+    }
+
     fn mark_tools(&self) {
         // a tool change takes the eraser's outline away; the next pointer move brings it back
         eraser_ring(self, None);
@@ -2281,8 +2331,26 @@ impl Page {
                 css(&d, "background", c);
             }
         }
+        self.sync_grad();
         if let Some(d) = html("fillDot") {
             match &self.style.fc {
+                Some(_) if self.style.gr.is_some() => {
+                    toggle(&d, "none", false);
+                    if let Some(g) = self.style.gr {
+                        css(
+                            &d,
+                            "background",
+                            &format!(
+                                "linear-gradient({}deg, #{:06x} {}%, #{:06x} {}%)",
+                                g.angle.round(),
+                                g.from,
+                                (50.0 * g.hard).round(),
+                                g.to,
+                                (100.0 - 50.0 * g.hard).round()
+                            ),
+                        );
+                    }
+                }
                 Some(c) => {
                     toggle(&d, "none", false);
                     css(&d, "background", c);
@@ -3388,6 +3456,36 @@ impl App {
                 page.place_paper();
             }
             "fit" => self.zoom_home(),
+            "gradpanel" => {
+                // the gradient editor lives under the fill circle of the colour menu
+                if let Some(g) = inp.sel_grad(page) {
+                    page.style.gr = g;
+                }
+                if page.style.gr.is_none() {
+                    let from = page
+                        .style
+                        .fc
+                        .as_deref()
+                        .and_then(crate::shape::rgb)
+                        .unwrap_or(0xdbeafe);
+                    page.style.gr = Some(crate::shape::Grad {
+                        from,
+                        to: 0xffffff,
+                        angle: 180.0,
+                        hard: 0.0,
+                    });
+                }
+                if let Some(g) = page.style.gr {
+                    page.style.fc = Some(g.mid());
+                }
+                page.fill_slot = true;
+                page.grad_to = false;
+                page.open_menu(None);
+                page.toggle_menu("colorMenu");
+                self.colour_selection();
+                self.page.mark_tools();
+                return;
+            }
             "sketch" => {
                 self.page.view.sketch = !self.page.view.sketch;
                 self.page.base_redraw(true);
@@ -3463,11 +3561,48 @@ impl App {
                 }
                 return;
             }
+            "gradFlat" => {
+                self.page.style.gr = None;
+                self.page.fill_slot = true;
+                self.colour_selection();
+                self.page.mark_tools();
+                return;
+            }
+            "gradOn" => {
+                if self.page.style.gr.is_none() {
+                    let from = self
+                        .page
+                        .style
+                        .fc
+                        .as_deref()
+                        .and_then(crate::shape::rgb)
+                        .unwrap_or(0xdbeafe);
+                    let g = crate::shape::Grad {
+                        from,
+                        to: 0xffffff,
+                        angle: 180.0,
+                        hard: 0.0,
+                    };
+                    self.page.style.fc = Some(g.mid());
+                    self.page.style.gr = Some(g);
+                    self.page.grad_to = false;
+                }
+                self.page.fill_slot = true;
+                self.colour_selection();
+                self.page.mark_tools();
+                return;
+            }
+            "gradFrom" | "gradTo" => {
+                self.page.grad_to = b.id() == "gradTo";
+                self.page.mark_tools();
+                return;
+            }
             "slotPrimary" | "slotSecondary" => {
                 self.page.fill_slot = b.id() == "slotSecondary";
                 self.page.mark_tools();
                 return;
             }
+            "swapColours" if self.page.style.gr.is_some() => return,
             "swapColours" => {
                 let (p, s) = (self.page.color.clone(), self.page.style.fc.clone());
                 // the fill may be none; the line colour never is, so a none fill leaves it
@@ -3482,6 +3617,16 @@ impl App {
                 return;
             }
             "colorBtn" => {
+                // a gradient shape selected: the menu shows its gradient
+                {
+                    let App { inp, page, .. } = self;
+                    if let Some(g) = inp.sel_grad(page) {
+                        page.style.gr = g;
+                        if let Some(g) = g {
+                            page.style.fc = Some(g.mid());
+                        }
+                    }
+                }
                 // a tap opens the picker and the recent colours at once: no hold, no timer. A
                 // second tap closes it with no change; a pick takes the colour (`pick_at`).
                 return self.page.toggle_menu("colorMenu");
@@ -3559,12 +3704,26 @@ impl App {
         if inp.sel.is_empty() {
             return;
         }
-        if page.fill_slot {
+        if page.fill_slot && page.style.gr.is_some() {
+            if let Some(g) = page.style.gr {
+                let v = format!("{:06x},{:06x},{},{}", g.from, g.to, g.angle, g.hard);
+                inp.restyle_sel(page, "gset", &v);
+            }
+        } else if page.fill_slot {
             let v = page.style.fc.clone().unwrap_or_else(|| "none".into());
             inp.restyle_sel(page, "fill", &v);
         } else if let Some(c) = page.color.clone() {
             inp.restyle_sel(page, "stroke", &c);
         }
+    }
+
+    /// The gradient's direction, from the dial: shown at once, kept on the selection when the
+    /// pointer lets go.
+    fn grad_angle(&mut self, a: f64) {
+        if let Some(g) = self.page.style.gr.as_mut() {
+            g.angle = a;
+        }
+        self.page.mark_tools();
     }
 
     /// Both circles changed (a swap): the selection takes both.
@@ -4703,6 +4862,88 @@ fn wire(page: &Page) {
             page.mark_tools();
         });
     });
+    // the gradient dial: drag for any direction, with a snap at 12, 3, 6 and 9 o'clock
+    let dial_angle = |p: &PointerEvent| -> Option<f64> {
+        let r = html("gradDial")?.get_bounding_client_rect();
+        let (dx, dy) = (
+            p.client_x() as f64 - (r.left() + r.width() / 2.0),
+            p.client_y() as f64 - (r.top() + r.height() / 2.0),
+        );
+        if dx.hypot(dy) < 3.0 {
+            return None;
+        }
+        let a = dx.atan2(-dy).to_degrees().rem_euclid(360.0);
+        let snap = (a / 90.0).round() * 90.0;
+        Some(if (a - snap).abs() <= 6.0 {
+            snap.rem_euclid(360.0)
+        } else {
+            a.round()
+        })
+    };
+    listen_id("gradDial", "pointerdown", move |e| {
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        e.prevent_default();
+        if let Some(t) = html("gradDial") {
+            let _ = t.set_pointer_capture(p.pointer_id());
+        }
+        if let Some(a) = dial_angle(p) {
+            with(|app| app.grad_angle(a));
+        }
+    });
+    listen_id("gradDial", "pointermove", move |e| {
+        let Some(p) = e.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if !html("gradDial").is_some_and(|t| t.has_pointer_capture(p.pointer_id())) {
+            return;
+        }
+        if let Some(a) = dial_angle(p) {
+            with(|app| app.grad_angle(a));
+        }
+    });
+    for ev in ["pointerup", "pointercancel"] {
+        listen_id("gradDial", ev, |e| {
+            let Some(p) = e.dyn_ref::<PointerEvent>() else {
+                return;
+            };
+            if html("gradDial").is_some_and(|t| t.has_pointer_capture(p.pointer_id())) {
+                with(|app| app.colour_selection());
+            }
+        });
+    }
+    listen_id("gradDial", "keydown", |e| {
+        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
+        let d = match k.key().as_str() {
+            "ArrowRight" | "ArrowUp" => 15.0,
+            "ArrowLeft" | "ArrowDown" => -15.0,
+            _ => return,
+        };
+        e.prevent_default();
+        with(|app| {
+            if let Some(g) = app.page.style.gr {
+                app.grad_angle((g.angle + d).rem_euclid(360.0));
+                app.colour_selection();
+            }
+        });
+    });
+    listen_id("gradHard", "input", |_| {
+        with(|app| {
+            let Some(i) = by_id::<HtmlInputElement>("gradHard") else {
+                return;
+            };
+            if let (Some(g), Ok(v)) = (app.page.style.gr.as_mut(), i.value().parse::<f64>()) {
+                g.hard = (v / 100.0).clamp(0.0, 1.0);
+            }
+            app.page.mark_tools();
+        });
+    });
+    listen_id("gradHard", "change", |_| {
+        with(|app| app.colour_selection());
+    });
     // the colour menu: drag on the shade area or hue strip; letting go keeps a recent colour
     for id in ["shadeArea", "hueStrip"] {
         listen_id(id, "pointerdown", move |e| {
@@ -5154,29 +5395,11 @@ fn ctx_entries(
             v.push(Ent::Head("Corners"));
             v.push(ctx_texts("rr", &[("Square", "0"), ("Round", "0.25")]));
             if let Some(on) = gradient {
-                v.push(Ent::Head("Gradient"));
                 v.push(Ent::Item(
-                    "Gradient fill".into(),
-                    format!("gradient:{}", if on { "off" } else { "on" }),
+                    "Gradient\u{2026}".into(),
+                    "gradpanel".into(),
                     Some(on),
                 ));
-                if on {
-                    let both: Vec<(&str, &str)> = CTX_FILLS
-                        .iter()
-                        .chain(CTX_COLOURS[1..7].iter())
-                        .copied()
-                        .collect();
-                    v.push(ctx_row("gfrom", &both));
-                    v.push(ctx_row("gto", &both));
-                    v.push(ctx_texts(
-                        "gangle",
-                        &[("12", "0"), ("3", "90"), ("6", "180"), ("9", "270")],
-                    ));
-                    v.push(ctx_texts(
-                        "ghard",
-                        &[("Soft", "0"), ("Medium", "0.5"), ("Hard", "1")],
-                    ));
-                }
             }
             if let Some(on) = shadow {
                 v.push(Ent::Item(

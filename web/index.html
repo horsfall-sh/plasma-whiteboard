@@ -205,6 +205,14 @@
 <div id="colorMenu" class="menu" role="dialog" aria-label="Colours" hidden>
   <div id="colorSlot" role="group" aria-label="Which colour"><button type="button" id="slotPrimary" aria-pressed="true" title="Line, outline and text colour">Line</button><button type="button" id="slotSecondary" aria-pressed="false" title="Fill colour">Fill</button><button type="button" id="swapColours" title="Swap the two colours">Swap</button></div>
   <div id="palette" aria-label="Colours"></div>
+  <div id="gradPanel" hidden>
+    <div id="gradMode" role="group" aria-label="Fill type"><button type="button" id="gradFlat" aria-pressed="true">Flat</button><button type="button" id="gradOn" aria-pressed="false">Gradient</button></div>
+    <div id="gradBody" hidden>
+      <div id="gradEnds" role="group" aria-label="Which end the colours change"><button type="button" id="gradFrom" aria-pressed="true"><span class="chip" id="gradFromChip"></span>From</button><button type="button" id="gradTo" aria-pressed="false"><span class="chip" id="gradToChip"></span>To</button></div>
+      <div id="gradDialRow"><div id="gradDial" role="slider" aria-label="Gradient direction, clockwise from 12 o'clock" aria-valuemin="0" aria-valuemax="360" aria-valuenow="180" tabindex="0"><span class="tick t12"></span><span class="tick t3"></span><span class="tick t6"></span><span class="tick t9"></span><span id="gradHand"></span></div><span id="gradDeg">180&deg;</span></div>
+      <label id="gradHardRow">Hardness <input type="range" id="gradHard" min="0" max="100" value="0" aria-label="Hardness"></label>
+    </div>
+  </div>
   <button type="button" id="newColour" aria-expanded="false" aria-controls="colorPicker"><span class="plus" aria-hidden="true">+</span> New colour</button>
   <div id="colorPicker" hidden>
     <div id="shadeArea" class="shade" aria-label="Shade: drag to choose how light and how strong"><span id="shadeMark" class="mark"></span></div>
