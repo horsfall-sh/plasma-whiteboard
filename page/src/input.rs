@@ -239,6 +239,9 @@ impl Shown {
 }
 
 /// A shape gesture in progress (board units).
+// One gesture is live at a time (a single `Option<Gest>`), never a collection, so the size gap
+// between variants costs nothing; boxing `Item` would touch every match site for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gest {
     NewBox {
