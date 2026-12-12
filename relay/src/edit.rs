@@ -410,6 +410,9 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// One end of an arrow: is it a triangle, its box, its side.
+type End = (bool, (f64, f64, f64, f64), u8);
+
 /// Keep arrows joined: each arrow of yours whose two ends name shapes of yours is redrawn
 /// between the sides it names.
 fn reroute(c: &mut Ctx) {
@@ -417,7 +420,7 @@ fn reroute(c: &mut Ctx) {
         if c.es[i].dead || kind(&c.es[i].v) != Some("line") {
             continue;
         }
-        let end = |c: &Ctx, k: &str| -> Option<(bool, (f64, f64, f64, f64), u8)> {
+        let end = |c: &Ctx, k: &str| -> Option<End> {
             let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
             let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
             let j = c.shape(n).ok()?;

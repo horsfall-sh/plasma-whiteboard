@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(
             items().len(),
-            1 + 3 + 1 + 1 + 1 + 1,
+            1 + 3 + 1 + 1 + 1,
             "human + 3 shapes + 1 text + line + label"
         );
         assert_eq!(by_node("cyl_c1")["kind"], "cylinder");
