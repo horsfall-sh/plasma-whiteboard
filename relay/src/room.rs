@@ -51,6 +51,18 @@ pub struct Out {
     pub text: Utf8Bytes,
     /// The room is lost (a write failed): every connection ends with busy.
     pub end: bool,
+    /// `text` holds several frames, one per line, for one connection: one slot of the shared
+    /// ring, sent on as separate messages, so an old page sees what it always saw.
+    pub multi: bool,
+}
+
+impl Out {
+    /// The frames to send on: the text itself, or each line of a `multi` one.
+    pub fn frames(&self) -> impl Iterator<Item = &str> {
+        let one = (!self.multi).then_some(&*self.text);
+        let many = self.multi.then(|| self.text.split('\n'));
+        one.into_iter().chain(many.into_iter().flatten())
+    }
 }
 
 #[derive(Deserialize)]
@@ -780,6 +792,7 @@ impl Room {
                 only: 0,
                 text: Utf8Bytes::from_static(""),
                 end: true,
+                multi: false,
             });
         });
         Room {
@@ -814,6 +827,7 @@ impl Room {
             only: 0,
             text: text.into(),
             end: false,
+            multi: false,
         });
     }
     fn others(&self, conn: u64, text: String) {
@@ -822,6 +836,7 @@ impl Room {
             only: 0,
             text: text.into(),
             end: false,
+            multi: false,
         });
     }
     fn only(&self, conn: u64, text: String) {
@@ -830,6 +845,7 @@ impl Room {
             only: conn,
             text: text.into(),
             end: false,
+            multi: false,
         });
     }
 
@@ -1424,6 +1440,7 @@ impl Room {
                     only: conn,
                     text,
                     end: false,
+                    multi: false,
                 });
             }
             In::LayerRestore { l } => {
@@ -1483,6 +1500,7 @@ impl Room {
                 only: conn,
                 text: text.into(),
                 end: false,
+                multi: false,
             });
         })
     }
@@ -1949,6 +1967,50 @@ fn strokes_msg<'a>(head: &str, items: impl Iterator<Item = &'a str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused batch answers the sender in one ring slot, not one per item, so a request of
+    /// a few hundred parts cannot fill the room's 256 slots and push the others off.
+    #[tokio::test]
+    async fn a_refused_batch_takes_one_ring_slot() {
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-room-batch-{}.db", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let loaded = Loaded {
+            layers: Vec::new(),
+            strokes: Vec::new(),
+        };
+        let room = Room::new(board, loaded, Arc::new(Memory::new(1 << 26, 8)));
+        let mut j = room
+            .join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let mut parts: Vec<String> = (0..5)
+            .map(|i| {
+                format!(
+                    r##"{{"t":"s","id":"a{i}","c":"#000000","w":0.004,"pts":[0.1,0.1,0.5,0.2,0.15,0.5]}}"##
+                )
+            })
+            .collect();
+        parts.push(r#"{"t":"zz"}"#.into());
+        let msg = format!(r#"{{"t":"x","a":[{}]}}"#, parts.join(","));
+        while j.rx.try_recv().is_ok() {}
+        room.handle(j.peer, &msg, &db, &mut budget);
+        let mut slots = Vec::new();
+        while let Ok(o) = j.rx.try_recv() {
+            slots.push(o);
+        }
+        let frames: Vec<&str> = slots.iter().flat_map(Out::frames).collect();
+        assert_eq!(frames.len(), 5, "one `no` per new item: {frames:?}");
+        assert!(frames.iter().all(|f| f.contains(r#""t":"no""#)));
+        assert_eq!(slots.len(), 1, "one ring slot, not {}", slots.len());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn numbers_round_to_five_places() {

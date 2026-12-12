@@ -659,6 +659,7 @@ mod catch_up_tests {
             only: 0,
             text: format!("p{n}").into(),
             end: false,
+            multi: false,
         }
     }
 
