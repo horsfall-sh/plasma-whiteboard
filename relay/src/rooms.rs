@@ -739,7 +739,15 @@ mod tests {
         let h = held.clone();
         let (room, mut ed) = rooms
             .join(&db, a, |r| {
-                r.join_from(1, Role::Edit, Some([1; 32]), Some("vk"), &db, Some(&h), || true)
+                r.join_from(
+                    1,
+                    Role::Edit,
+                    Some([1; 32]),
+                    Some("vk"),
+                    &db,
+                    Some(&h),
+                    || true,
+                )
             })
             .await
             .unwrap();
@@ -799,11 +807,30 @@ mod tests {
             Arc::new(std::sync::Mutex::new(Bucket::new(1e9, 1e9))),
         );
         let pts = "0.1,0.2,0.5,0.3,0.4,0.5"; // 24 bytes
-        room.handle(ed.peer, r##"{"t":"b","id":"M1","c":"#112233","w":0.004}"##, &db, &mut b);
-        room.handle(ed.peer, &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#), &db, &mut b);
+        room.handle(
+            ed.peer,
+            r##"{"t":"b","id":"M1","c":"#112233","w":0.004}"##,
+            &db,
+            &mut b,
+        );
+        room.handle(
+            ed.peer,
+            &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#),
+            &db,
+            &mut b,
+        );
         let one = rooms.mem.used().0;
-        room.handle(ed.peer, &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#), &db, &mut b);
-        assert_eq!(rooms.mem.used().0, one, "the second batch did not fit and was dropped");
+        room.handle(
+            ed.peer,
+            &format!(r#"{{"t":"p","id":"M1","pts":[{pts}]}}"#),
+            &db,
+            &mut b,
+        );
+        assert_eq!(
+            rooms.mem.used().0,
+            one,
+            "the second batch did not fit and was dropped"
+        );
         assert!(one <= cap);
     }
 }

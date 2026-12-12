@@ -88,7 +88,11 @@ impl<V> Tracked<V> {
             *at = n;
         } else {
             if self.map.len() >= cap {
-                let oldest = self.order.iter().find(|(_, a)| !live(a)).map(|(t, a)| (*t, *a));
+                let oldest = self
+                    .order
+                    .iter()
+                    .find(|(_, a)| !live(a))
+                    .map(|(t, a)| (*t, *a));
                 if let Some((t, a)) = oldest {
                     self.order.remove(&t);
                     self.map.remove(&a);
@@ -571,6 +575,10 @@ mod tests {
             let _ = l.connect(ip);
         }
         let again = l.connect(me).unwrap();
-        assert_eq!(again.held.bytes(), 1000, "the open connection's share survived");
+        assert_eq!(
+            again.held.bytes(),
+            1000,
+            "the open connection's share survived"
+        );
     }
 }

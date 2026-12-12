@@ -214,8 +214,13 @@ async fn serve_asset(app: &App, route: &str, headers: &HeaderMap) -> Response {
 /// make boards or open sockets here. Browsers always send Origin on those
 /// requests; other clients may omit it.
 fn foreign_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+    let mut all = headers.get_all(header::ORIGIN).iter();
+    let Some(first) = all.next() else {
         return false;
+    };
+    // Two Origin headers, or one that is not text, is not a browser's: refuse it.
+    let (Ok(origin), None) = (first.to_str(), all.next()) else {
+        return true;
     };
     let host = headers
         .get(header::HOST)
@@ -611,6 +616,36 @@ fn drain(
             }
             Ok(out) => absorb(Ok(out), peer, held, charge, queue)?,
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    fn with(values: &[&[u8]]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "board.example".parse().unwrap());
+        for v in values {
+            h.append(header::ORIGIN, HeaderValue::from_bytes(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn a_missing_or_matching_origin_is_let_through() {
+        assert!(!foreign_origin(&with(&[])));
+        assert!(!foreign_origin(&with(&[b"https://board.example"])));
+    }
+
+    #[test]
+    fn an_odd_origin_is_refused() {
+        assert!(foreign_origin(&with(&[b"https://other.example"])));
+        assert!(foreign_origin(&with(&[
+            b"https://board.example",
+            b"https://other.example"
+        ])));
+        assert!(foreign_origin(&with(&[b"https://board.example\xff"])));
     }
 }
 
