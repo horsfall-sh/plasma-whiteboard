@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn handwriting_goes_on_the_ink_canvas_and_shapes_arrows_and_text_on_the_diagram() {
         let pen = stroke("pen", WAVE.to_vec());
-        let (diagram, ink) = route(&[pen.clone()]);
+        let (diagram, ink) = route(std::slice::from_ref(&pen));
         assert!(
             diagram.is_empty(),
             "handwriting makes no call on the diagram"
@@ -871,7 +871,7 @@ mod tests {
         // the diagram is the diagram whatever its colour: a white box is a box, never an eraser
         for c in ["#d63031", geom::ERASER_COLOR, geom::ERASER_INK] {
             for it in diagram_items(c) {
-                let (diagram, ink) = route(&[it.clone()]);
+                let (diagram, ink) = route(std::slice::from_ref(&it));
                 assert!(ink.is_empty(), "{} {c}", it.id);
                 assert!(!diagram.is_empty(), "{} {c}", it.id);
                 assert_eq!(
