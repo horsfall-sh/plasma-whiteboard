@@ -1204,6 +1204,89 @@ impl Input {
         }
     }
 
+    /// The style menu: set `key` to `val` on my selected shapes and arrows, as ONE edit and one
+    /// undo. Keys: `fill` (a colour, or `none`), `stroke` (a colour), `tc` (the label's colour,
+    /// or `auto`), `fs` (S, M, L, XL or `auto`), `o` (opacity, 1 is opaque), `rr` (corner
+    /// radius, a share of the shorter side), `width` (an outline width in board units).
+    /// Returns whether anything was changed.
+    pub fn restyle_sel(&mut self, h: &mut impl Host, key: &str, val: &str) -> bool {
+        let me = h.pen().me;
+        if self.gest.is_some() || viewer(&h.pen()) {
+            return false;
+        }
+        let colour = |v: &str| shape::rgb(v).map(|_| v.to_ascii_lowercase());
+        let size = |v: &str| match v {
+            "S" => Some(0.014),
+            "M" => Some(0.018),
+            "L" => Some(0.026),
+            "XL" => Some(0.038),
+            _ => None,
+        };
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for it in self.sel_items(h) {
+            let boxy = matches!(it.sh, Some(Shape::Box { .. }));
+            let liney = matches!(it.sh, Some(Shape::Line { .. }));
+            if it.l != me || !(boxy || liney) {
+                continue;
+            }
+            let mut n = it.clone();
+            match key {
+                "fill" if boxy => {
+                    n.st.fc = if val == "none" { None } else { colour(val) };
+                }
+                "stroke" => {
+                    if let Some(c) = colour(val) {
+                        n.c = c;
+                    }
+                }
+                "tc" => n.st.tc = colour(val),
+                "fs" => n.st.fs = size(val),
+                "o" => {
+                    n.st.o = val
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|o| *o < 1.0)
+                        .map(|o| o.max(0.05));
+                }
+                "rr" if boxy => {
+                    n.st.rr = val
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|r| *r > 0.0)
+                        .map(|r| r.min(0.5));
+                }
+                "width" => {
+                    if let Some(w) = val
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|w| (0.0005..=0.05).contains(w))
+                    {
+                        n.w = w;
+                    }
+                }
+                "dash" => {
+                    if let Some(d) = shape::Dash::from_menu_key(val) {
+                        n.st.d = d;
+                    }
+                }
+                _ => {}
+            }
+            if n.c != it.c || n.w != it.w || n.st != it.st {
+                n.id = h.new_id();
+                n.q = None;
+                old.push(it);
+                new.push(n);
+            }
+        }
+        if new.is_empty() {
+            return false;
+        }
+        self.replace_sel(h, old, new);
+        self.sel_redraw(h);
+        true
+    }
+
     /// Bold (`bold`) or italic flipped by its button or Ctrl/Cmd+B/I: the open text box, else
     /// my selected text items as ONE edit (all on unless all are on already), else the style
     /// of the next new text.
@@ -1219,7 +1302,10 @@ impl Input {
         let texts: Vec<Item> = self
             .sel_items(h)
             .into_iter()
-            .filter(|s| s.txt.is_some() && s.l == me)
+            .filter(|s| {
+                (s.txt.is_some() || matches!(s.sh, Some(Shape::Box { .. } | Shape::Line { .. })))
+                    && s.l == me
+            })
             .collect();
         if !texts.is_empty() && self.gest.is_none() {
             let get = |s: &Item| if bold { s.st.b } else { s.st.i };
@@ -3110,6 +3196,8 @@ impl Input {
         let mut new = Vec::with_capacity(clip.len());
         for it in clip {
             let mut st = it.st.clone();
+            // a copy is a new thing: it does not keep the original's stable name
+            st.rf = None;
             st.g = it
                 .st
                 .g

@@ -318,3 +318,10 @@ body.drawing #agentBtn { opacity: .12; pointer-events: none; }
 #about .aboutBox p { margin: 8px 0 0; }
 #about .aboutBox a { color: #8ab4f8; }
 body.drawing #about { opacity: .12; pointer-events: none; }
+
+/* ---- the style menu: swatches for the selected shapes and arrows ---- */
+#styleMenu { gap: 6px; padding: 8px; }
+#styleMenu .sw-row { display: flex; flex-wrap: wrap; gap: 4px; max-width: 232px; }
+#styleMenu .sw-row button { min-height: 30px; min-width: 30px; padding: 0 8px; justify-content: center; }
+#styleMenu .sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw); border: 2px solid #4b5563; border-radius: 50%; }
+#styleMenu .sw[data-val="none"] { background: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%); }

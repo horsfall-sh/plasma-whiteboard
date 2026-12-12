@@ -3135,6 +3135,7 @@ impl App {
             "routeBtn" => return self.page.toggle_menu("routeMenu"),
             "gridBtn" => return self.page.toggle_menu("gridMenu"),
             "dashBtn" => return self.page.toggle_menu("dashMenu"),
+            "styleBtn" => return self.page.toggle_menu("styleMenu"),
             "newColour" => {
                 // "New colour" opens the picker under the list; a second tap puts it away
                 let hide = !is_hidden("colorPicker");
@@ -4146,6 +4147,11 @@ fn wire(page: &Page) {
                 Some("ellipse") => Tool::Shape(BoxKind::Ellipse),
                 Some("tri") => Tool::Shape(BoxKind::Tri),
                 Some("cyl") => Tool::Shape(BoxKind::Cyl),
+                Some("diamond") => Tool::Shape(BoxKind::Diamond),
+                Some("hex") => Tool::Shape(BoxKind::Hex),
+                Some("para") => Tool::Shape(BoxKind::Para),
+                Some("doc") => Tool::Shape(BoxKind::Doc),
+                Some("frame") => Tool::Shape(BoxKind::Frame),
                 Some("line") => Tool::Line,
                 _ => return,
             };
@@ -4198,8 +4204,29 @@ fn wire(page: &Page) {
         };
         with(|a| {
             a.page.style.d = d;
-            a.page.open_menu(None);
-            a.page.mark_tools();
+            // with shapes or arrows selected, the choice restyles them too
+            let App { inp, page, .. } = a;
+            inp.restyle_sel(page, "dash", d.menu_key());
+            page.open_menu(None);
+            page.mark_tools();
+        });
+    });
+    // the style menu: each button names a key and a value for the selected shapes and arrows
+    listen_id("styleMenu", "click", |e| {
+        let Some(b) = closest(&e, "button[data-key]") else {
+            return;
+        };
+        let (Some(k), Some(v)) = (b.get_attribute("data-key"), b.get_attribute("data-val")) else {
+            return;
+        };
+        with(|a| {
+            let App { inp, page, .. } = a;
+            if k == "bold" || k == "italic" {
+                inp.text_style(page, k == "bold");
+            } else {
+                inp.restyle_sel(page, &k, &v);
+            }
+            page.mark_tools();
         });
     });
     // the colour menu: drag on the shade area or hue strip; letting go keeps a recent colour
