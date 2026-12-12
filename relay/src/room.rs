@@ -2438,9 +2438,10 @@ mod tests {
         assert!(l[0].ends_with(r#"","s":0,"a":[]}"#), "{l:?}");
         // The owner is told so, and only the owner: the page shows the menu on this frame.
         let mut rx = room.tx.subscribe();
-        room.agent_hello(owner);
+        room.agent_hello(owner.conn);
         let told = rx.try_recv().unwrap();
-        assert_eq!((told.only, &*told.text), (owner, r#"{"t":"adm"}"#));
+        assert_eq!(told.only, owner.conn);
+        assert_eq!(told.text.as_str(), r#"{"t":"adm"}"#);
         let a = got(
             &room,
             owner,
