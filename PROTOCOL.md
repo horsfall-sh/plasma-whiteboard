@@ -239,3 +239,7 @@ item is replaced. A board where the same few shapes are moved thousands of times
 limit long before the stroke limit; it is then full until a crumple pushes a sheet off the shelf.
 
 An "address" is one IPv4 address, or one IPv6 /56 (all of a home's networks share it).
+
+## Z-order
+
+`wb_edit` op `order {id|ids, to: front|back|forward|backward}` changes the stack among the caller's own items. Items are drawn in stored order, so the tail of the stack from the first change is stored again in the new order (new stroke ids, stable ids kept). Frames stay behind everything. An order that changes nothing is refused as `nothing changed`. The page's right-click menu does the same for the selection.
