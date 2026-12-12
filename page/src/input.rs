@@ -1574,7 +1574,7 @@ impl Input {
                 let mut gs = vec![];
                 if let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) {
                     (*dx, *dy) = Self::snap_by(h, x0, y0, *dx, *dy);
-                    let others = Self::other_boxes(h, &[old.id.clone()]);
+                    let others = Self::other_boxes(h, std::slice::from_ref(&old.id));
                     let (gx, gy, g) = guides::snap_move(
                         [x0 + *dx, y0 + *dy, x1 + *dx, y1 + *dy],
                         &others,
@@ -2734,7 +2734,7 @@ impl Input {
                 } else {
                     [mov.x, mov.y, fixed.x, fixed.y]
                 };
-                let bends = Self::route_after(&old, &ob, &p);
+                let bends = Self::route_after(old, &ob, &p);
                 Overlay {
                     ghosts: vec![(
                         old.c.clone(),
