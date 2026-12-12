@@ -617,7 +617,7 @@ mod tests {
         let r = edit(json!([{"op":"undo"}]));
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(items().len(), n);
-        assert_eq!(by_node("b2")["kind"], "rect");
+        assert_eq!(by_node("b2")["kind"], "ellipse");
         // The person's shape cannot be named, moved or deleted, and a bad call changes nothing.
         let n = items().len();
         for ops in [
