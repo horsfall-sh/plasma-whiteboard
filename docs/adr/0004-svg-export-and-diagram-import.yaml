@@ -1,0 +1,54 @@
+status: proposed
+id: 0004
+title: SVG export of a board, and one-way import of a diagram file into a new board
+order: df5861f5c1eb (import), A-250 (SVG export), A-251 (bend-node handles, see 0003)
+releases: v0.5.5
+context: >
+  James asked whether a diagram an agent drew could be opened and edited on the whiteboard. A board can be shared
+  but not taken out as a picture, and nothing can be put in except by hand. The relay already validates every shape
+  (clean_shape), so any import goes through the normal drawing messages and cannot write what a person could not.
+export_svg:
+  what: a toolbar-free "Save as SVG" action in the grid menu (it exports what the board shows for this person, own view only).
+  output: one standalone .svg file, white or board background, viewBox = the bounding box of all shapes, strokes and text, plus 2% padding.
+  draws: boxes (rect, ellipse, triangle, cylinder from the cyl_ name, per ADR 0002), lines with heads and dash and width,
+    bent lines through their nodes with the same rounded corners as the page (per ADR 0003), freehand strokes as paths,
+    bound text centred in its box, loose text, fills, colours.
+  skips: ripples, hops, selection handles, grid, cursors, pings. A line hop is drawn straight.
+  no_network: built in the page from the model; no relay change.
+  text_safety: all text and colours are XML-escaped; no script, no foreignObject, no external href.
+import:
+  where: the "Import a diagram" entry (a file picker) is in the Share panel of the private board, not on the landing page
+    (a deviation from the first draft, which said landing page). It makes a new board with the existing board-create
+    call, opens it, and the importing page draws the shapes into it as the creator. No relay change, no new protocol.
+  limits: a file over 512 KB is refused before it is read; in the simple format every x, y, w and h must be within plus
+    or minus 10,000,000 pixels, and a computed size or scale that is not finite is refused with a message and no board.
+  one_way: there is no export to the same format promised; SVG is the output format, the JSON below is the input format.
+  accepts:
+    - board_json: the page's own wire items (what a line {"k":"line","h","a","b","d","g","w"} and a box carry), as an array under "items".
+    - simple_json: |
+        {"format":"wb-diagram","version":1,
+         "shapes":[{"id":"a","kind":"rect|ellipse|triangle|cylinder","x":0,"y":0,"w":160,"h":80,"text":"label","colour":"#rrggbb"}],
+         "connectors":[{"from":"a","to":"b","bend":false,"head":"end|both|none","dash":"solid|dashed|dotted"}]}
+      Units are px on a canvas 1000 wide (height 562.5); x,y is the top-left; the page scales to board units and centres
+      the whole diagram on the board. Connectors join the nearest anchors of the two boxes. Unknown keys are ignored.
+  limits: 200 shapes and 400 connectors per file, 512 KB, text 200 characters per label; beyond that the file is refused whole
+    (not truncated) with a message that names the limit.
+  errors: a file that is not JSON, has no recognised format, has a connector naming a missing id, or breaks a limit makes
+    NO board (checked before the create call), and says why in one line. A shape the relay then refuses is counted and shown.
+  safety: nothing is executed; text is data; colours must match #rrggbb or a named swatch, else the default colour.
+example: docs/examples/flow.json (6-box flow in the simple format; it is the acceptance fixture).
+bend_nodes_v055: handles and click-to-add/remove from ADR 0003 (A-251), built in this release. A selected bent or straight line
+  shows a handle on each node; drag moves it (undo = old item plus new, per 0003); click on a straight line adds a node there
+  (max 16); double-click on a node or Delete with a node picked removes it; a line with no nodes left is straight.
+acceptance:
+  - export of the example board is valid XML (parsed by a test) and contains one element per box and per connector, and the
+    node path of a bent line.
+  - export escapes text containing < > & and quotes (a test).
+  - importing docs/examples/flow.json yields 6 boxes and 5 connectors, each connector attached at both ends (a test on the model).
+  - importing a board_json export of the same items yields the same items (round trip on the wire items).
+  - each refusal case in "errors" makes no create call (a test).
+  - dragging, adding and removing a node follow 0003 incl. automatic route rules (tests in page/src).
+  - build service: fmt, test-native, wasm (full relay integration) all rc=0 on the tagged sha.
+carried_from_v054:
+  - relay/src/limits.rs:39 comment says O(log N) but touch_unless scans linearly: fix the comment or the code.
+  - rollback.sh has no offline test: add one to deploy/test-guards.sh.

@@ -14,4 +14,33 @@ for f in deploy.sh rollback.sh; do
   fi
 done
 [ "$bad" = 0 ] && echo "ok: no bare && guards"
+
+# Offline run of rollback.sh: a fake ssh runs the remote half here, with the host paths
+# moved into a temp dir and systemctl, curl, restorecon and sleep stubbed.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin" "$tmp/root"
+for c in systemctl curl restorecon sleep; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$c"
+  chmod +x "$tmp/bin/$c"
+done
+cat > "$tmp/bin/ssh" <<EOF
+#!/bin/sh
+shift
+printf '%s' "\$1" | sed -e "s#/usr/local/bin#$tmp/root#g" -e "s#/etc/systemd/system#$tmp/root#g" | PATH="$tmp/bin:\$PATH" sh
+EOF
+chmod +x "$tmp/bin/ssh"
+run() { PATH="$tmp/bin:$PATH" sh "$dir/rollback.sh" host; }
+if run >/dev/null 2>&1; then
+  echo "FAIL: rollback.sh succeeded with no .prev" >&2
+  bad=1
+fi
+echo new > "$tmp/root/wb-relay"
+echo old > "$tmp/root/wb-relay.prev"
+if run >/dev/null 2>&1 && [ "$(cat "$tmp/root/wb-relay")" = old ]; then
+  echo "ok: rollback.sh restores .prev (offline)"
+else
+  echo "FAIL: rollback.sh did not restore .prev" >&2
+  bad=1
+fi
 exit "$bad"

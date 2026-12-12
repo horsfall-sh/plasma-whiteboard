@@ -14,6 +14,7 @@ pub mod fx;
 pub mod geom;
 pub mod guides;
 pub mod hold;
+pub mod import;
 pub mod input;
 pub mod json;
 pub mod lag;
@@ -24,6 +25,7 @@ pub mod net;
 pub mod proto;
 pub mod render;
 pub mod shape;
+pub mod svg;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

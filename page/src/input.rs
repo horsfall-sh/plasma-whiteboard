@@ -306,6 +306,13 @@ pub enum Gest {
         mov: End,
         dots: Vec<(f64, f64, bool)>,
     },
+    /// A-251: bend node `idx` of a selected line being dragged; `at` is where it is now.
+    BendNode {
+        pointer: i32,
+        old: Item,
+        idx: usize,
+        at: (f64, f64),
+    },
 }
 
 impl Gest {
@@ -317,7 +324,8 @@ impl Gest {
             | Gest::Marquee { pointer, .. }
             | Gest::MoveSel { pointer, .. }
             | Gest::ResizeBox { pointer, .. }
-            | Gest::LineEnd { pointer, .. } => *pointer,
+            | Gest::LineEnd { pointer, .. }
+            | Gest::BendNode { pointer, .. } => *pointer,
         }
     }
 }
@@ -402,6 +410,13 @@ pub struct Input {
     /// A-249: a free point on a box's outline, made by a double-click there. The next press on
     /// it starts a line from it; any other press drops it, so nothing is kept unless a line starts.
     outline: Option<End>,
+    /// A-251: the bend node last picked (line id, index): Delete removes it.
+    node_pick: Option<(String, usize)>,
+    /// A-251: when and which node was last pressed (for a double-click).
+    last_node: Option<(f64, String, usize)>,
+    /// A-251: a press on the body of the already-selected line; a click that does not move adds
+    /// a bend node there.
+    add_at: Option<(String, f64, f64)>,
     /// A-247: what Ctrl/Cmd+C copied, and how many times it has been pasted since.
     clip: Vec<Item>,
     pastes: u32,
@@ -439,6 +454,9 @@ impl Default for Input {
             group_path: vec![],
             last_click: None,
             outline: None,
+            node_pick: None,
+            last_node: None,
+            add_at: None,
             clip: vec![],
             pastes: 0,
         }
@@ -724,6 +742,7 @@ impl Input {
                     | Gest::MoveSel { .. }
                     | Gest::ResizeBox { .. }
                     | Gest::LineEnd { .. }
+                    | Gest::BendNode { .. }
             ) {
                 self.select_move(h, e);
             } else {
@@ -875,6 +894,7 @@ impl Input {
                     | Gest::MoveSel { .. }
                     | Gest::ResizeBox { .. }
                     | Gest::LineEnd { .. }
+                    | Gest::BendNode { .. }
             ) {
                 self.select_end(h, up);
             } else {
@@ -1080,6 +1100,25 @@ impl Input {
                 sh: None,
                 st: f.st,
             });
+        }
+    }
+
+    /// A-250: put the items of an imported diagram on the board as mine, one frame each, so a
+    /// refusal of one leaves the rest. Each is a step the person can undo.
+    pub fn add_items(&mut self, h: &mut impl Host, items: Vec<Item>) {
+        let me = h.pen().me;
+        if me.is_none() {
+            return;
+        }
+        for mut f in items {
+            f.l = me;
+            f.q = None;
+            h.insert_stroke(f.clone());
+            h.board().pending.insert(f.id.clone(), f.clone());
+            h.mine().push(f.id.clone());
+            if online_ready(h) {
+                h.send(out_of(&f));
+            }
         }
     }
 
@@ -1558,7 +1597,8 @@ impl Input {
             Gest::Marquee { .. }
             | Gest::MoveSel { .. }
             | Gest::ResizeBox { .. }
-            | Gest::LineEnd { .. } => Overlay::default(),
+            | Gest::LineEnd { .. }
+            | Gest::BendNode { .. } => Overlay::default(),
         };
         self.gest = Some(g);
         self.show(h, Some(o));
@@ -1697,7 +1737,8 @@ impl Input {
             Gest::Marquee { .. }
             | Gest::MoveSel { .. }
             | Gest::ResizeBox { .. }
-            | Gest::LineEnd { .. } => {}
+            | Gest::LineEnd { .. }
+            | Gest::BendNode { .. } => {}
         }
     }
 
@@ -2136,10 +2177,18 @@ impl Input {
         let can_group = units.len() >= 2;
         let can_ungroup = items.iter().any(|s| s.st.g.len() > self.group_path.len());
         h.sel_changed(can_group, can_ungroup, !items.is_empty());
-        let o = Overlay {
+        let mut o = Overlay {
             sel: if extra.ghosts.is_empty() { bb } else { None },
             ..extra
         };
+        // A-251: a selected line shows a handle on each bend node
+        if o.ghosts.is_empty() {
+            if let Some(ln) = self.sel_line(h) {
+                if let Some(sg) = h.scene().seg(&ln.id) {
+                    o.dots.extend(sg.bends.iter().map(|&(x, y)| (x, y, false)));
+                }
+            }
+        }
         let empty = o.ghosts.is_empty()
             && o.dots.is_empty()
             && o.sel.is_none()
@@ -2300,10 +2349,121 @@ impl Input {
         }
     }
 
+    /// A-251: the one selected line of mine, when that is all that is selected.
+    fn sel_line(&self, h: &mut impl Host) -> Option<Item> {
+        let items = self.sel_items(h);
+        let [ln] = items.as_slice() else { return None };
+        if !matches!(ln.sh, Some(Shape::Line { .. })) || ln.l != h.pen().me || h.hidden(ln.l) {
+            return None;
+        }
+        Some(ln.clone())
+    }
+
+    /// A-251: `old` as a new item whose bend nodes are `bends` (an empty list is a straight line).
+    fn with_bends(h: &mut impl Host, old: &Item, bends: Vec<(f64, f64)>) -> Item {
+        let sh = match &old.sh {
+            Some(Shape::Line { h: heads, a, b, .. }) => Some(Shape::Line {
+                h: *heads,
+                a: a.clone(),
+                b: b.clone(),
+                bends,
+            }),
+            other => other.clone(),
+        };
+        Item {
+            id: h.new_id(),
+            q: None,
+            sh,
+            ..old.clone()
+        }
+    }
+
+    /// A-251: the selected line and its drawn nodes, when `(x, y)` is on one of them.
+    fn bend_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<(Item, usize)> {
+        let ln = self.sel_line(h)?;
+        let bends = h.scene().seg(&ln.id)?.bends.clone();
+        let r = 10.0 * Self::per_px(h);
+        bends
+            .iter()
+            .position(|&(bx, by)| (x - bx).hypot(y - by) <= r)
+            .map(|i| (ln, i))
+    }
+
+    /// A-251: line `ln` with node `idx` taken out, as one edit.
+    fn remove_node(&mut self, h: &mut impl Host, ln: Item, idx: usize) {
+        let Some(sg) = h.scene().seg(&ln.id) else {
+            return;
+        };
+        let mut bends = sg.bends.clone();
+        if idx >= bends.len() {
+            return;
+        }
+        bends.remove(idx);
+        let nl = Self::with_bends(h, &ln, bends);
+        self.replace_sel(h, vec![ln], vec![nl]);
+    }
+
+    /// A-251: line `ln` with a new node at `(x, y)` on the segment nearest it (at most
+    /// `MAX_BENDS` nodes), as one edit.
+    fn add_node(&mut self, h: &mut impl Host, ln: Item, x: f64, y: f64) {
+        let Some(sg) = h.scene().seg(&ln.id) else {
+            return;
+        };
+        let mut bends = sg.bends.clone();
+        if bends.len() >= shape::MAX_BENDS {
+            return;
+        }
+        let mut path = vec![(sg.p[0], sg.p[1])];
+        path.extend(bends.iter().copied());
+        path.push((sg.p[2], sg.p[3]));
+        let at = path
+            .windows(2)
+            .enumerate()
+            .min_by(|a, b| {
+                let da = seg_dist(x, y, a.1[0], a.1[1]);
+                let db = seg_dist(x, y, b.1[0], b.1[1]);
+                da.total_cmp(&db)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        bends.insert(at, (r5(clamp(x, 0.0, 1.0)), r5(clamp(y, WY, WY + WH))));
+        let nl = Self::with_bends(h, &ln, bends);
+        self.replace_sel(h, vec![ln], vec![nl]);
+    }
+
     fn select_down(&mut self, h: &mut impl Host, e: &Ptr) {
         let (x, y) = Self::board_at(h, e);
         let pointer = e.id;
         let now = h.now();
+        self.add_at = None;
+        if let Some((ln, idx)) = self.bend_hit(h, x, y) {
+            let again = self
+                .last_node
+                .as_ref()
+                .is_some_and(|(t, id, i)| now - t < DOUBLE_MS && *id == ln.id && *i == idx);
+            self.last_click = None;
+            if again {
+                self.last_node = None;
+                self.node_pick = None;
+                self.remove_node(h, ln, idx);
+                return self.show_sel(h, Overlay::default());
+            }
+            self.last_node = Some((now, ln.id.clone(), idx));
+            self.node_pick = Some((ln.id.clone(), idx));
+            let at = h
+                .scene()
+                .seg(&ln.id)
+                .and_then(|sg| sg.bends.get(idx).copied())
+                .unwrap_or((x, y));
+            self.gest = Some(Gest::BendNode {
+                pointer,
+                old: ln,
+                idx,
+                at,
+            });
+            return;
+        }
+        self.node_pick = None;
         if let Some(o) = self.outline.take() {
             if (x - o.x).hypot(y - o.y) <= 10.0 * Self::per_px(h) {
                 self.last_click = None;
@@ -2368,6 +2528,7 @@ impl Input {
         if unit_of(&hit, &self.group_path).is_none() {
             self.group_path.clear();
         }
+        let was_sel = self.sel.len() == 1 && self.sel[0] == hit.id;
         let double = self
             .last_click
             .as_ref()
@@ -2442,6 +2603,9 @@ impl Input {
         } else if !self.sel.contains(&hit.id) {
             self.sel = Self::members(h, &unit);
         }
+        if matches!(hit.sh, Some(Shape::Line { .. })) && was_sel && !e.shift && !double {
+            self.add_at = Some((hit.id.clone(), x, y));
+        }
         let corner = self.sel_corner(h);
         // a mouse click keeps still; a pen or a finger rolls as it taps (A-185)
         let slop = if e.kind == Kind::Mouse {
@@ -2486,6 +2650,26 @@ impl Input {
                 Overlay {
                     marquee: Some(r),
                     ..Overlay::default()
+                }
+            }
+            Gest::BendNode { old, idx, at, .. } => {
+                *at = (clamp(x, 0.0, 1.0), clamp(y, WY, WY + WH));
+                let seg = h.scene().seg(&old.id).map(|s| (s.p, s.bends.clone(), s.h));
+                match seg {
+                    Some((p, mut bends, heads)) => {
+                        if let Some(b) = bends.get_mut(*idx) {
+                            *b = *at;
+                        }
+                        let (bwid, w) = (h.view().bw, h.view().pen_w(old.w));
+                        Overlay {
+                            ghosts: vec![(
+                                old.c.clone(),
+                                shape::bent_ops(&p, &bends, w, heads, old.st.d, bwid),
+                            )],
+                            ..Overlay::default()
+                        }
+                    }
+                    None => Overlay::default(),
                 }
             }
             Gest::MoveSel {
@@ -2803,6 +2987,20 @@ impl Input {
             }
             return self.show_sel(h, Overlay::default());
         }
+        if let (Some(Gest::BendNode { old, idx, at, .. }), true) = (g.clone(), up) {
+            if let Some(sg) = h.scene().seg(&old.id) {
+                let mut bends = sg.bends.clone();
+                let moved = bends
+                    .get(idx)
+                    .is_some_and(|b| (b.0 - at.0).hypot(b.1 - at.1) >= 2.0 * Self::per_px(h));
+                if moved {
+                    bends[idx] = (r5(at.0), r5(at.1));
+                    let nl = Self::with_bends(h, &old, bends);
+                    self.replace_sel(h, vec![old], vec![nl]);
+                }
+            }
+            return self.show_sel(h, Overlay::default());
+        }
         if let (Some(Gest::MoveSel { dx, dy, .. }), true) = (g, up) {
             if dx.abs().max(dy.abs()) >= 2.0 * Self::per_px(h) {
                 let old = self.sel_items(h);
@@ -2815,8 +3013,14 @@ impl Input {
                     })
                     .collect();
                 self.replace_sel(h, old, new);
+            } else if let (Some((id, ax, ay)), true) = (self.add_at.take(), up) {
+                // A-251: a click on the selected line adds a bend node there
+                if let Some(ln) = self.sel_line(h).filter(|l| l.id == id) {
+                    self.add_node(h, ln, ax, ay);
+                }
             }
         }
+        self.add_at = None;
         self.show_sel(h, Overlay::default());
     }
 
@@ -2838,6 +3042,13 @@ impl Input {
         let old = self.sel_items(h);
         if old.is_empty() || self.gest.is_some() {
             return;
+        }
+        // A-251: with a bend node picked, Delete takes that node out, not the line
+        if let Some((id, idx)) = self.node_pick.take() {
+            if let Some(ln) = self.sel_line(h).filter(|l| l.id == id) {
+                self.remove_node(h, ln, idx);
+                return self.show_sel(h, Overlay::default());
+            }
         }
         self.replace_sel(h, old, vec![]);
         self.sel.clear();
@@ -4395,6 +4606,87 @@ mod tests {
             Out::Batch(a) => a.clone(),
             o => panic!("not one x: {}", o.frame()),
         }
+    }
+
+    fn line_bends(h: &Rec) -> Vec<(f64, f64)> {
+        match h.board.strokes.last().and_then(|s| s.sh.clone()) {
+            Some(Shape::Line { bends, .. }) => bends,
+            o => panic!("not a line: {o:?}"),
+        }
+    }
+
+    fn a_selected_straight_line(h: &mut Rec, i: &mut Input, len: f64) -> (f64, f64) {
+        let (x, y) = mid(h);
+        h.pen.tool = Tool::Line;
+        drag(h, i, (x, y), (x + len, y));
+        h.pen.tool = Tool::Select;
+        click(h, i, x + 0.01, y, false);
+        assert_eq!(i.sel.len(), 1, "the first click selects the line");
+        assert!(line_bends(h).is_empty());
+        (x, y)
+    }
+
+    /// A-251: a click on the selected line adds a node there; dragging its handle moves it;
+    /// picking it and pressing Delete takes it out again, and the line is straight.
+    #[test]
+    fn a_click_adds_a_bend_node_a_drag_moves_it_and_delete_removes_it() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        click(&mut h, &mut i, x + 0.2, y, false);
+        let b = line_bends(&h);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!((b[0].0 - (x + 0.2)).abs() < 1e-3);
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        let b = line_bends(&h);
+        assert_eq!(b.len(), 1);
+        assert!((b[0].1 - (y + 0.1)).abs() < 1e-3, "{b:?}");
+        click(&mut h, &mut i, x + 0.2, y + 0.1, false);
+        assert_eq!(line_bends(&h).len(), 1, "picking a node changes nothing");
+        i.key(&mut h, Key::Delete);
+        assert!(
+            line_bends(&h).is_empty(),
+            "Delete took the node, not the line"
+        );
+        assert_eq!(i.sel.len(), 1);
+    }
+
+    /// A-251: a double-click on a node removes it.
+    #[test]
+    fn a_double_click_on_a_bend_node_removes_it() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        click(&mut h, &mut i, x + 0.2, y, false);
+        assert_eq!(line_bends(&h).len(), 1);
+        h.now += 1000.0;
+        for _ in 0..2 {
+            let p = at(&h, x + 0.2, y);
+            i.down(&mut h, &p);
+            i.end(&mut h, &p, true);
+            h.now += 100.0;
+        }
+        assert!(line_bends(&h).is_empty());
+    }
+
+    /// A-251: at most 16 nodes; a click on a full line adds nothing.
+    #[test]
+    fn a_line_takes_at_most_sixteen_bend_nodes() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.9);
+        for k in 0..20 {
+            click(&mut h, &mut i, x + 0.04 + 0.04 * k as f64, y, false);
+        }
+        assert_eq!(line_bends(&h).len(), shape::MAX_BENDS);
+    }
+
+    /// A-251: a drag on the selected line still moves the whole line, with no node added.
+    #[test]
+    fn dragging_the_selected_line_moves_it_and_adds_no_node() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        drag(&mut h, &mut i, (x + 0.2, y), (x + 0.2, y + 0.1));
+        assert!(line_bends(&h).is_empty());
+        let l = h.board.strokes.last().unwrap();
+        assert!((l.pts[1] - (y + 0.1)).abs() < 1e-3, "{:?}", l.pts);
     }
 
     #[test]

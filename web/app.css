@@ -255,6 +255,7 @@ body:not(.edit) #meRow { display: none; }
 
 /* ---- private (local only) boards ---- */
 #status.priv b { background: #f2c66d; }
+#privRow .filebtn { display: inline-block; margin-top: 10px; padding: 8px 14px; font-size: 14px; background: #2a2f36; color: #e8eaed; border-radius: 6px; cursor: pointer; }
 #privRow button { margin-top: 10px; padding: 8px 14px; font-size: 14px; background: #1f5f3f; color: #fff; }
 body.local #bar #pingBtn { display: none; }
 
