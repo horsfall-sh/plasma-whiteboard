@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.6
+
+- **Relay hardening (A-256).** A failed write now stops that room's later writes; a shelf move or drop
+  is one write; a refused batch takes one ring slot instead of one per refusal (old pages unaffected);
+  a repeated or non-text `Origin` header is treated as foreign.
+- **Left as they are, by design (two LOW findings):**
+  - A `LayerDelete` followed by a `LayerRestore` can be used to annoy other editors. This is the cost of
+    letting any editor delete a layer while the S1 protection keeps the data recoverable; closing it would
+    mean taking either of those away.
+  - After a drop of an empty sheet the `MAX_IDS` count can drift by a little. It is minor and clears when
+    the room reloads.
+
 ## v0.5.4.1
 
 - **Test-only: a relay test frame that does not parse now says why.** On one Mac run of `make test` the
