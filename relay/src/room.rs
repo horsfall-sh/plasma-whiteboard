@@ -325,6 +325,8 @@ pub struct Room {
     st: Mutex<State>,
     /// A-248: who may let agents onto this board. Memory only, off by default.
     agents: Mutex<crate::agent::Agents>,
+    /// What each agent's last edit did, by agent, for `undo` (A-248).
+    last_edit: Mutex<HashMap<[u8; 32], crate::edit::Last>>,
 }
 
 impl Drop for Room {
@@ -893,6 +895,7 @@ impl Room {
             mem,
             spare: Arc::new(AtomicBool::new(false)),
             agents: Mutex::new(crate::agent::Agents::new()),
+            last_edit: Mutex::new(HashMap::new()),
             st: Mutex::new(State {
                 next_seq,
                 strokes,
@@ -1000,55 +1003,127 @@ impl Room {
         conn: u64,
         frames: Vec<serde_json::Value>,
         db: &Db,
-    ) -> Result<Vec<String>, &'static str> {
+    ) -> Result<Vec<String>, String> {
+        self.agent_apply(secret, conn, db, |_, _| Ok((Vec::new(), frames)))
+            .map(|(ids, _)| ids)
+    }
+
+    /// A-248 step 10: edit this agent's own items. `ops` are planned by [`crate::edit`] against
+    /// the agent's live items and applied as one atomic batch: the old items go, their changed
+    /// copies come. Items of other layers are not in view, so they cannot be touched.
+    pub fn agent_edit(
+        &self,
+        secret: &str,
+        conn: u64,
+        ops: &serde_json::Value,
+        nonce: &str,
+        db: &Db,
+    ) -> Result<serde_json::Value, String> {
+        let who = crate::keys::hash(secret);
+        let last = self
+            .last_edit
+            .lock()
+            .unwrap()
+            .get(&who)
+            .cloned()
+            .unwrap_or_default();
+        let mut plan = None;
+        let r = self.agent_apply(secret, conn, db, |st, layer| {
+            let items: Vec<crate::edit::Item> = st
+                .strokes
+                .iter()
+                .filter(|s| s.state == LIVE && s.layer == layer)
+                .map(|s| crate::edit::Item {
+                    id: s.id.clone(),
+                    json: s.json.clone(),
+                })
+                .collect();
+            let p = crate::edit::plan(&items, ops, nonce, &last)?;
+            let out = (p.undo.clone(), p.frames.clone());
+            plan = Some(p);
+            Ok(out)
+        });
+        let (_, _) = r?;
+        let p = plan.ok_or("not available")?;
+        let mut m = self.last_edit.lock().unwrap();
+        if m.len() > 64 && !m.contains_key(&who) {
+            m.clear();
+        }
+        m.insert(who, p.last);
+        Ok(p.said)
+    }
+
+    /// The shared half of drawing and editing: join as the agent, build the batch from the
+    /// board as it stands (`build` gets the state and the agent's layer and gives the ids to
+    /// undo and the `s` frames to add), apply it whole, check it landed, leave.
+    fn agent_apply(
+        &self,
+        secret: &str,
+        conn: u64,
+        db: &Db,
+        build: impl FnOnce(&State, u32) -> Result<(Vec<String>, Vec<serde_json::Value>), String>,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
         use crate::limits::{Bucket, Budget};
         use std::sync::{Arc, Mutex};
         const NOPE: &str = "not available";
         let (role, _) = self.agent_session(secret).ok_or(NOPE)?;
-        if role != Role::Edit || frames.is_empty() || frames.len() > MAX_BATCH {
-            return Err(NOPE);
+        if role != Role::Edit {
+            return Err(NOPE.into());
         }
         let who = crate::keys::hash(secret);
         let joined = self
             .join(conn, Role::Edit, Some(who), None, db, || true)
-            .map_err(|_| "the board is busy; try again")?;
+            .map_err(|_| "the board is busy; try again".to_string())?;
         let peer = joined.peer;
         let peer_layer = peer.layer;
-        let ids: Vec<String> = frames
-            .iter()
-            .filter_map(|f| f.get("id").and_then(|i| i.as_str()).map(String::from))
-            .collect();
-        let at = frames.last().and_then(|f| {
-            let p = f.get("pts")?.as_array()?;
-            Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?))
-        });
-        let taken = {
-            let st = self.st.lock().unwrap();
-            frames.iter().any(|f| {
-                let n = f.pointer("/sh/n").and_then(|n| n.as_str());
-                n.is_some_and(|n| {
-                    st.strokes.iter().any(|s| {
-                        s.state == LIVE && s.layer == peer_layer && s.node.as_deref() == Some(n)
+        let result = (|| {
+            let (undo, frames) = build(&self.st.lock().unwrap(), peer_layer)?;
+            if frames.is_empty() && undo.is_empty() || frames.len() + undo.len() > MAX_BATCH {
+                return Err(NOPE.to_string());
+            }
+            let ids: Vec<String> = frames
+                .iter()
+                .filter_map(|f| f.get("id").and_then(|i| i.as_str()).map(String::from))
+                .collect();
+            let at = frames.last().and_then(|f| {
+                let p = f.get("pts")?.as_array()?;
+                Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?))
+            });
+            let taken = {
+                let st = self.st.lock().unwrap();
+                frames.iter().any(|f| {
+                    let n = f.pointer("/sh/n").and_then(|n| n.as_str());
+                    n.is_some_and(|n| {
+                        st.strokes.iter().any(|s| {
+                            s.state == LIVE
+                                && s.layer == peer_layer
+                                && s.node.as_deref() == Some(n)
+                                && !undo.contains(&s.id)
+                        })
                     })
                 })
-            })
-        };
-        let result = if taken {
-            Err("a shape of yours already has one of those names")
-        } else {
+            };
+            if taken {
+                return Err("a shape of yours already has one of those names".to_string());
+            }
             let mut budget = Budget::new(
                 Arc::new(Mutex::new(Bucket::new(1.0e6, 0.0))),
                 Arc::new(Mutex::new(Bucket::new(400_000.0, 0.0))),
             );
-            let text = serde_json::json!({"t":"x","a":frames}).to_string();
+            let mut all: Vec<serde_json::Value> = undo
+                .iter()
+                .map(|i| serde_json::json!({"t":"u","id":i}))
+                .collect();
+            all.extend(frames);
+            let text = serde_json::json!({"t":"x","a":all}).to_string();
             self.handle(peer, &text, db, &mut budget);
             let st = self.st.lock().unwrap();
-            let drawn = ids.iter().all(|id| {
+            let live = |id: &String| {
                 st.strokes
                     .iter()
                     .any(|s| &s.id == id && s.state == LIVE && s.layer == peer_layer)
-            });
-            if drawn {
+            };
+            if ids.iter().all(live) && !undo.iter().any(live) {
                 // Claude's pointer, at the last thing it drew, for the page to show for a moment.
                 if let Some((x, y)) = at.filter(|(x, y)| x.abs() < 1.0e6 && y.abs() < 1.0e6) {
                     self.others(
@@ -1056,11 +1131,11 @@ impl Room {
                         format!(r#"{{"t":"cu","l":{peer_layer},"x":{x:.4},"y":{y:.4}}}"#),
                     );
                 }
-                Ok(ids)
+                Ok((ids, undo))
             } else {
-                Err("the board refused the drawing")
+                Err("the board refused the drawing".to_string())
             }
-        };
+        })();
         self.leave(peer);
         result
     }

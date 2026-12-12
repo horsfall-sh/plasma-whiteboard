@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod db;
 pub mod diagram;
+pub mod edit;
 pub mod import;
 pub mod keys;
 pub mod limits;

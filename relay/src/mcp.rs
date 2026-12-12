@@ -69,6 +69,12 @@ fn tools() -> Value {
             "origin":{"type":"object"}
         }}
     },{
+        "name":"wb_edit",
+        "description":"Change items YOU drew, in one call (all or nothing). ops: [{op, ...}] with op = add_shape {name, kind?: rect|ellipse|tri|cylinder, x, y, w?, h?, text?} | add_line {from, to, heads?: end|start|both|none, label?} (from/to are shape names) | move {id|ids, dx, dy} | resize {id, w, h} | repoint {id, from?, to?} | copy {id, name? (shapes), dx?, dy?} | delete {id|ids} | set_text {id, text} | undo (alone: takes back your last edit). Ids come from wb_read. Arrows stay joined to their shapes. Items of other people cannot be edited. Returns the ids added and removed.",
+        "inputSchema":{"type":"object","properties":{
+            "ops":{"type":"array","maxItems":100,"items":{"type":"object"}}
+        },"required":["ops"]}
+    },{
         "name":"wb_join",
         "description":"Ask to join a whiteboard. Needs the board's agent handle and a label. Returns a code to show the person at the board; they type it to let you in.",
         "inputSchema":{"type":"object","properties":{
@@ -171,6 +177,27 @@ pub fn answer(
                     Err(why) => text(id, why, true),
                 });
             }
+            if name == Some("wb_edit") {
+                let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
+                let mut nonce = [0u8; 6];
+                if getrandom::fill(&mut nonce).is_err() {
+                    return Some(text(id, NOPE, true));
+                }
+                let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                let nonce = format!("e{nonce}");
+                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
+                else {
+                    return Some(text(id, NOPE, true));
+                };
+                if !room.agent_has_session(secret) {
+                    return Some(text(id, NOPE, true));
+                }
+                let ops = args.get("ops").unwrap_or(&Value::Null);
+                return Some(match room.agent_edit(secret, conn, ops, &nonce, db) {
+                    Ok(v) => text(id, &v.to_string(), false),
+                    Err(why) => text(id, &why, true),
+                });
+            }
             if name != Some("wb_join") {
                 return Some(err(id, -32602, "unknown tool"));
             }
@@ -248,7 +275,8 @@ mod tests {
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
-        assert_eq!(v["result"]["tools"][3]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][3]["name"], "wb_edit");
+        assert_eq!(v["result"]["tools"][4]["name"], "wb_join");
         assert_eq!(v["result"]["tools"][1]["name"], "wb_diagram");
         // A notification gets no body.
         assert!(a(
@@ -470,5 +498,141 @@ mod tests {
         );
         assert_eq!(other["result"]["isError"], true);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Step 10: one call per edit tool, each against the agent's own drawing; the board it
+    /// leaves is read back after every one.
+    #[tokio::test]
+    async fn an_agent_edits_what_it_drew_and_nothing_else() {
+        use crate::db::{Db, Role};
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-edit-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let rpc = |name: &str, args: Value, s: Option<&str>| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+        };
+        let v = rpc(
+            "wb_join",
+            json!({"handle":handle,"label":"me"}),
+            Some(secret),
+        );
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(room.test_approve_agent(t.rsplit(' ').next().unwrap()));
+        // A person's shape: the agent can see it but never change it.
+        room.handle(
+            j.peer,
+            r##"{"t":"s","id":"h1","c":"#000000","w":0.004,"pts":[0.5,0.5,0,0.7,0.7,0],"sh":{"k":"rect","n":"human","f":false}}"##,
+            &db,
+            &mut budget,
+        );
+        let edit = |ops: Value| rpc("wb_edit", json!({"ops":ops}), Some(secret));
+        let items = || -> Vec<Value> {
+            let r = rpc("wb_read", json!({}), Some(secret));
+            let v: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            v["items"].as_array().unwrap().clone()
+        };
+        let by_node = |n: &str| items().into_iter().find(|i| i["node"] == n).unwrap();
+        // Not an agent: nothing.
+        assert_eq!(
+            rpc("wb_edit", json!({"ops":[{"op":"undo"}]}), None)["result"]["isError"],
+            true
+        );
+        // add_shape (with text) and add_line (with a label).
+        let r = edit(json!([
+            {"op":"add_shape","name":"a1","x":0.1,"y":0.1,"text":"A"},
+            {"op":"add_shape","name":"b1","kind":"ellipse","x":0.4,"y":0.1,"w":0.2,"h":0.1},
+            {"op":"add_shape","name":"c1","kind":"cylinder","x":0.4,"y":0.3},
+            {"op":"add_line","from":"a1","to":"b1","label":"go"}
+        ]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert_eq!(
+            items().len(),
+            1 + 3 + 1 + 1 + 1 + 1,
+            "human + 3 shapes + 1 text + line + label"
+        );
+        assert_eq!(by_node("cyl_c1")["kind"], "cylinder");
+        let line = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
+        assert_eq!(line["from"]["n"], "a1");
+        // move: the shape goes; its arrow follows and stays joined.
+        let a = by_node("a1");
+        let before = a["x"].as_f64().unwrap();
+        let r = edit(json!([{"op":"move","id":a["id"],"dx":0.05,"dy":0.0}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let a2 = by_node("a1");
+        assert!((a2["x"].as_f64().unwrap() - before - 0.05).abs() < 1e-3);
+        assert_ne!(a2["id"], a["id"], "an edit is a new item");
+        let line2 = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
+        assert_eq!(line2["from"]["n"], "a1");
+        assert_ne!(line2["id"], line["id"], "the arrow was redrawn with it");
+        // resize.
+        let r = edit(json!([{"op":"resize","id":by_node("a1")["id"],"w":0.3,"h":0.12}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert!((by_node("a1")["w"].as_f64().unwrap() - 0.3).abs() < 1e-3);
+        // repoint: the arrow now ends at the cylinder.
+        let line = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
+        let r = edit(json!([{"op":"repoint","id":line["id"],"to":"c1"}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let line = items().into_iter().find(|i| i["kind"] == "arrow").unwrap();
+        assert_eq!(line["to"]["n"], "cyl_c1");
+        // copy: a shape needs a name of its own; a taken name is refused.
+        let r = edit(json!([{"op":"copy","id":by_node("b1")["id"],"name":"b2","dx":0.0,"dy":0.2}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert!((by_node("b2")["y"].as_f64().unwrap() - 0.3).abs() < 1e-3);
+        let r = edit(json!([{"op":"copy","id":by_node("b1")["id"],"name":"b2"}]));
+        assert_eq!(r["result"]["isError"], true);
+        // set_text.
+        let tx = items().into_iter().find(|i| i["text"] == "A").unwrap();
+        let r = edit(json!([{"op":"set_text","id":tx["id"],"text":"Alpha"}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert!(items().iter().any(|i| i["text"] == "Alpha"));
+        // delete: the shape goes, and an arrow that joined it is left free, not dangling.
+        let n = items().len();
+        let r = edit(json!([{"op":"delete","id":by_node("b2")["id"]}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert_eq!(items().len(), n - 1);
+        // undo takes the delete back (a new id, the same shape).
+        let r = edit(json!([{"op":"undo"}]));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        assert_eq!(items().len(), n);
+        assert_eq!(by_node("b2")["kind"], "rect");
+        // The person's shape cannot be named, moved or deleted, and a bad call changes nothing.
+        let n = items().len();
+        for ops in [
+            json!([{"op":"move","id":"h1","dx":0.1}]),
+            json!([{"op":"delete","id":"h1"}]),
+            json!([{"op":"set_text","id":"h1","text":"x"}]),
+            json!([{"op":"move","id":by_node("a1")["id"],"dx":0.1},{"op":"delete","id":"nope"}]),
+            json!([{"op":"add_shape","name":"human","x":0.0,"y":0.0}]),
+            json!([{"op":"jump"}]),
+            json!([]),
+        ] {
+            let r = edit(ops.clone());
+            assert_eq!(r["result"]["isError"], true, "{ops}: {r}");
+        }
+        assert_eq!(items().len(), n);
+        assert_eq!(by_node("human")["x"].as_f64().unwrap(), 0.5);
     }
 }
