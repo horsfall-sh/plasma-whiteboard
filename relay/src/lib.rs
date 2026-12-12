@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod db;
+pub mod diagram;
 pub mod keys;
 pub mod limits;
 pub mod mcp;
@@ -366,7 +367,14 @@ async fn mcp_post(
         return plain(StatusCode::TOO_MANY_REQUESTS, "slow down");
     }
     let secret = mcp::session_secret(&headers);
-    match mcp::answer(&body, secret, &ip.to_string(), &app.rooms) {
+    match mcp::answer(
+        &body,
+        secret,
+        &ip.to_string(),
+        &app.rooms,
+        &app.db,
+        app.next_conn.fetch_add(1, Ordering::Relaxed),
+    ) {
         Some(v) => secure(
             (
                 StatusCode::OK,

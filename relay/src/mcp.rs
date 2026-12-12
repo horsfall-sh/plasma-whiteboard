@@ -49,6 +49,15 @@ fn tools() -> Value {
         "description":"Read the board you were let into: every item with id, kind, place, size, text and what arrows join, and what changed since your last read.",
         "inputSchema":{"type":"object","properties":{}}
     },{
+        "name":"wb_diagram",
+        "description":"Draw a diagram on the board you were let into, in one call. nodes: [{name, text?, shape?: rect|ellipse|tri|cylinder, group?}]; edges: [{from, to, label?, dir?: forward|back|both|none}] naming nodes of this call; direction?: right|down; origin?: {x,y}. Laid out for you; arrows stay attached when the shapes are moved. Returns the node names drawn.",
+        "inputSchema":{"type":"object","properties":{
+            "nodes":{"type":"array","maxItems":40,"items":{"type":"object"}},
+            "edges":{"type":"array","maxItems":80,"items":{"type":"object"}},
+            "direction":{"type":"string"},
+            "origin":{"type":"object"}
+        },"required":["nodes"]}
+    },{
         "name":"wb_join",
         "description":"Ask to join a whiteboard. Needs the board's agent handle and a label. Returns a code to show the person at the board; they type it to let you in.",
         "inputSchema":{"type":"object","properties":{
@@ -67,7 +76,14 @@ fn text(id: &Value, t: &str, bad: bool) -> Value {
 
 /// Answer one JSON-RPC message. `None` is a notification: no body goes back.
 /// `secret` is the `Mcp-Session-Id` value and `addr` the real client address.
-pub fn answer(body: &[u8], secret: Option<&str>, addr: &str, rooms: &Rooms) -> Option<Value> {
+pub fn answer(
+    body: &[u8],
+    secret: Option<&str>,
+    addr: &str,
+    rooms: &Rooms,
+    db: &Db,
+    conn: u64,
+) -> Option<Value> {
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
         return Some(err(&Value::Null, -32700, "parse error"));
     };
@@ -96,6 +112,34 @@ pub fn answer(body: &[u8], secret: Option<&str>, addr: &str, rooms: &Rooms) -> O
                 return Some(match read {
                     Some(v) => text(id, &v.to_string(), false),
                     None => text(id, NOPE, true),
+                });
+            }
+            if name == Some("wb_diagram") {
+                let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
+                let mut nonce = [0u8; 6];
+                if getrandom::fill(&mut nonce).is_err() {
+                    return Some(text(id, NOPE, true));
+                }
+                let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                let nonce = format!("d{nonce}");
+                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
+                else {
+                    return Some(text(id, NOPE, true));
+                };
+                if !room.agent_has_session(secret) {
+                    return Some(text(id, NOPE, true));
+                }
+                let laid = match crate::diagram::layout(args, &nonce) {
+                    Ok(l) => l,
+                    Err(why) => return Some(text(id, &why, true)),
+                };
+                return Some(match room.agent_draw(secret, conn, laid.frames, db) {
+                    Ok(ids) => text(
+                        id,
+                        &json!({"drawn":ids.len(),"nodes":laid.nodes}).to_string(),
+                        false,
+                    ),
+                    Err(why) => text(id, why, true),
                 });
             }
             if name != Some("wb_join") {
@@ -167,11 +211,16 @@ mod tests {
             std::time::Duration::from_secs(60),
             crate::memory::Memory::new(usize::MAX / 2, 100),
         );
-        let a = |b: &str, s: Option<&str>| answer(b.as_bytes(), s, "1.2.3.4", &rooms);
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-ans-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let a = |b: &str, s: Option<&str>| answer(b.as_bytes(), s, "1.2.3.4", &rooms, &db, 9);
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
-        assert_eq!(v["result"]["tools"][1]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][2]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][1]["name"], "wb_diagram");
         // A notification gets no body.
         assert!(a(
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -215,7 +264,7 @@ mod tests {
         let call = |hd: &str, label: &str, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
                 "name":"wb_join","arguments":{"handle":hd,"label":label}}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms).unwrap()
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         let v = call(&handle, "my agent", Some(secret));
         assert_eq!(v["result"]["isError"], false);
@@ -264,7 +313,7 @@ mod tests {
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms).unwrap()
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         // Before approval the secret reads nothing.
         let no = rpc("wb_read", json!({}), Some(secret));
@@ -309,6 +358,38 @@ mod tests {
         );
         let c = read(Some(secret));
         assert_eq!(c["changes"]["added"], json!(["b2"]));
+        // The agent draws a diagram: it lands whole, on its own layer, and the next read shows it.
+        let d = rpc(
+            "wb_diagram",
+            json!({"nodes":[{"name":"app"},{"name":"store","shape":"cylinder"}],
+                "edges":[{"from":"app","to":"store","label":"sql"}]}),
+            Some(secret),
+        );
+        assert_eq!(d["result"]["isError"], false, "{d}");
+        let c = read(Some(secret));
+        let added = c["changes"]["added"].as_array().unwrap().len();
+        assert_eq!(
+            added, 6,
+            "two shapes, two texts, an arrow and its label: {c}"
+        );
+        let kinds: Vec<&str> = c["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"cylinder") && kinds.contains(&"arrow"));
+        // The same names again are refused, and nothing half-drawn is left.
+        let again = rpc(
+            "wb_diagram",
+            json!({"nodes":[{"name":"app"}]}),
+            Some(secret),
+        );
+        assert_eq!(again["result"]["isError"], true);
+        assert_eq!(read(Some(secret))["changes"]["added"], json!([]));
+        // A bad diagram says why, in plain words.
+        let bad = rpc("wb_diagram", json!({"nodes":[]}), Some(secret));
+        assert_eq!(bad["result"]["isError"], true);
         // Another secret reads nothing.
         let other = rpc(
             "wb_read",

@@ -982,6 +982,70 @@ impl Room {
         }))
     }
 
+    /// A-248: draw `frames` (`s` items) as this agent's own layer, in one atomic batch. The agent
+    /// joins the board for the call, as a contributor named by its secret, so every rule people
+    /// live under (layers, node names, storage, batch limit) applies. Gives the ids drawn.
+    /// The agent never learns more than a plain reason it can act on.
+    pub fn agent_draw(
+        &self,
+        secret: &str,
+        conn: u64,
+        frames: Vec<serde_json::Value>,
+        db: &Db,
+    ) -> Result<Vec<String>, &'static str> {
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        const NOPE: &str = "not available";
+        let (role, _) = self.agent_session(secret).ok_or(NOPE)?;
+        if role != Role::Edit || frames.is_empty() || frames.len() > MAX_BATCH {
+            return Err(NOPE);
+        }
+        let who = crate::keys::hash(secret);
+        let joined = self
+            .join(conn, Role::Edit, Some(who), None, db, || true)
+            .map_err(|_| "the board is busy; try again")?;
+        let peer = joined.peer;
+        let peer_layer = peer.layer;
+        let ids: Vec<String> = frames
+            .iter()
+            .filter_map(|f| f.get("id").and_then(|i| i.as_str()).map(String::from))
+            .collect();
+        let taken = {
+            let st = self.st.lock().unwrap();
+            frames.iter().any(|f| {
+                let n = f.pointer("/sh/n").and_then(|n| n.as_str());
+                n.is_some_and(|n| {
+                    st.strokes.iter().any(|s| {
+                        s.state == LIVE && s.layer == peer_layer && s.node.as_deref() == Some(n)
+                    })
+                })
+            })
+        };
+        let result = if taken {
+            Err("a shape of yours already has one of those names")
+        } else {
+            let mut budget = Budget::new(
+                Arc::new(Mutex::new(Bucket::new(1.0e6, 0.0))),
+                Arc::new(Mutex::new(Bucket::new(400_000.0, 0.0))),
+            );
+            let text = serde_json::json!({"t":"x","a":frames}).to_string();
+            self.handle(peer, &text, db, &mut budget);
+            let st = self.st.lock().unwrap();
+            let drawn = ids.iter().all(|id| {
+                st.strokes
+                    .iter()
+                    .any(|s| &s.id == id && s.state == LIVE && s.layer == peer_layer)
+            });
+            if drawn {
+                Ok(ids)
+            } else {
+                Err("the board refused the drawing")
+            }
+        };
+        self.leave(peer);
+        result
+    }
+
     /// Test only: the owner lets the agent with this code in as an editor.
     #[cfg(test)]
     pub fn test_approve_agent(&self, code: &str) -> bool {
