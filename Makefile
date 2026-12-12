@@ -4,7 +4,7 @@ PAGE_WASM := page/target/wasm32-unknown-unknown/release/wb_page.wasm
 # pinned in page/Cargo.toml exactly, or the glue and the module disagree.
 WASM_BINDGEN := 0.2.100
 
-.PHONY: ship all wasm relay test run linux clean
+.PHONY: ship all wasm relay test run linux clean local local-e2e
 
 all: relay
 
@@ -27,6 +27,16 @@ test: wasm
 	sh deploy/test-check-proxy.sh
 	sh deploy/test-guards.sh
 	node --check web/boot.js
+
+# The local whiteboard for a Claude session on this machine (see LOCAL.md).
+# Builds the relay and prints how to register it: no code, no key, no admission step.
+local: relay
+	@echo "built relay/target/release/wb-relay"; \
+	  echo "register it:  claude mcp add whiteboard -- $$(pwd)/relay/target/release/wb-relay local-mcp"
+
+# The same thing end to end, as a script: the real bridge and a local relay over stdio.
+local-e2e: relay
+	sh scripts/local-e2e.sh relay/target/release/wb-relay
 
 # Local run on http://127.0.0.1:8787, serving web/ from disk so page edits show on reload.
 run: wasm
