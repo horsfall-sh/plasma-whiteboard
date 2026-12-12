@@ -35,7 +35,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -75,6 +75,8 @@ pub struct Config {
     /// A-265 local mode: the per-run key. Some turns on the loopback-only `/local/*`
     /// routes and lets `/mcp` be used over plain HTTP from loopback. None: the public relay.
     pub local_key: Option<String>,
+    /// A-265: in local mode, stop serving after this long with no request and no open socket.
+    pub idle_exit: Option<Duration>,
 }
 
 struct App {
@@ -83,6 +85,10 @@ struct App {
     rooms: Arc<Rooms>,
     ips: IpLimits,
     next_conn: AtomicU64,
+    /// A-265: seconds since start of the last request (local idle exit), and open sockets.
+    last_seen: AtomicU64,
+    sockets: AtomicUsize,
+    started: std::time::Instant,
     assets: Vec<Asset>,
 }
 
@@ -385,6 +391,13 @@ fn local_peer(headers: &HeaderMap, addr: SocketAddr) -> bool {
     addr.ip().is_loopback() && loopback_host(headers) && !headers.contains_key(header::ORIGIN)
 }
 
+impl App {
+    fn touch(&self) {
+        self.last_seen
+            .store(self.started.elapsed().as_secs(), Ordering::Relaxed);
+    }
+}
+
 fn same_key(a: &str, b: &str) -> bool {
     keys::hash(a) == keys::hash(b)
 }
@@ -453,6 +466,7 @@ async fn local_admit(
     if let Err(r) = local_gate(&app, &headers, addr) {
         return r;
     }
+    app.touch();
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return plain(StatusCode::BAD_REQUEST, "not available");
     };
@@ -470,6 +484,65 @@ async fn local_admit(
     }
 }
 
+/// A-265: the board an edit key opens, as the board JSON of `store.rs`.
+async fn local_dump(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = local_gate(&app, &headers, addr) {
+        return r;
+    }
+    app.touch();
+    let edit = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("edit").and_then(|x| x.as_str().map(str::to_string)))
+        .unwrap_or_default();
+    let Some((board, Role::Edit)) = app.db.lookup(keys::hash(&edit)).await else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    // What the storage thread has is what the room has written so far: flush first.
+    app.db.flush().await;
+    match app.db.load(board).await {
+        Ok(l) => json_ok(store::to_json(&l)),
+        Err(()) => plain(StatusCode::SERVICE_UNAVAILABLE, "not available"),
+    }
+}
+
+/// A-265: make a board from a board JSON document, under fresh keys.
+async fn local_import(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = local_gate(&app, &headers, addr) {
+        return r;
+    }
+    app.touch();
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "not a board file");
+    };
+    let data = match store::from_json(&doc) {
+        Ok(d) => d,
+        Err(why) => return plain(StatusCode::BAD_REQUEST, &why),
+    };
+    let edit = keys::random_key();
+    let view = keys::view_key(&edit);
+    match app
+        .db
+        .import(keys::hash(&edit), keys::hash(&view), data)
+        .await
+    {
+        Some(_) => json_ok(serde_json::json!({ "edit": edit, "view": view })),
+        None => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not make the board",
+        ),
+    }
+}
+
 /// A-248: the agent endpoint. Every refusal before the JSON-RPC is plain and carries no detail.
 async fn mcp_post(
     State(app): State<Arc<App>>,
@@ -477,6 +550,7 @@ async fn mcp_post(
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
+    app.touch();
     let local_ok = app.cfg.local_key.is_some() && local_peer(&headers, addr);
     if !local_ok && !mcp::is_https(&headers, app.cfg.trust_proxy) {
         return plain(StatusCode::FORBIDDEN, "https only");
@@ -591,7 +665,23 @@ async fn hang_up(mut sock: WebSocket) {
     .await;
 }
 
+struct SocketCount(Arc<App>);
+impl SocketCount {
+    fn new(app: &Arc<App>) -> SocketCount {
+        app.sockets.fetch_add(1, Ordering::Relaxed);
+        app.touch();
+        SocketCount(app.clone())
+    }
+}
+impl Drop for SocketCount {
+    fn drop(&mut self) {
+        self.0.sockets.fetch_sub(1, Ordering::Relaxed);
+        self.0.touch();
+    }
+}
+
 async fn connection(app: Arc<App>, mut sock: WebSocket, guard: IpGuard) {
+    let _count = SocketCount::new(&app);
     // The first message must be a join.
     let first = tokio::time::timeout(Duration::from_secs(10), sock.recv()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first else {
@@ -1014,6 +1104,9 @@ pub async fn serve(
         rooms: Rooms::new(grace, memory::Memory::new(max_loaded, max_rooms)),
         ips,
         next_conn: AtomicU64::new(1),
+        last_seen: AtomicU64::new(0),
+        sockets: AtomicUsize::new(0),
+        started: std::time::Instant::now(),
         assets: assets(),
     });
     let jan = tokio::spawn(janitor(app.clone()));
@@ -1059,14 +1152,40 @@ pub async fn serve(
             "/local/admit",
             post(local_admit).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
+        .route(
+            "/local/dump",
+            post(local_dump).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/local/import",
+            post(local_import).layer(axum::extract::DefaultBodyLimit::max(store::MAX_DOC)),
+        )
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { plain(StatusCode::OK, "ok") }))
         .fallback(fallback)
-        .with_state(app);
+        .with_state(app.clone());
 
+    let idle_app = app.clone();
+    let idle = async move {
+        let Some(limit) = idle_app.cfg.idle_exit else {
+            return std::future::pending::<()>().await;
+        };
+        loop {
+            tokio::time::sleep(Duration::from_secs(5).min(limit)).await;
+            let quiet = idle_app.started.elapsed().as_secs()
+                - idle_app
+                    .last_seen
+                    .load(Ordering::Relaxed)
+                    .min(idle_app.started.elapsed().as_secs());
+            if idle_app.sockets.load(Ordering::Relaxed) == 0 && quiet >= limit.as_secs() {
+                break;
+            }
+        }
+    };
     let res = tokio::select! {
         r = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()) => r,
         _ = stop => Ok(()),
+        _ = idle => Ok(()),
     };
     jan.abort();
     db.flush().await;

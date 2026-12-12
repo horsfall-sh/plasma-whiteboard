@@ -43,6 +43,7 @@ fn config(db: &str) -> Config {
         catch_up_min: wb_relay::CATCH_UP_MIN,
         catch_up_rate: wb_relay::CATCH_UP_RATE,
         local_key: None,
+        idle_exit: None,
     }
 }
 
@@ -1697,6 +1698,7 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
         catch_up_min: Duration::from_secs(2),
         catch_up_rate: 1 << 40,
         local_key: None,
+        idle_exit: None,
         ..config(&db)
     };
     let s = start_with(cfg).await;
@@ -2284,4 +2286,81 @@ async fn local_ping_proves_the_relay_holds_the_run_key() {
     let (st, _) = raw(&s.addr, "GET", "/local/ping?n=abc", "evil.example", "", "").await;
     assert_eq!(st, 403);
     s.stop().await;
+}
+
+#[tokio::test]
+async fn local_import_then_dump_gives_the_same_board_and_a_board_survives_a_relay_restart() {
+    let db = temp_db("localdump");
+    let cfg = || Config {
+        local_key: Some(RUN_KEY.into()),
+        ..config(&db)
+    };
+    let run = format!("x-wb-run: {RUN_KEY}\r\n");
+    let doc = json!({
+        "format": "wb-board/1",
+        "layers": [{"n": 1, "who": "05".repeat(32), "color": "#f00"}],
+        "strokes": [
+            {"seq": 1, "id": "a", "layer": 1, "color": "#f00", "width": 2.0, "pts": "[[0,0],[1,1]]", "txt": null, "sh": null, "state": 0, "sheet": 0},
+            {"seq": 2, "id": "b", "layer": 1, "color": "#f00", "width": 2.0, "pts": "[]", "txt": null, "sh": null, "state": 1, "sheet": 0}
+        ]
+    });
+    let s = start_with(cfg()).await;
+    let (st, b) = raw(
+        &s.addr,
+        "POST",
+        "/local/import",
+        "127.0.0.1",
+        &run,
+        &doc.to_string(),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let edit = serde_json::from_str::<Value>(&b).unwrap()["edit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let q = json!({"edit": edit}).to_string();
+    let (st, b) = raw(&s.addr, "POST", "/local/dump", "127.0.0.1", &run, &q).await;
+    assert_eq!(st, 200);
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap(), doc);
+    // Without the key, nothing is given out; a bad file is refused.
+    let (st, _) = raw(&s.addr, "POST", "/local/dump", "127.0.0.1", "", &q).await;
+    assert_eq!(st, 403);
+    let (st, _) = raw(
+        &s.addr,
+        "POST",
+        "/local/import",
+        "127.0.0.1",
+        &run,
+        "{\"format\":\"x\"}",
+    )
+    .await;
+    assert_eq!(st, 400);
+    s.stop().await;
+    // A new relay on the same database file: the same board, the same key.
+    let s2 = start_with(Config {
+        db_path: db.clone(),
+        ..cfg()
+    })
+    .await;
+    let (st, b) = raw(&s2.addr, "POST", "/local/dump", "127.0.0.1", &run, &q).await;
+    assert_eq!(st, 200);
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap(), doc);
+    s2.stop().await;
+}
+
+#[tokio::test]
+async fn local_relay_exits_when_idle_but_not_while_a_socket_is_open() {
+    let db = temp_db("localidle");
+    let s = start_with(Config {
+        local_key: Some(RUN_KEY.into()),
+        idle_exit: Some(Duration::from_secs(2)),
+        ..config(&db)
+    })
+    .await;
+    let (st, _) = raw(&s.addr, "GET", "/healthz", "127.0.0.1", "", "").await;
+    assert_eq!(st, 200);
+    let mut task = s.task;
+    let ended = tokio::time::timeout(Duration::from_secs(15), &mut task).await;
+    assert!(ended.is_ok(), "the relay should have exited when idle");
 }

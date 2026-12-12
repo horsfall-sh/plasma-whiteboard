@@ -28,6 +28,7 @@ async fn main() -> std::io::Result<()> {
         catch_up_min: wb_relay::CATCH_UP_MIN,
         catch_up_rate: wb_relay::CATCH_UP_RATE,
         local_key: None,
+        idle_exit: None,
     };
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     eprintln!(
