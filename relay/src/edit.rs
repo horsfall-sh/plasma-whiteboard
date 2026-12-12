@@ -41,6 +41,7 @@ pub struct Plan {
     pub said: Value,
 }
 
+#[derive(Clone)]
 struct E {
     orig: Option<String>,
     old: Option<String>,
@@ -159,6 +160,8 @@ struct Ctx {
     k: usize,
     /// Arrows to route once every shape is in place: (item, `straight` or `elbow`).
     routes: Vec<(usize, String)>,
+    /// Z-order changes to apply last: (items, `front|back|forward|backward`).
+    orders: Vec<(Vec<usize>, String)>,
     /// The board's auto-contrast setting: a fill or opacity change stores a label colour.
     auto: bool,
 }
@@ -348,6 +351,17 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                     }
                 }
             }
+        }
+        "order" => {
+            let to = o.get("to").and_then(Value::as_str).unwrap_or("");
+            if !matches!(to, "front" | "back" | "forward" | "backward") {
+                return Err("order: to is front, back, forward or backward".into());
+            }
+            let mut is = Vec::new();
+            for id in ids_of(o)? {
+                is.push(c.find(&id)?);
+            }
+            c.orders.push((is, to.to_string()));
         }
         "move" => {
             let (dx, dy) = (num(o, "dx")?.unwrap_or(0.0), num(o, "dy")?.unwrap_or(0.0));
@@ -608,6 +622,50 @@ fn reroute(c: &mut Ctx) {
     }
 }
 
+/// Reorder the stack: items are drawn in the order they are stored, so an item moves by being
+/// stored again after the ones it now sits in front of. Arrows follow their shapes' layer, and
+/// frames stay behind everything whatever the order says.
+fn apply_orders(c: &mut Ctx) {
+    for (sel, to) in std::mem::take(&mut c.orders) {
+        let live: Vec<usize> = (0..c.es.len()).filter(|&i| !c.es[i].dead).collect();
+        let picked = |i: &usize| sel.contains(i);
+        let mut order = live.clone();
+        match to.as_str() {
+            "front" => {
+                order.sort_by_key(|i| picked(i));
+            }
+            "back" => {
+                order.sort_by_key(|i| !picked(i));
+            }
+            "forward" => {
+                for k in (0..order.len().saturating_sub(1)).rev() {
+                    if picked(&order[k]) && !picked(&order[k + 1]) {
+                        order.swap(k, k + 1);
+                    }
+                }
+            }
+            _ => {
+                for k in 1..order.len() {
+                    if picked(&order[k]) && !picked(&order[k - 1]) {
+                        order.swap(k, k - 1);
+                    }
+                }
+            }
+        }
+        let Some(first) = (0..live.len()).find(|&k| order[k] != live[k]) else {
+            continue;
+        };
+        let moved: Vec<E> = order.iter().map(|&i| c.es[i].clone()).collect();
+        for (k, e) in moved.into_iter().enumerate() {
+            c.es[live[k]] = e;
+        }
+        // everything from the first change on is stored again, in the new order
+        for &i in &live[first..] {
+            c.es[i].dirty = true;
+        }
+    }
+}
+
 /// Plan the edit. `items` are the agent's own live items; `ops` the call's list; `nonce` makes
 /// the new ids; `last` is what its previous edit did (for `undo`).
 pub fn plan(
@@ -638,6 +696,7 @@ pub fn plan(
         nonce: nonce.to_string(),
         k: 0,
         routes: Vec::new(),
+        orders: Vec::new(),
         auto,
     };
     let undoing = ops.len() == 1 && ops[0].get("op").and_then(Value::as_str) == Some("undo");
@@ -672,6 +731,7 @@ pub fn plan(
             one(&mut c, o).map_err(|e| format!("op {}: {e}", n + 1))?;
         }
         reroute(&mut c);
+        apply_orders(&mut c);
     }
     let mut undo = Vec::new();
     let mut frames = Vec::new();
@@ -790,6 +850,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn order_moves_items_in_the_stack_and_stores_them_again_in_that_order() {
+        let ids = |p: &Plan| -> Vec<String> {
+            p.frames
+                .iter()
+                .map(|f| f["sh"]["n"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+        let base = json!([
+            {"op":"add_shape","name":"a","x":0.1,"y":0.1},
+            {"op":"add_shape","name":"b","x":0.3,"y":0.1},
+            {"op":"add_shape","name":"c","x":0.5,"y":0.1}]);
+        let items = {
+            let p = run(base).unwrap();
+            p.frames
+                .iter()
+                .map(|f| Item {
+                    id: f["id"].as_str().unwrap().into(),
+                    json: f.to_string(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let go = |to: &str, id: &str| {
+            plan(
+                &items,
+                &json!([{"op":"order","id":id,"to":to}]),
+                "z",
+                &Last::default(),
+                true,
+            )
+        };
+        let a = items[0].id.clone();
+        let c = items[2].id.clone();
+        assert_eq!(ids(&go("front", &a).unwrap()), ["b", "c", "a"]);
+        assert_eq!(ids(&go("back", &c).unwrap()), ["c", "a", "b"]);
+        assert_eq!(ids(&go("forward", &a).unwrap()), ["b", "a", "c"]);
+        assert!(
+            go("front", &c).is_err(),
+            "already in front: nothing changed"
+        );
+        assert!(go("sideways", &a).is_err());
     }
 
     #[test]

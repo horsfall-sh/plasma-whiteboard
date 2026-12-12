@@ -494,6 +494,25 @@ fn two(touches: &IndexMap<i32, (f64, f64)>, rect: (f64, f64)) -> (f64, f64, f64)
     )
 }
 
+/// What a right-click is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ctx {
+    Canvas,
+    Shape,
+    Line,
+    Multi,
+}
+
+fn is_frame(s: &Item) -> bool {
+    matches!(
+        s.sh,
+        Some(Shape::Box {
+            kind: shape::BoxKind::Frame,
+            ..
+        })
+    )
+}
+
 impl Input {
     /// `addPoint`.
     fn add_point(&mut self, h: &mut impl Host, e: &Ptr, rect: (f64, f64)) {
@@ -1220,6 +1239,7 @@ impl Input {
         }
         let colour = |v: &str| shape::rgb(v).map(|_| v.to_ascii_lowercase());
         let size = |v: &str| match v {
+            "XS" => Some(0.010),
             "S" => Some(0.014),
             "M" => Some(0.018),
             "L" => Some(0.026),
@@ -1246,6 +1266,18 @@ impl Input {
                 }
                 "tc" => n.st.tc = colour(val),
                 "fs" => n.st.fs = size(val),
+                "ta" => {
+                    if let Some(a) = shape::Align::from_key(val) {
+                        n.st.ta = Some(a);
+                    }
+                }
+                "heads" if liney => {
+                    if let (Some(hd), Some(Shape::Line { h: lh, .. })) =
+                        (shape::Heads::from_key(val), n.sh.as_mut())
+                    {
+                        *lh = hd;
+                    }
+                }
                 "o" => {
                     n.st.o = val
                         .parse::<f64>()
@@ -1283,7 +1315,7 @@ impl Input {
                         .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
                         .map(|(c, _)| c.to_string());
             }
-            if n.c != it.c || n.w != it.w || n.st != it.st {
+            if n.c != it.c || n.w != it.w || n.st != it.st || n.sh != it.sh {
                 n.id = h.new_id();
                 n.q = None;
                 old.push(it);
@@ -1294,6 +1326,156 @@ impl Input {
             return false;
         }
         self.replace_sel(h, old, new);
+        self.sel_redraw(h);
+        true
+    }
+
+    /// What a right-click or long-press at `(x, y)` is on. An item that is not selected yet
+    /// becomes the selection (its whole group with it); a click on empty canvas leaves the
+    /// selection alone.
+    pub fn ctx_show_kind(&mut self, h: &mut impl Host, x: f64, y: f64) -> Ctx {
+        self.ctx_open(h, x, y)
+    }
+
+    pub fn ctx_open(&mut self, h: &mut impl Host, x: f64, y: f64) -> Ctx {
+        if viewer(&h.pen()) {
+            return Ctx::Canvas;
+        }
+        if let Some(it) = Self::pick(h, x, y) {
+            if !self.sel.contains(&it.id) {
+                let u = unit_of(&it, &self.group_path).unwrap_or_else(|| it.id.clone());
+                self.sel = Self::members(h, &u);
+                self.show_sel(h, Overlay::default());
+            }
+        }
+        let items = self.sel_items(h);
+        match items.as_slice() {
+            [] => Ctx::Canvas,
+            [one] if matches!(one.sh, Some(Shape::Line { .. })) => Ctx::Line,
+            [one] if matches!(one.sh, Some(Shape::Box { .. })) => Ctx::Shape,
+            _ if items
+                .iter()
+                .all(|i| matches!(i.sh, Some(Shape::Line { .. }))) =>
+            {
+                Ctx::Line
+            }
+            _ if items.len() == 2
+                && items.iter().any(|i| i.txt.is_some())
+                && items
+                    .iter()
+                    .any(|i| matches!(i.sh, Some(Shape::Box { .. }))) =>
+            {
+                Ctx::Shape
+            }
+            _ => Ctx::Multi,
+        }
+    }
+
+    /// Select everything of mine that is on the board and not hidden.
+    pub fn select_all(&mut self, h: &mut impl Host) {
+        let me = h.pen().me;
+        self.sel = h
+            .board()
+            .strokes
+            .iter()
+            .filter(|s| s.l == me && me.is_some() && s.eraser().is_none() && !is_frame(s))
+            .map(|s| s.id.clone())
+            .collect();
+        self.show_sel(h, Overlay::default());
+    }
+
+    /// Copy and paste the selection in one go (Duplicate).
+    pub fn duplicate(&mut self, h: &mut impl Host) {
+        self.copy_sel(h);
+        self.paste(h);
+    }
+
+    /// A new box of kind `kind` centred on `(x, y)`, in the pen's colour, selected.
+    pub fn add_box_at(&mut self, h: &mut impl Host, kind: BoxKind, x: f64, y: f64) {
+        let pen = h.pen();
+        if pen.me.is_none() || viewer(&pen) || self.gest.is_some() {
+            return;
+        }
+        let (hw, hh) = (0.06, 0.035);
+        let pt = |x: f64, y: f64| [r5(x), r5(y), 0.5];
+        let pts = [pt(x - hw, y - hh), pt(x + hw, y + hh)].concat();
+        let n = kind.node_name(&h.new_id());
+        let w = h.view().pen_w(pen.width);
+        let c = pen.color.clone().unwrap_or_default();
+        let id = self.commit(
+            h,
+            c,
+            w,
+            pts,
+            Shape::Box {
+                kind,
+                fill: pen.fill,
+                n,
+            },
+        );
+        self.pick_drawn(h, id);
+    }
+
+    /// Bring to front, bring forward, send backward or send to back (`to`: `front`, `forward`,
+    /// `backward`, `back`) for my selected items. The stack is the order items were stored in,
+    /// so an item moves by being stored again after the ones it now sits in front of: the
+    /// tail of my stack from the first change on is re-stored in its new order, as one edit.
+    /// Frames stay behind everything. Returns whether the order changed.
+    pub fn order_sel(&mut self, h: &mut impl Host, to: &str) -> bool {
+        let me = h.pen().me;
+        if self.gest.is_some() || viewer(&h.pen()) || me.is_none() {
+            return false;
+        }
+        let mut mine: Vec<Item> = h
+            .board()
+            .strokes
+            .iter()
+            .filter(|s| s.l == me && !is_frame(s))
+            .cloned()
+            .collect();
+        mine.sort_by(crate::model::by_q);
+        let picked = |s: &Item| self.sel.contains(&s.id);
+        let before: Vec<String> = mine.iter().map(|s| s.id.clone()).collect();
+        match to {
+            "front" => mine.sort_by_key(|s| picked(s)),
+            "back" => mine.sort_by_key(|s| !picked(s)),
+            "forward" => {
+                for k in (0..mine.len().saturating_sub(1)).rev() {
+                    if picked(&mine[k]) && !picked(&mine[k + 1]) {
+                        mine.swap(k, k + 1);
+                    }
+                }
+            }
+            "backward" => {
+                for k in 1..mine.len() {
+                    if picked(&mine[k]) && !picked(&mine[k - 1]) {
+                        mine.swap(k, k - 1);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        let Some(first) = (0..mine.len()).find(|&k| mine[k].id != before[k]) else {
+            return false;
+        };
+        let old: Vec<Item> = mine[first..].to_vec();
+        let mut sel = Vec::new();
+        let new: Vec<Item> = old
+            .iter()
+            .map(|it| {
+                let mut n = it.clone();
+                n.id = h.new_id();
+                n.q = None;
+                if picked(it) {
+                    sel.push(n.id.clone());
+                }
+                n
+            })
+            .collect();
+        // the old items are stored in the order they sit in now; the edit wants them as they were
+        let old_by_board: Vec<Item> = old;
+        self.edit(h, old_by_board, new);
+        self.sel = sel;
         self.sel_redraw(h);
         true
     }
@@ -4977,6 +5159,38 @@ mod tests {
         h.text = "hello".into();
         i.close_editor(h, true);
         (a.0, a.1)
+    }
+
+    #[test]
+    fn order_sel_restores_my_items_in_the_new_stack_order_and_keeps_the_selection() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        three_boxes_and_a_line(&mut h, &mut i);
+        let boxes = |h: &Rec| {
+            let mut v: Vec<&Item> = h
+                .board
+                .strokes
+                .iter()
+                .filter(|s| matches!(s.sh, Some(Shape::Box { .. })))
+                .collect();
+            v.sort_by(|a, b| crate::model::by_q(a, b));
+            v.iter().map(|s| s.pts[0]).collect::<Vec<f64>>()
+        };
+        let x0 = boxes(&h);
+        let first = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| matches!(s.sh, Some(Shape::Box { .. })) && s.pts[0] == x0[0])
+            .unwrap()
+            .id
+            .clone();
+        i.sel = vec![first];
+        assert!(i.order_sel(&mut h, "front"));
+        assert_eq!(boxes(&h).last(), Some(&x0[0]));
+        assert_eq!(i.sel.len(), 1);
+        assert!(!i.order_sel(&mut h, "front"), "already in front");
+        assert!(i.order_sel(&mut h, "back"));
+        assert_eq!(boxes(&h)[0], x0[0]);
     }
 
     #[test]

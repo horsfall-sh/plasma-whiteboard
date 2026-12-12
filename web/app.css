@@ -329,3 +329,21 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 #styleMenu .sw-row button { min-height: 30px; min-width: 30px; padding: 0 8px; justify-content: center; }
 #styleMenu .sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw); border: 2px solid #4b5563; border-radius: 50%; }
 #styleMenu .sw[data-val="none"] { background: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%); }
+
+/* ---- the right-click menu ---- */
+.ctx { min-width: 190px; max-height: calc(100vh - 16px); overflow-y: auto; z-index: 6; }
+.ctx .head { padding: 6px 8px 2px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: #9aa3ad; }
+.ctx hr { border: 0; border-top: 1px solid #3a3f47; margin: 3px 0; width: 100%; }
+.ctx .sw-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 6px; }
+.ctx .sw-row button { min-height: 28px; min-width: 28px; padding: 0 6px; justify-content: center; }
+.ctx .sw-row button.sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw); border: 2px solid #4b5563; border-radius: 50%; }
+.ctx .sw-row button.sw[data-act="fill:none"] { background: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%); }
+.ctx .sw-row { max-width: 260px; }
+.ctx button[role="menuitemcheckbox"]::before, .ctx button[role="menuitemradio"]::before {
+  content: "\2610"; width: 1em; flex: none;
+}
+.ctx button[role="menuitemcheckbox"][aria-checked="true"]::before { content: "\2611"; }
+.ctx button[role="menuitemradio"]::before { content: "\25CB"; }
+.ctx button[role="menuitemradio"][aria-checked="true"]::before { content: "\25C9"; }
+.ctx button:focus-visible { outline-offset: -2px; }
+.ctx .kbd { margin-left: auto; padding-left: 16px; color: #9aa3ad; font-size: 11px; }

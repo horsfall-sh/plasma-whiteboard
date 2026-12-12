@@ -27,8 +27,8 @@ use wasm_bindgen::JsCast;
 use web_sys::{
     AddEventListenerOptions, Blob, BlobPropertyBag, CanvasRenderingContext2d, Document, Element,
     Event, EventTarget, HtmlAnchorElement, HtmlButtonElement, HtmlCanvasElement, HtmlElement,
-    HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, MessageEvent, PointerEvent, RequestInit,
-    Response, Storage, StorageEvent, Url, WebSocket, WheelEvent, Window,
+    HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, MessageEvent, MouseEvent, PointerEvent,
+    RequestInit, Response, Storage, StorageEvent, Url, WebSocket, WheelEvent, Window,
 };
 
 use crate::ask::{ask_key, Answer, AskKey, ShareGate};
@@ -512,6 +512,8 @@ pub struct Page {
     ping_loop: bool,
 
     toast_undo: Option<Out>,
+    /// Where the right-click menu was opened, in board units.
+    ctx_at: (f64, f64),
     /// When the bin was first pressed (`now()` ms): a second press within [`CRUMPLE_CONFIRM_MS`]
     /// crumples the board.
     crumple_armed: Option<f64>,
@@ -662,6 +664,7 @@ impl Page {
             nudge_timer: 0,
             ping_loop: false,
             toast_undo: None,
+            ctx_at: (0.0, 0.0),
             crumple_armed: None,
             toast_timer: 0,
             view_timer: 0,
@@ -3126,6 +3129,86 @@ impl App {
         page.out(Out::Crumple);
     }
 
+    /// Open the right-click menu at window point `(cx, cy)`.
+    fn ctx_show(&mut self, cx: f64, cy: f64) {
+        let App { inp, page, .. } = self;
+        if !page.edit || page.not_connected() {
+            return;
+        }
+        if inp.editor.is_some() {
+            return;
+        }
+        let (bx, by) = page.view.board_point(cx, cy);
+        let kind = inp.ctx_show_kind(page, bx, by);
+        page.ctx_at = (bx, by);
+        let Some(m) = html("ctxMenu") else { return };
+        clear(&m);
+        for ent in ctx_entries(kind, page.grid != Grid::Board) {
+            m.append_child(&ent.node()).ok();
+        }
+        page.open_menu(None);
+        m.set_hidden(false);
+        let (vw, vh) = (page.view.vw, page.view.vh);
+        let (mw, mh) = (m.offset_width() as f64, m.offset_height() as f64);
+        // flip to stay on screen
+        let left = if cx + mw > vw - 4.0 {
+            (cx - mw).max(4.0)
+        } else {
+            cx
+        };
+        let top = if cy + mh > vh - 4.0 {
+            (cy - mh).max(4.0)
+        } else {
+            cy
+        };
+        css(&m, "left", &format!("{left}px"));
+        css(&m, "top", &format!("{top}px"));
+        if let Some(b) = m
+            .query_selector("button")
+            .ok()
+            .flatten()
+            .and_then(|b| b.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = b.focus();
+        }
+    }
+
+    /// A choice in the right-click menu.
+    fn ctx_act(&mut self, act: &str) {
+        let App { inp, page, .. } = self;
+        let (key, val) = act.split_once(':').unwrap_or((act, ""));
+        match key {
+            "order" => {
+                inp.order_sel(page, val);
+            }
+            "delete" => inp.delete_sel(page),
+            "copy" => inp.copy_sel(page),
+            "paste" => inp.paste(page),
+            "dup" => inp.duplicate(page),
+            "selall" => inp.select_all(page),
+            "bold" | "italic" => inp.text_style(page, key == "bold"),
+            "grid" => {
+                page.grid = if page.grid == Grid::Board {
+                    Grid::Show
+                } else {
+                    Grid::Board
+                };
+                page.place_paper();
+            }
+            "fit" => self.zoom_home(),
+            "add" => {
+                if let Some(k) = BoxKind::from_key(val) {
+                    let (x, y) = page.ctx_at;
+                    inp.add_box_at(page, k, x, y);
+                }
+            }
+            _ => {
+                inp.restyle_sel(page, key, val);
+            }
+        }
+        self.page.mark_tools();
+    }
+
     fn zoom_step(&mut self, f: f64) {
         let p = &mut self.page;
         let (cx, cy) = (p.view.vw / 2.0, p.view.vh / 2.0);
@@ -3669,7 +3752,15 @@ fn wire(page: &Page) {
             });
         });
     }
-    listen(live, "contextmenu", |e| e.prevent_default());
+    listen(live, "contextmenu", |e| {
+        e.prevent_default();
+        let Some(m) = e.dyn_ref::<MouseEvent>() else {
+            return;
+        };
+        let (x, y) = (m.client_x() as f64, m.client_y() as f64);
+        with(|a| a.ctx_show(x, y));
+    });
+    wire_ctx();
 
     // the wheel and Safari's pinch
     listen_active(&w, "wheel", |e| {
@@ -4509,4 +4600,279 @@ pub fn start() {
     APP.with(|a| *a.borrow_mut() = Some(app));
     lag_start();
     with(|a| a.boot());
+}
+
+// ---- the right-click menu -------------------------------------------------------------
+
+/// One entry of the right-click menu.
+enum Ent {
+    Head(&'static str),
+    Sep,
+    /// A row of small buttons: (label or colour, act, title).
+    Row(Vec<(String, String, String)>, bool),
+    Item(String, String, Option<bool>),
+}
+
+impl Ent {
+    fn node(&self) -> HtmlElement {
+        match self {
+            Ent::Head(t) => el("div", Some("head"), Some(t)),
+            Ent::Sep => el("hr", None, None),
+            Ent::Row(items, swatch) => {
+                let r = el("div", Some("sw-row"), None);
+                attr(&r, "role", "group");
+                for (label, act, title) in items {
+                    let b = button(if *swatch { "" } else { label });
+                    attr(&b, "role", "menuitem");
+                    attr(&b, "data-act", act);
+                    attr(&b, "title", title);
+                    attr(&b, "aria-label", title);
+                    if *swatch {
+                        b.set_class_name("sw");
+                        css(&b, "--sw", label);
+                    }
+                    let _ = r.append_child(&b);
+                }
+                r
+            }
+            Ent::Item(label, act, checked) => {
+                let b = button(label);
+                attr(&b, "data-act", act);
+                match checked {
+                    Some(c) => {
+                        attr(&b, "role", "menuitemcheckbox");
+                        attr(&b, "aria-checked", if *c { "true" } else { "false" });
+                    }
+                    None => attr(&b, "role", "menuitem"),
+                }
+                b
+            }
+        }
+    }
+}
+
+const CTX_COLOURS: [(&str, &str); 8] = [
+    ("#1f2937", "ink"),
+    ("#2563eb", "blue"),
+    ("#16a34a", "green"),
+    ("#f59e0b", "amber"),
+    ("#dc2626", "red"),
+    ("#7c3aed", "purple"),
+    ("#0d9488", "teal"),
+    ("#6b7280", "grey"),
+];
+const CTX_FILLS: [(&str, &str); 8] = [
+    ("#dbeafe", "light blue"),
+    ("#dcfce7", "light green"),
+    ("#fef3c7", "light amber"),
+    ("#fee2e2", "light red"),
+    ("#ede9fe", "light purple"),
+    ("#ccfbf1", "light teal"),
+    ("#f3f4f6", "light grey"),
+    ("#ffffff", "white"),
+];
+
+fn ctx_row(key: &str, cols: &[(&str, &str)]) -> Ent {
+    Ent::Row(
+        cols.iter()
+            .map(|(c, n)| (c.to_string(), format!("{key}:{c}"), n.to_string()))
+            .collect(),
+        true,
+    )
+}
+
+fn ctx_texts(key: &str, items: &[(&str, &str)]) -> Ent {
+    Ent::Row(
+        items
+            .iter()
+            .map(|(l, v)| (l.to_string(), format!("{key}:{v}"), l.to_string()))
+            .collect(),
+        false,
+    )
+}
+
+fn ctx_order() -> Vec<Ent> {
+    vec![
+        Ent::Sep,
+        Ent::Item("Bring to front".into(), "order:front".into(), None),
+        Ent::Item("Bring forward".into(), "order:forward".into(), None),
+        Ent::Item("Send backward".into(), "order:backward".into(), None),
+        Ent::Item("Send to back".into(), "order:back".into(), None),
+    ]
+}
+
+fn ctx_tail() -> Vec<Ent> {
+    vec![
+        Ent::Sep,
+        Ent::Item("Duplicate".into(), "dup".into(), None),
+        Ent::Item("Copy".into(), "copy".into(), None),
+        Ent::Item("Delete".into(), "delete".into(), None),
+    ]
+}
+
+/// The entries for what the click was on.
+fn ctx_entries(kind: input::Ctx, grid_on: bool) -> Vec<Ent> {
+    use input::Ctx;
+    let mut v = Vec::new();
+    match kind {
+        Ctx::Canvas => {
+            v.push(Ent::Item("Paste".into(), "paste".into(), None));
+            v.push(Ent::Item("Select all".into(), "selall".into(), None));
+            v.push(Ent::Sep);
+            v.push(Ent::Head("Add shape here"));
+            v.push(ctx_texts(
+                "add",
+                &[
+                    ("Box", "rect"),
+                    ("Circle", "ellipse"),
+                    ("Diamond", "diamond"),
+                    ("Triangle", "tri"),
+                    ("Cylinder", "cyl"),
+                    ("Hexagon", "hex"),
+                    ("Document", "doc"),
+                ],
+            ));
+            v.push(Ent::Sep);
+            v.push(Ent::Item("Grid".into(), "grid".into(), Some(grid_on)));
+            v.push(Ent::Item("Zoom to fit".into(), "fit".into(), None));
+        }
+        Ctx::Shape | Ctx::Multi => {
+            if kind == Ctx::Shape {
+                v.push(Ent::Head("Fill"));
+                v.push(Ent::Row(
+                    std::iter::once((
+                        "transparent".to_string(),
+                        "fill:none".to_string(),
+                        "no fill".to_string(),
+                    ))
+                    .chain(
+                        CTX_FILLS
+                            .iter()
+                            .map(|(c, n)| (c.to_string(), format!("fill:{c}"), n.to_string())),
+                    )
+                    .collect(),
+                    true,
+                ));
+            }
+            v.push(Ent::Head("Outline"));
+            v.push(ctx_row("stroke", &CTX_COLOURS));
+            v.push(ctx_texts(
+                "dash",
+                &[("Solid", "solid"), ("Dashed", "dash"), ("Dotted", "dot")],
+            ));
+            v.push(Ent::Head("Text"));
+            v.push(ctx_texts(
+                "fs",
+                &[
+                    ("XS", "XS"),
+                    ("S", "S"),
+                    ("M", "M"),
+                    ("L", "L"),
+                    ("XL", "XL"),
+                ],
+            ));
+            v.push(Ent::Row(
+                vec![
+                    ("B".into(), "bold".into(), "Bold".into()),
+                    ("I".into(), "italic".into(), "Italic".into()),
+                    ("Left".into(), "ta:l".into(), "Align left".into()),
+                    ("Centre".into(), "ta:c".into(), "Align centre".into()),
+                    ("Right".into(), "ta:r".into(), "Align right".into()),
+                ],
+                false,
+            ));
+            v.push(ctx_row("tc", &CTX_COLOURS));
+            v.push(Ent::Head("Corners"));
+            v.push(ctx_texts("rr", &[("Square", "0"), ("Round", "0.25")]));
+            v.extend(ctx_order());
+            v.extend(ctx_tail());
+        }
+        Ctx::Line => {
+            v.push(Ent::Head("Colour"));
+            v.push(ctx_row("stroke", &CTX_COLOURS));
+            v.push(Ent::Head("Line"));
+            v.push(ctx_texts(
+                "dash",
+                &[("Solid", "solid"), ("Dashed", "dash"), ("Dotted", "dot")],
+            ));
+            v.push(ctx_texts(
+                "width",
+                &[("Thin", "0.002"), ("Medium", "0.004"), ("Thick", "0.009")],
+            ));
+            v.push(Ent::Head("Arrowheads"));
+            v.push(ctx_texts(
+                "heads",
+                &[
+                    ("None", "none"),
+                    ("End", "end"),
+                    ("Start", "start"),
+                    ("Both", "both"),
+                ],
+            ));
+            v.extend(ctx_order());
+            v.extend(ctx_tail());
+        }
+    }
+    v
+}
+
+fn wire_ctx() {
+    listen_id("ctxMenu", "click", |e| {
+        let Some(b) = closest(&e, "button[data-act]") else {
+            return;
+        };
+        let Some(act) = b.get_attribute("data-act") else {
+            return;
+        };
+        with(|a| {
+            // a choice that restyles keeps the menu out of the way
+            set_hidden("ctxMenu", true);
+            a.ctx_act(&act);
+        });
+    });
+    listen_id("ctxMenu", "keydown", |e| {
+        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+            return;
+        };
+        let key = k.key();
+        if key == "Escape" {
+            e.stop_propagation();
+            e.prevent_default();
+            set_hidden("ctxMenu", true);
+            return;
+        }
+        let Some(m) = html("ctxMenu") else { return };
+        let Ok(list) = m.query_selector_all("button") else {
+            return;
+        };
+        let items: Vec<HtmlElement> = (0..list.length())
+            .filter_map(|i| list.item(i).and_then(|n| n.dyn_into().ok()))
+            .collect();
+        let cur = doc()
+            .active_element()
+            .and_then(|a| items.iter().position(|b| b.is_same_node(Some(&a))));
+        let n = items.len();
+        if n == 0 {
+            return;
+        }
+        let next = match key.as_str() {
+            "ArrowDown" | "ArrowRight" => cur.map_or(0, |i| (i + 1) % n),
+            "ArrowUp" | "ArrowLeft" => cur.map_or(n - 1, |i| (i + n - 1) % n),
+            "Home" => 0,
+            "End" => n - 1,
+            "Tab" => {
+                set_hidden("ctxMenu", true);
+                return;
+            }
+            _ => return,
+        };
+        e.prevent_default();
+        let _ = items[next].focus();
+    });
+    // an outside click closes it
+    listen(&win(), "pointerdown", |e| {
+        if closest(&e, "#ctxMenu").is_none() {
+            set_hidden("ctxMenu", true);
+        }
+    });
 }
