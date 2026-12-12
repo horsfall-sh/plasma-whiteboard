@@ -171,8 +171,21 @@ fn mark_pan(inp: &Input, page: &Page) {
     toggle(&page.d.body, "panning", inp.drag.is_some());
 }
 
+/// The room kept above the page for the toolbar on a narrow window.
+const TOP_INSET_PX: f64 = 56.0;
+
 fn toggle(e: &Element, class: &str, on: bool) {
     let _ = e.class_list().toggle_with_force(class, on);
+}
+
+/// A-249 v0.5.13: on a narrow screen the `...` button opens and closes the folded tools
+/// (CSS: `#bar.open .more`).
+fn toggle_more_tools() {
+    if let (Some(bar), Some(btn)) = (html("bar"), html("moreBtn")) {
+        let open = !bar.class_list().contains("open");
+        toggle(&bar, "open", open);
+        attr(&btn, "aria-expanded", if open { "true" } else { "false" });
+    }
 }
 
 fn attr(e: &Element, name: &str, value: &str) {
@@ -3101,7 +3114,14 @@ impl App {
     }
 
     fn zoom_home(&mut self) {
-        let changed = self.page.view.zoom_home();
+        let mut changed = self.page.view.zoom_home();
+        // A-249 v0.5.13: on a narrow window the toolbar wraps over the top, so the home view
+        // leaves a 56 px inset above the page.
+        let v = &mut self.page.view;
+        if v.vw <= 760.0 {
+            let (z, x, y) = (v.zoom, v.pan_x, v.pan_y - TOP_INSET_PX / (v.bw * v.zoom));
+            changed |= v.set(z, x, y);
+        }
         self.page.view_moved(changed, true);
     }
 
@@ -3201,6 +3221,7 @@ impl App {
             "shelfBtn" => self.page.toggle_panel("shelfPanel"),
             "layersBtn" => self.page.toggle_panel("layersPanel"),
             "shareBtn" => self.page.toggle_panel("sharePanel"),
+            "moreBtn" => toggle_more_tools(),
             "zoomIn" => self.zoom_step(1.5),
             "zoomOut" => self.zoom_step(1.0 / 1.5),
             "zoomReset" => self.zoom_home(),

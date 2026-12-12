@@ -204,10 +204,15 @@ body.edit.bucket #live { cursor: cell; }
 #shelfList .who { flex: 1; min-width: 0; }
 #shelfList .who small { display: block; color: #9aa3ad; }
 
-/* ---- narrow screens: one row of tools that scrolls sideways ---- */
+/* ---- narrow screens: core tools wrap in view, the rest fold behind the ... button (A-249 v0.5.13) ---- */
+#moreBtn { display: none; }
 @media (max-width: 760px) {
-  #bar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior: contain; touch-action: pan-x; scrollbar-width: none; }
-  #bar::-webkit-scrollbar { display: none; }
+  #bar { flex-wrap: wrap; }
+  #moreBtn { display: inline-block; }
+  #bar .more { display: none !important; }
+  #bar.open .more:not(.tools):not([hidden]),
+  body.edit #bar.open .more.tools:not([hidden]) { display: inline-block !important; }
+  body.local #bar.open #pingBtn { display: none !important; }
   #bar button, #bar .sep { flex: none; }
 }
 

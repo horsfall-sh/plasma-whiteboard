@@ -69,6 +69,11 @@ fn buttons(s: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The button's class without the `more` fold marker (A-249 v0.5.13).
+fn base_class(b: &str) -> Option<&str> {
+    attr(b, "class").map(|c| c.strip_suffix(" more").unwrap_or(c))
+}
+
 fn attr<'a>(b: &'a str, name: &str) -> Option<&'a str> {
     let k = format!(" {name}=\"");
     let i = b.find(&k)? + k.len();
@@ -106,7 +111,7 @@ fn line_section_is_three_menu_buttons_side_by_side() {
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
         assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
         assert_eq!(
-            attr(b, "class"),
+            base_class(b),
             Some("tools"),
             "{btn} keeps the toolbar style"
         );
@@ -403,7 +408,7 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
             "{btn} starts with its options closed"
         );
         // the drawing tools are hidden from a viewer, who therefore has nothing to hold
-        assert_eq!(attr(b, "class"), Some("tools"), "{btn}");
+        assert_eq!(base_class(b), Some("tools"), "{btn}");
         // the colour menu holds a picker and a row of buttons, so it is a dialog
         let role = if m == "colorMenu" { "dialog" } else { "menu" };
         assert_eq!(attr(menu_tag(m), "role"), Some(role), "{m}");
@@ -562,7 +567,7 @@ fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
             "nothing is selected yet: {tag}"
         );
         assert_eq!(
-            attr(b, "class"),
+            base_class(b),
             Some("tools"),
             "it fades with the other tools while drawing"
         );
@@ -629,7 +634,7 @@ fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
         "the button shows the colour in use: {b}"
     );
     assert_eq!(
-        attr(b, "class"),
+        base_class(b),
         Some("tools"),
         "it fades with the other tools while drawing"
     );
@@ -766,4 +771,51 @@ fn an_open_menu_hides_the_page_turn_buttons() {
     // set_hidden on the edge buttons must not be the only thing hiding them: the hidden attribute is
     // the page-edge logic, so the rule uses a class, not [hidden]
     assert!(!rule.contains("[hidden]"));
+}
+
+/// A-249 v0.5.13: on a narrow screen the bar wraps and never clips; only the core tools show,
+/// the rest fold behind `#moreBtn`. Reads markup and CSS text, not a rendered page.
+#[test]
+fn a_narrow_bar_shows_the_core_tools_and_folds_the_rest_behind_more() {
+    let core = [
+        "colorBtn",
+        "penBtn",
+        "textBtn",
+        "shapeBtn",
+        "dashBtn",
+        "routeBtn",
+        "selectBtn",
+        "undo",
+        "zoomReset",
+    ];
+    for b in buttons(bar()) {
+        let id = attr(b, "id").unwrap();
+        let more = attr(b, "class").is_some_and(|c| c.split(' ').any(|w| w == "more"));
+        if id == "moreBtn" || core.contains(&id) {
+            assert!(!more, "{id} must stay in view");
+        } else {
+            assert!(more, "{id} must fold behind the ... button");
+        }
+    }
+    for id in core {
+        assert!(bar_ids().contains(&id), "{id} is not on the bar");
+    }
+    let more = bar_button("moreBtn");
+    assert!(
+        !attr(more, "class").unwrap_or("").contains("tools"),
+        "viewers get the button too"
+    );
+    assert_eq!(attr(more, "aria-label"), Some("More tools"));
+    assert_eq!(attr(more, "aria-expanded"), Some("false"));
+    // the folding rule: wrap, hide, show when open, and never scroll sideways
+    let media = CSS
+        .find("@media (max-width: 760px) {\n  #bar { flex-wrap: wrap; }")
+        .expect("the narrow rule");
+    let rule = &CSS[media..];
+    assert!(rule.contains("#bar .more { display: none !important; }"));
+    assert!(rule.contains("#bar.open .more:not(.tools):not([hidden])"));
+    assert!(
+        !CSS.contains("overflow-x: auto; overscroll"),
+        "the bar must not scroll sideways"
+    );
 }

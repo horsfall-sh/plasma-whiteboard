@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.13 (A-249, the toolbar on a narrow phone)
+
+- At about 500 px wide the toolbar clipped after the fill button, so the eraser, undo, crumple, shelf, zoom, grid, layers and share were out of reach and a sideways swipe panned the canvas. Now the bar wraps and never scrolls sideways: the core tools (colour, pen, text, shapes, line style, line route, select, undo, zoom reset) stay in view and the rest fold behind a `...` button ("More tools", `aria-expanded`), which viewers get too.
+- Zoom-home on a narrow window leaves a 56 px inset above the page so the toolbar does not cover its top. The first view after load is unchanged.
+- A markup/CSS test checks the core list, the folding and the media rule. It reads text, not a rendered page: the look at 390 and 500 px is not verified here.
+- `RELEASE` and the About panel are 0.5.13.
+
 ## v0.5.12 (A-249, the grey tab beside a dropdown)
 
 - With a dropdown open on a phone, the page-turn buttons (`.pg`: 34x64 dark tabs at the edges and top centre) showed beside or behind it as a stray grey tab. Opening any menu now sets `menu-open` on the body, and `body.menu-open .pg` is hidden and takes no touch. Closing the menu brings them back.
