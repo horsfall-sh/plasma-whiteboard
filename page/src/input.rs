@@ -387,6 +387,17 @@ pub struct Editor {
     pub b: bool,
     pub i: bool,
     pub old: Option<Item>,
+    /// S2-2: a shape's own label is being edited in place: the shape, the inner text box
+    /// (board units) the editor is held to, and the smallest size it shrinks to.
+    pub label: Option<LabelEdit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabelEdit {
+    pub shape: Item,
+    pub area: [f64; 4],
+    pub floor: f64,
+    pub align: shape::Align,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1020,6 +1031,7 @@ impl Input {
             b: old.as_ref().map_or(pen.style.b, |o| o.st.b),
             i: old.as_ref().map_or(pen.style.i, |o| o.st.i),
             old,
+            label: None,
         };
         if let Some(o) = &ed.old {
             h.remove_stroke(&o.id); // shown in the box while it is edited
@@ -1039,6 +1051,16 @@ impl Input {
         let bind = self.box_bind.take();
         let txt = clean_text(&h.editor_text());
         h.editor_hide();
+        if let Some(le) = &ed.label {
+            // the shape comes back as it was; then the label is one ordinary edit of it
+            h.remove_stroke(&le.shape.id);
+            h.insert_stroke(le.shape.clone());
+            if save && le.shape.st.l.as_deref().unwrap_or("") != txt.as_str() {
+                self.sel = vec![le.shape.id.clone()];
+                self.restyle_sel(h, "l", &txt);
+            }
+            return;
+        }
         if let Some(old) = &ed.old {
             if !save
                 || (old.txt.as_deref() == Some(txt.as_str())
@@ -1282,6 +1304,14 @@ impl Input {
                     if let Some(c) = colour(val) {
                         n.c = c;
                     }
+                }
+                "l" => {
+                    let t = clean_text(val);
+                    n.st.l = if js_trim(&t).is_empty() {
+                        None
+                    } else {
+                        Some(t)
+                    };
                 }
                 "tc" => n.st.tc = colour(val),
                 "fs" => n.st.fs = size(val),
@@ -2103,7 +2133,10 @@ impl Input {
             let p = h.pen();
             (p.me, p.open)
         };
-        if me.is_none() || old.iter().any(|o| !own(open, me, o.l)) || (old.is_empty() && new.is_empty()) {
+        if me.is_none()
+            || old.iter().any(|o| !own(open, me, o.l))
+            || (old.is_empty() && new.is_empty())
+        {
             return;
         }
         let gone: Vec<String> = old.iter().map(|o| o.id.clone()).collect();
@@ -2552,7 +2585,7 @@ impl Input {
     /// A-247: open the text box of box `bx`. The text bound to the box is edited; else a new
     /// text starts centred in it, and is bound to the box when it is saved.
     fn box_text(&mut self, h: &mut impl Host, bx: &Item) {
-        let (Some(bb), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else {
+        let (Some(_), Some(Shape::Box { n, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else {
             return;
         };
         let (me, open) = {
@@ -2571,12 +2604,68 @@ impl Input {
             let [ax, ay] = [t.pts.first(), t.pts.get(1)].map(|v| v.copied().unwrap_or(0.0));
             self.open_editor(h, ax, ay, Some(t));
         } else {
-            let hh = h.pen().width * TEXT_SCALE * LINE_HEIGHT;
-            let x = (bb[0] + bb[2]) / 2.0 - hh;
-            let y = clamp((bb[1] + bb[3]) / 2.0 - hh / 2.0, WY, WY + WH - hh);
-            self.open_editor(h, x, y, None);
+            self.open_label_editor(h, bx);
         }
+    }
+
+    /// The old way to label a box: a separate text, bound to it. Kept for the tests of that
+    /// binding; the editor now writes the shape's own label.
+    #[cfg(test)]
+    fn bound_text_editor(&mut self, h: &mut impl Host, bx: &Item) {
+        let Some(bb) = shape::norm_box(&bx.pts) else {
+            return;
+        };
+        let hh = h.pen().width * TEXT_SCALE * LINE_HEIGHT;
+        let x = (bb[0] + bb[2]) / 2.0 - hh;
+        let y = clamp((bb[1] + bb[3]) / 2.0 - hh / 2.0, WY, WY + WH - hh);
+        self.open_editor(h, x, y, None);
         self.box_bind = Some(bx.clone());
+    }
+
+    /// S2-2: edit the label of box `bx` in place. The editor is held to the shape's inner text
+    /// box; the shape is shown without its label while it is open.
+    pub fn open_label_editor(&mut self, h: &mut impl Host, bx: &Item) {
+        let (Some(bb), Some(Shape::Box { kind, .. })) = (shape::norm_box(&bx.pts), &bx.sh) else {
+            return;
+        };
+        let bw = h.view().bw;
+        let area = crate::label::area(*kind, bb.map(|v| v * bw)).map(|v| v / bw);
+        let frame = *kind == shape::BoxKind::Frame;
+        let size = bx.st.fs.unwrap_or(if frame {
+            crate::label::FRAME_SIZE
+        } else {
+            crate::label::DEFAULT_SIZE
+        });
+        let ed = Editor {
+            x: area[0],
+            y: area[1],
+            c: bx.st.tc.clone().unwrap_or_else(|| bx.c.clone()),
+            w: size,
+            b: bx.st.b,
+            i: bx.st.i,
+            old: None,
+            label: Some(LabelEdit {
+                shape: bx.clone(),
+                area,
+                floor: if frame {
+                    size
+                } else {
+                    crate::label::FLOOR.min(size)
+                },
+                align: bx.st.ta.unwrap_or(if frame {
+                    shape::Align::Left
+                } else {
+                    shape::Align::Center
+                }),
+            }),
+        };
+        let text = bx.st.l.clone().unwrap_or_default();
+        let mut bare = bx.clone();
+        bare.st.l = None;
+        h.remove_stroke(&bx.id);
+        h.insert_stroke(bare);
+        h.editor_show(&ed, &text);
+        self.editor = Some(ed);
     }
 
     /// The box that text `t` is bound to, if it still is on the board and is mine.
@@ -2590,7 +2679,9 @@ impl Input {
             .strokes
             .iter()
             .rev()
-            .find(|s| own(open, me, s.l) && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str()))
+            .find(|s| {
+                own(open, me, s.l) && s.sh.as_ref().and_then(Shape::node) == Some(node.as_str())
+            })
             .cloned()
     }
 
@@ -3708,6 +3799,18 @@ pub fn editor_box(ed: &Editor, v: &View) -> (f64, f64, f64, f64) {
     let top = (ed.y - v.pan_y) * k;
     let width = 60f64.max((crate::view::WX + crate::view::WW - v.pan_x) * k - left - 2.0);
     (left, top, px, width)
+}
+
+/// S2-2: the inner text box of a label editor in CSS px: left, top, width, height.
+pub fn label_editor_box(le: &LabelEdit, v: &View) -> (f64, f64, f64, f64) {
+    let k = v.bw * v.zoom;
+    let [x0, y0, x1, y1] = le.area;
+    (
+        (x0 - v.pan_x) * k,
+        (y0 - v.pan_y) * k,
+        (x1 - x0) * k,
+        (y1 - y0) * k,
+    )
 }
 
 /// JavaScript's `\s` (WhiteSpace and LineTerminator), which `trim` also strips. Not Rust's
@@ -4874,6 +4977,7 @@ mod tests {
             b: false,
             i: false,
             old: None,
+            label: None,
         };
         let (l, t, px, w) = editor_box(&ed, &v);
         let k = v.bw * v.zoom;
@@ -5206,14 +5310,68 @@ mod tests {
         let (x, y) = three_boxes_and_a_line(h, i);
         let a = (x + 0.02, y + 0.09);
         click(h, i, a.0, a.1, false);
-        let p = at(h, a.0, a.1);
-        h.now += 100.0;
-        i.down(h, &p);
-        i.end(h, &p, true);
+        let bx = Input::pick(h, a.0, a.1).expect("box");
+        i.bound_text_editor(h, &bx);
         assert!(i.editor.is_some());
         h.text = "hello".into();
         i.close_editor(h, true);
         (a.0, a.1)
+    }
+
+    #[test]
+    fn a_double_click_on_a_shape_edits_its_label_in_its_inner_text_box_and_commits_one_edit() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        let a = (x + 0.02, y + 0.09);
+        click(&mut h, &mut i, a.0, a.1, false);
+        let p = at(&h, a.0, a.1);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        let ed = i.editor.clone().expect("editor");
+        let le = ed
+            .label
+            .clone()
+            .expect("a label editor, not a separate text");
+        let bb = shape::norm_box(&le.shape.pts).unwrap();
+        // inside the shape, never outside it
+        assert!(
+            le.area[0] >= bb[0] && le.area[2] <= bb[2],
+            "{:?} in {bb:?}",
+            le.area
+        );
+        assert!(le.area[1] >= bb[1] && le.area[3] <= bb[3]);
+        assert!(le.area[2] - le.area[0] > 0.0);
+        // while it is open the shape shows no label of its own
+        assert!(h.board.strokes.iter().all(|s| s.st.l.is_none()));
+        // Escape cancels: the shape is back as it was
+        i.close_editor(&mut h, false);
+        assert!(h.board.strokes.iter().any(|s| s.id == le.shape.id));
+        assert!(i.editor.is_none());
+        // again, and Enter commits
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert!(i.editor.as_ref().is_some_and(|e| e.label.is_some()));
+        h.text = "Hello there".into();
+        i.close_editor(&mut h, true);
+        let lab: Vec<&Item> = h
+            .board
+            .strokes
+            .iter()
+            .filter(|s| s.st.l.as_deref() == Some("Hello there"))
+            .collect();
+        assert_eq!(lab.len(), 1, "the shape carries its label");
+        assert!(
+            h.board.strokes.iter().all(|s| s.txt.is_none()),
+            "no separate text"
+        );
+        assert_eq!(
+            lab[0].sh.as_ref().and_then(Shape::node),
+            le.shape.sh.as_ref().and_then(Shape::node)
+        );
     }
 
     #[test]

@@ -1388,8 +1388,46 @@ impl Page {
 
     fn place_editor(&self) {
         let Some(ed) = &self.editor else { return };
-        let (left, top, px, width) = input::editor_box(ed, &self.view);
         let ta: &HtmlElement = &self.d.ta;
+        if let Some(le) = &ed.label {
+            // S2-2: held to the shape's inner text box; wraps there; shrinks to fit, never spills
+            let (left, top, width, height) = input::label_editor_box(le, &self.view);
+            let k = self.view.bw * self.view.zoom;
+            css(ta, "left", &format!("{left}px"));
+            css(ta, "top", &format!("{top}px"));
+            css(ta, "width", &format!("{width}px"));
+            css(ta, "white-space", "pre-wrap");
+            css(ta, "overflow-wrap", "anywhere");
+            css(ta, "text-align", le.align.css());
+            css(ta, "color", &ed.c);
+            css(ta, "font-weight", if ed.b { "700" } else { "400" });
+            css(ta, "font-style", if ed.i { "italic" } else { "normal" });
+            css(ta, "padding-top", "0px");
+            css(ta, "height", "auto");
+            let mut size = ed.w * k;
+            let floor = (le.floor * k).min(size);
+            loop {
+                css(ta, "font-size", &format!("{size}px"));
+                css(ta, "height", "auto");
+                if self.d.ta.scroll_height() as f64 <= height + 0.5 || size <= floor + 1e-9 {
+                    break;
+                }
+                size = (size * 0.9).max(floor);
+            }
+            let content = (self.d.ta.scroll_height() as f64).min(height);
+            css(ta, "height", &format!("{}px", content.max(1.0)));
+            css(
+                ta,
+                "padding-top",
+                &format!("{}px", ((height - content) / 2.0).max(0.0)),
+            );
+            return;
+        }
+        css(ta, "white-space", "pre");
+        css(ta, "overflow-wrap", "normal");
+        css(ta, "text-align", "left");
+        css(ta, "padding-top", "0px");
+        let (left, top, px, width) = input::editor_box(ed, &self.view);
         css(ta, "left", &format!("{left}px"));
         css(ta, "top", &format!("{top}px"));
         css(ta, "font-size", &format!("{px}px"));

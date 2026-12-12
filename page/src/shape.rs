@@ -254,6 +254,14 @@ pub enum Align {
 }
 
 impl Align {
+    /// The CSS `text-align`.
+    pub fn css(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
     pub fn key(self) -> &'static str {
         match self {
             Align::Left => "l",

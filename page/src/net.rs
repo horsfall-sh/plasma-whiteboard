@@ -1514,6 +1514,7 @@ mod tests {
             b: false,
             i: false,
             old: Some(it("t", 2, Some(5.0))),
+            label: None,
         });
         c.frame(
             &mut h,
