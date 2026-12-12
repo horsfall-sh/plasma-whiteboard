@@ -174,7 +174,7 @@ pub fn answer(
                         &json!({"drawn":ids.len(),"nodes":laid.nodes}).to_string(),
                         false,
                     ),
-                    Err(why) => text(id, why, true),
+                    Err(why) => text(id, &why, true),
                 });
             }
             if name == Some("wb_edit") {
