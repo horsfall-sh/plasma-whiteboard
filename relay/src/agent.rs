@@ -67,6 +67,8 @@ struct Session {
     label: String,
     at: Instant,
     last: Instant,
+    /// What this agent saw at its last read: item id to a hash of the item (A-248 change feed).
+    seen: HashMap<String, u64>,
 }
 
 /// What the admin sees of a waiting request. The code is not here: the admin types it from
@@ -284,6 +286,7 @@ impl Agents {
                 label: p.label,
                 at: now,
                 last: now,
+                seen: HashMap::new(),
             },
         );
         Ok(())
@@ -312,6 +315,30 @@ impl Agents {
         let s = found?;
         s.last = now;
         Some((s.role, s.label.clone()))
+    }
+
+    /// An agent's read: keep `now_seen` as what it has seen and give back what it had seen
+    /// before. None when the secret is not a live session.
+    pub fn swap_seen(
+        &mut self,
+        now: Instant,
+        secret: &str,
+        now_seen: HashMap<String, u64>,
+    ) -> Option<HashMap<String, u64>> {
+        self.expire(now);
+        if !self.enabled || secret.len() > SECRET_MAX {
+            return None;
+        }
+        let h = keys::hash(secret);
+        let mut found = None;
+        for (k, s) in self.sessions.iter_mut() {
+            if ct_eq(k, &h) {
+                found = Some(s);
+            }
+        }
+        let s = found?;
+        s.last = now;
+        Some(std::mem::replace(&mut s.seen, now_seen))
     }
 
     /// The admin ends every agent session but keeps access on.

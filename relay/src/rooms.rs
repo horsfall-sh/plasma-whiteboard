@@ -95,6 +95,22 @@ impl Rooms {
         found
     }
 
+    /// The loaded room that holds a live agent session for `secret`.
+    pub fn by_secret(&self, secret: &str) -> Option<Arc<Room>> {
+        let cells: Vec<Arc<Cell>> = self.map.lock().unwrap().values().cloned().collect();
+        let mut found = None;
+        for c in cells {
+            if let Ok(slot) = c.room.try_lock() {
+                if let Some(r) = slot.as_ref() {
+                    if r.agent_has_session(secret) {
+                        found = Some(r.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The boards loaded or being loaded.
     pub fn boards(&self) -> Vec<i64> {
         self.map.lock().unwrap().keys().copied().collect()

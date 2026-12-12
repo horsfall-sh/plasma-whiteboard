@@ -465,6 +465,56 @@ fn stroke_json(
     s
 }
 
+/// Most items one agent read lists.
+pub const AGENT_READ_MAX: usize = 500;
+
+/// One stored item in plain words for an agent: its id, kind, place, size, text and what its
+/// arrows join. A cylinder is a `rect` named `cyl_...` (ADR 0002) and reads back as one.
+fn plain_item(json: &str) -> Option<serde_json::Value> {
+    use serde_json::{json, Value};
+    let v: Value = serde_json::from_str(json).ok()?;
+    let id = v.get("id")?.as_str()?;
+    let layer = v.get("l").and_then(Value::as_u64).unwrap_or(0);
+    let pts: Vec<f64> = v
+        .get("pts")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
+    let r = |x: f64| (x * 1000.0).round() / 1000.0;
+    let sh = v.get("sh");
+    let k = sh.and_then(|s| s.get("k")).and_then(Value::as_str);
+    let group = sh.and_then(|s| s.get("g")).cloned();
+    Some(match k {
+        Some("rect" | "ellipse" | "tri") if pts.len() >= 6 => {
+            let sh = sh?;
+            let name = sh.get("n").and_then(Value::as_str).unwrap_or("");
+            let kind = match k {
+                Some("rect") if name.starts_with("cyl_") => "cylinder",
+                Some(other) => other,
+                None => return None,
+            };
+            json!({"id":id,"kind":kind,"node":name,"x":r(pts[0].min(pts[3])),"y":r(pts[1].min(pts[4])),
+                "w":r((pts[3]-pts[0]).abs()),"h":r((pts[4]-pts[1]).abs()),
+                "filled":sh.get("f").cloned().unwrap_or(Value::Bool(false)),"layer":layer,"group":group})
+        }
+        Some("line") if pts.len() >= 6 => {
+            let sh = sh?;
+            let end = |key: &str, x: f64, y: f64| match sh.get(key) {
+                Some(e) => e.clone(),
+                None => json!({"x":r(x),"y":r(y)}),
+            };
+            json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
+                "heads":sh.get("h").cloned().unwrap_or(Value::Null),"layer":layer,"group":group})
+        }
+        Some("text") if pts.len() >= 3 => {
+            json!({"id":id,"kind":"text","text":v.get("txt").cloned().unwrap_or(Value::Null),
+                "x":r(pts[0]),"y":r(pts[1]),"layer":layer,"group":group})
+        }
+        _ => json!({"id":id,"kind":"ink","points":pts.len()/3,"layer":layer}),
+    })
+}
+
 /// Deepest nesting of groups an item can be in.
 pub const MAX_GROUP_DEPTH: usize = 8;
 /// Most changes one batch (`x`) may carry.
@@ -883,6 +933,65 @@ impl Room {
         a.handle().to_string()
     }
 
+    /// A-248: what an agent sees of the board: every live item in plain words, and what
+    /// changed since this agent's last read (`first` on its first read, when nothing is a
+    /// change). None when the secret is not a live session.
+    pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
+        use serde_json::{json, Value};
+        use std::hash::{Hash, Hasher};
+        let mut items: Vec<(String, u64, Value)> = Vec::new();
+        {
+            let st = self.st.lock().unwrap();
+            for s in st.strokes.iter().filter(|s| s.state == LIVE) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                s.json.hash(&mut h);
+                if let Some(v) = plain_item(&s.json) {
+                    items.push((s.id.clone(), h.finish(), v));
+                }
+            }
+        }
+        let truncated = items.len() > AGENT_READ_MAX;
+        items.truncate(AGENT_READ_MAX);
+        let now: HashMap<String, u64> = items.iter().map(|(i, h, _)| (i.clone(), *h)).collect();
+        let before = self.agents.lock().unwrap().swap_seen(
+            std::time::Instant::now(),
+            secret,
+            now.clone(),
+        )?;
+        let first = before.is_empty();
+        let mut added = Vec::new();
+        let mut changed = Vec::new();
+        for (id, h, _) in &items {
+            match before.get(id) {
+                None => added.push(id.clone()),
+                Some(old) if old != h => changed.push(id.clone()),
+                _ => {}
+            }
+        }
+        let mut removed: Vec<String> = before
+            .keys()
+            .filter(|k| !now.contains_key(*k))
+            .cloned()
+            .collect();
+        removed.sort();
+        Some(json!({
+            "items": items.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+            "first": first,
+            "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
+            "truncated": truncated,
+        }))
+    }
+
+    /// Test only: the owner lets the agent with this code in as an editor.
+    #[cfg(test)]
+    pub fn test_approve_agent(&self, code: &str) -> bool {
+        self.agents
+            .lock()
+            .unwrap()
+            .approve(std::time::Instant::now(), code, Role::Edit)
+            .is_ok()
+    }
+
     /// A-248: whether `h` is this board's agent handle.
     pub fn agent_handle_is(&self, h: &str) -> bool {
         self.agents.lock().unwrap().is_handle(h)
@@ -900,6 +1009,11 @@ impl Room {
             .lock()
             .unwrap()
             .request(std::time::Instant::now(), handle, label, secret, addr)
+    }
+
+    /// A-248: whether `secret` is a live agent session here (counts as use).
+    pub fn agent_has_session(&self, secret: &str) -> bool {
+        self.agent_session(secret).is_some()
     }
 
     /// A-248: an agent's secret, checked; gives its role and label.

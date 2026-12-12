@@ -45,6 +45,10 @@ fn err(id: &Value, code: i64, msg: &str) -> Value {
 
 fn tools() -> Value {
     json!({"tools":[{
+        "name":"wb_read",
+        "description":"Read the board you were let into: every item with id, kind, place, size, text and what arrows join, and what changed since your last read.",
+        "inputSchema":{"type":"object","properties":{}}
+    },{
         "name":"wb_join",
         "description":"Ask to join a whiteboard. Needs the board's agent handle and a label. Returns a code to show the person at the board; they type it to let you in.",
         "inputSchema":{"type":"object","properties":{
@@ -85,6 +89,15 @@ pub fn answer(body: &[u8], secret: Option<&str>, addr: &str, rooms: &Rooms) -> O
         "tools/call" => {
             let p = req.get("params");
             let name = p.and_then(|p| p.get("name")).and_then(Value::as_str);
+            if name == Some("wb_read") {
+                let read = secret
+                    .and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
+                    .and_then(|(r, s)| r.agent_read(s));
+                return Some(match read {
+                    Some(v) => text(id, &v.to_string(), false),
+                    None => text(id, NOPE, true),
+                });
+            }
             if name != Some("wb_join") {
                 return Some(err(id, -32602, "unknown tool"));
             }
@@ -158,7 +171,7 @@ mod tests {
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
-        assert_eq!(v["result"]["tools"][0]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][1]["name"], "wb_join");
         // A notification gets no body.
         assert!(a(
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -219,6 +232,90 @@ mod tests {
             assert_eq!(w["result"], nope["result"]);
         }
         assert_eq!(nope["result"]["isError"], true);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_approved_agent_reads_the_board_and_its_changes() {
+        use crate::db::{Db, Role};
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-read-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+            Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
+        );
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let rpc = |name: &str, args: Value, s: Option<&str>| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms).unwrap()
+        };
+        // Before approval the secret reads nothing.
+        let no = rpc("wb_read", json!({}), Some(secret));
+        assert_eq!(no["result"]["isError"], true);
+        let v = rpc(
+            "wb_join",
+            json!({"handle":handle,"label":"me"}),
+            Some(secret),
+        );
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        let code = t.rsplit(' ').next().unwrap();
+        assert!(room.test_approve_agent(code));
+        // The owner draws a cylinder.
+        room.handle(
+            j.peer,
+            r##"{"t":"s","id":"b1","c":"#000000","w":0.004,"pts":[0.1,0.1,0,0.3,0.4,0],"sh":{"k":"rect","n":"cyl_db","f":false}}"##,
+            &db,
+            &mut budget,
+        );
+        let read = |s| {
+            let v = rpc("wb_read", json!({}), s);
+            assert_eq!(v["result"]["isError"], false, "{v}");
+            let t = v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            serde_json::from_str::<Value>(&t).unwrap()
+        };
+        let first = read(Some(secret));
+        assert_eq!(first["first"], true);
+        assert_eq!(first["items"][0]["kind"], "cylinder");
+        assert_eq!(first["items"][0]["node"], "cyl_db");
+        // Nothing moved: no changes. Then a second item and a delete show up as changes.
+        let again = read(Some(secret));
+        assert_eq!(again["first"], false);
+        assert_eq!(again["changes"]["added"], json!([]));
+        room.handle(
+            j.peer,
+            r##"{"t":"s","id":"b2","c":"#000000","w":0.004,"pts":[0.5,0.5,0,0.7,0.7,0],"sh":{"k":"ellipse","n":"web","f":true}}"##,
+            &db,
+            &mut budget,
+        );
+        let c = read(Some(secret));
+        assert_eq!(c["changes"]["added"], json!(["b2"]));
+        // Another secret reads nothing.
+        let other = rpc(
+            "wb_read",
+            json!({}),
+            Some("ffffffffffffffffffffffffffffffff"),
+        );
+        assert_eq!(other["result"]["isError"], true);
         let _ = std::fs::remove_file(path);
     }
 }
