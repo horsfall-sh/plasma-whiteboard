@@ -2209,7 +2209,11 @@ async fn local_admit_signs_an_agent_in_with_no_code_and_the_agent_can_use_mcp_ov
         ..config(&db)
     })
     .await;
-    let (edit, _view) = new_board(&s.addr).await;
+    // Local mode only answers a loopback Host, so make the board with one.
+    let (st, nb) = raw(&s.addr, "POST", "/api/boards", "127.0.0.1", "", "").await;
+    assert_eq!(st, 201, "{nb}");
+    let nbv: Value = serde_json::from_str(&nb).unwrap();
+    let edit: String = nbv["edit"].as_str().unwrap().into();
     let run = format!("x-wb-run: {RUN_KEY}\r\n");
     let body = json!({"edit": edit, "label": "claude", "secret": SECRET}).to_string();
     // A wrong key, a foreign Host, a browser Origin: all refused.
