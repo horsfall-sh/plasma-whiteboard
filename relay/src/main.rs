@@ -7,6 +7,30 @@ fn env(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("local-mcp") => {
+            return wb_relay::bridge::local_mcp(args.collect())
+                .await
+                .map_err(|e| {
+                    eprintln!("wb-relay local-mcp: {e}");
+                    std::io::Error::other(e)
+                })
+        }
+        Some("local-serve") => {
+            let rest: Vec<String> = args.collect();
+            let dir = match rest.as_slice() {
+                [f, d] if f == "--data" => PathBuf::from(d),
+                [] => PathBuf::from(".whiteboard"),
+                _ => {
+                    eprintln!("usage: wb-relay local-serve [--data DIR]");
+                    std::process::exit(2);
+                }
+            };
+            return wb_relay::bridge::serve_local(&dir).await;
+        }
+        _ => {}
+    }
     let addr = env("WB_ADDR").unwrap_or_else(|| "127.0.0.1:8787".into());
     let cfg = Config {
         db_path: env("WB_DB").unwrap_or_else(|| "whiteboard.db".into()),

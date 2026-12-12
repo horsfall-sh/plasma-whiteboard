@@ -1,0 +1,842 @@
+//! A-265 local mode, the process side: the stdio bridge a Claude session registers with
+//! `claude mcp add whiteboard -- wb-relay local-mcp`, and the detached relay it starts.
+//!
+//! The bridge speaks MCP on stdin and stdout. It finds the local relay (or starts one), signs
+//! itself in with the per-run key (no code, no question to the user), keeps the project's
+//! `.whiteboard/` store, and forwards the drawing tools to the relay's `/mcp`.
+
+use crate::{keys, local, store};
+use serde_json::{json, Value};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+};
+
+/// A change is written to its board file this long after the last one.
+pub const DEBOUNCE: Duration = Duration::from_millis(1500);
+/// The detached relay stops after this long with no request and no open socket.
+pub const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The text `initialize` hands every client: how to work here.
+pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
+1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser.\n\
+2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
+3. Changes are written to .whiteboard/boards/<name>.wb.json a moment after each one. Call wb_save before you end a task.\n\
+4. wb_export writes an SVG picture into .whiteboard/exports/. wb_load puts a saved board file back on a relay that lost it.";
+
+// ---------------------------------------------------------------------------------------------
+// The store
+
+/// The folders of one `.whiteboard/` store.
+#[derive(Debug, Clone)]
+pub struct Dirs {
+    pub root: PathBuf,
+    pub secrets: PathBuf,
+    pub boards: PathBuf,
+    pub exports: PathBuf,
+    pub assets: PathBuf,
+}
+
+#[cfg(unix)]
+fn make_dir(p: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(mode)
+        .create(p)?;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn make_dir(p: &Path, _mode: u32) -> io::Result<()> {
+    std::fs::create_dir_all(p)
+}
+
+/// Write a file only its owner can read, all at once (a reader never sees half of it).
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+impl Dirs {
+    /// Make the store: `secrets/` owner-only, the rest plain, and a `.gitignore` that ignores
+    /// everything but itself. An existing `.gitignore` is the user's and is left alone.
+    pub fn prepare(root: &Path) -> io::Result<Dirs> {
+        make_dir(root, 0o755)?;
+        let ignore = root.join(".gitignore");
+        if !ignore.exists() {
+            std::fs::write(&ignore, "*\n!.gitignore\n")?;
+        }
+        let d = Dirs {
+            root: root.to_path_buf(),
+            secrets: root.join("secrets"),
+            boards: root.join("boards"),
+            exports: root.join("exports"),
+            assets: root.join("assets"),
+        };
+        make_dir(&d.secrets, 0o700)?;
+        for p in [&d.boards, &d.exports, &d.assets] {
+            make_dir(p, 0o755)?;
+        }
+        Ok(d)
+    }
+
+    fn board_file(&self, name: &str) -> PathBuf {
+        self.boards.join(format!("{name}.wb.json"))
+    }
+    fn key_file(&self, name: &str) -> PathBuf {
+        self.secrets.join(format!("{name}.edit"))
+    }
+    fn port_file(&self) -> PathBuf {
+        self.secrets.join("port")
+    }
+    fn run_key_file(&self) -> PathBuf {
+        self.secrets.join("run.key")
+    }
+    fn lock_file(&self) -> PathBuf {
+        self.secrets.join("start.lock")
+    }
+    /// The relay's database.
+    pub fn db_file(&self) -> PathBuf {
+        self.secrets.join("relay.db")
+    }
+
+    /// Names of the boards kept in `boards/`, sorted.
+    pub fn board_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&self.boards)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let n = n.strip_suffix(".wb.json")?.to_string();
+                local::valid_board_name(&n).then_some(n)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The relay process
+
+/// `wb-relay local-serve --data DIR`: the detached local relay. It binds loopback on a port the
+/// system picks, publishes the port and a fresh run key under `secrets/`, and exits when idle.
+pub async fn serve_local(root: &Path) -> io::Result<()> {
+    let d = Dirs::prepare(root)?;
+    let _ = std::fs::remove_file(d.port_file());
+    let key = keys::random_key();
+    write_private(&d.run_key_file(), key.as_bytes())?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    local::check_bind(&addr).map_err(io::Error::other)?;
+    write_private(&d.port_file(), addr.port().to_string().as_bytes())?;
+    let cfg = crate::Config {
+        db_path: d.db_file().to_string_lossy().into_owned(),
+        ttl_days: 0,
+        trust_proxy: false,
+        web_dir: None,
+        unload_grace: crate::rooms::UNLOAD_GRACE,
+        max_loaded: crate::memory::MAX_LOADED,
+        max_db: crate::db::MAX_DB,
+        max_rooms: crate::memory::MAX_ROOMS,
+        catch_up_min: crate::CATCH_UP_MIN,
+        catch_up_rate: crate::CATCH_UP_RATE,
+        local_key: Some(key),
+        idle_exit: Some(IDLE_EXIT),
+    };
+    let stop = async {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("signal handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    };
+    let r = crate::serve(listener, cfg, stop).await;
+    let _ = std::fs::remove_file(d.port_file());
+    let _ = std::fs::remove_file(d.run_key_file());
+    r
+}
+
+// ---------------------------------------------------------------------------------------------
+// A small HTTP/1.1 client: loopback only, one request per connection.
+
+async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    extra: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<(u16, Vec<u8>)> {
+    let go = async {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        for (k, v) in extra {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        s.write_all(head.as_bytes()).await?;
+        s.write_all(body).await?;
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await?;
+        parse_response(&raw)
+    };
+    match tokio::time::timeout(WAIT, go).await {
+        Ok(r) => r,
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "relay timed out")),
+    }
+}
+
+fn parse_response(raw: &[u8]) -> io::Result<(u16, Vec<u8>)> {
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let at = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| bad("no header"))?;
+    let head = String::from_utf8_lossy(&raw[..at]).to_string();
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| bad("no status"))?;
+    let body = &raw[at + 4..];
+    let chunked = head
+        .lines()
+        .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.contains("chunked"));
+    if !chunked {
+        return Ok((status, body.to_vec()));
+    }
+    let mut out = Vec::new();
+    let mut rest = body;
+    loop {
+        let eol = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(|| bad("bad chunk"))?;
+        let n = usize::from_str_radix(
+            String::from_utf8_lossy(&rest[..eol])
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim(),
+            16,
+        )
+        .map_err(|_| bad("bad chunk size"))?;
+        rest = &rest[eol + 2..];
+        if n == 0 {
+            return Ok((status, out));
+        }
+        if rest.len() < n + 2 {
+            return Err(bad("short chunk"));
+        }
+        out.extend_from_slice(&rest[..n]);
+        rest = &rest[n + 2..];
+    }
+}
+
+/// A local relay the bridge can talk to: its port and its run key.
+#[derive(Debug, Clone)]
+pub struct Relay {
+    pub port: u16,
+    key: String,
+}
+
+impl Relay {
+    pub fn new(port: u16, key: String) -> Relay {
+        Relay { port, key }
+    }
+
+    /// The relay the store's files name, if it answers the ping with the right proof.
+    pub async fn attach(d: &Dirs) -> Option<Relay> {
+        let port: u16 = std::fs::read_to_string(d.port_file())
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let key = std::fs::read_to_string(d.run_key_file()).ok()?;
+        let r = Relay::new(port, key.trim().to_string());
+        r.proves_itself().await.then_some(r)
+    }
+
+    /// The relay answers a fresh nonce with a hash of the run key and the nonce, so a stale
+    /// port that something else now holds never receives the key.
+    pub async fn proves_itself(&self) -> bool {
+        let n: String = keys::random_key().chars().take(24).collect();
+        let want: String = keys::hash(&format!("wb-local-ping|{}|{n}", self.key))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let Ok((200, body)) = http(self.port, "GET", &format!("/local/ping?n={n}"), &[], b"").await
+        else {
+            return false;
+        };
+        serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("mac").and_then(Value::as_str).map(|m| m == want))
+            .unwrap_or(false)
+    }
+
+    /// A `/local/*` call. Err: the status, or `down: ...` when nothing answered.
+    async fn local(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let (st, b) = http(
+            self.port,
+            "POST",
+            path,
+            &[("x-wb-run", &self.key)],
+            body.to_string().as_bytes(),
+        )
+        .await
+        .map_err(|e| format!("down: {e}"))?;
+        if st != 200 {
+            return Err(format!("status {st}"));
+        }
+        serde_json::from_slice(&b).map_err(|_| "bad answer".to_string())
+    }
+
+    /// One JSON-RPC message to the public tool endpoint, as the agent with `secret`.
+    async fn mcp(&self, secret: &str, req: &Value) -> Result<Value, String> {
+        let (st, b) = http(
+            self.port,
+            "POST",
+            "/mcp",
+            &[("Mcp-Session-Id", secret)],
+            req.to_string().as_bytes(),
+        )
+        .await
+        .map_err(|e| format!("down: {e}"))?;
+        if st != 200 {
+            return Err(format!("status {st}"));
+        }
+        serde_json::from_slice(&b).map_err(|_| "bad answer".to_string())
+    }
+}
+
+/// Find the local relay, or start one detached and wait for it. One starter at a time.
+pub async fn ensure_relay(d: &Dirs, exe: &Path) -> Result<Relay, String> {
+    if let Some(r) = Relay::attach(d).await {
+        return Ok(r);
+    }
+    let lock = d.lock_file();
+    let mut have = false;
+    for _ in 0..150 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(_) => {
+                have = true;
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(20));
+                if stale {
+                    let _ = std::fs::remove_file(&lock);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if let Some(r) = Relay::attach(d).await {
+                    return Ok(r);
+                }
+            }
+            Err(e) => return Err(format!("cannot take the start lock: {e}")),
+        }
+    }
+    if !have {
+        return Err("another starter holds the lock".into());
+    }
+    let result = async {
+        let mut c = std::process::Command::new(exe);
+        c.arg("local-serve")
+            .arg("--data")
+            .arg(&d.root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        let child = c
+            .spawn()
+            .map_err(|e| format!("cannot start the relay: {e}"))?;
+        drop(child);
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Some(r) = Relay::attach(d).await {
+                return Ok(r);
+            }
+        }
+        Err("the local relay did not come up".to_string())
+    }
+    .await;
+    let _ = std::fs::remove_file(&lock);
+    result
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bridge
+
+struct Cur {
+    name: String,
+    edit: String,
+    secret: String,
+}
+
+/// One stdio session: the relay, the store, and the board this agent has open.
+pub struct Bridge {
+    dirs: Dirs,
+    relay: Relay,
+    exe: Option<PathBuf>,
+    label: String,
+    cur: Option<Cur>,
+    changed: Option<Instant>,
+    exports: u32,
+}
+
+fn ok(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
+fn rpc_err(id: &Value, code: i64, m: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}})
+}
+
+fn said(id: &Value, t: &str, bad: bool) -> Value {
+    ok(
+        id,
+        json!({"content":[{"type":"text","text":t}],"isError":bad}),
+    )
+}
+
+fn is_refusal(v: &Value) -> bool {
+    v["result"]["isError"] == true
+        && v["result"]["content"][0]["text"].as_str() == Some("not available")
+}
+
+fn local_tools() -> Vec<Value> {
+    let name = json!({"type":"object","properties":{"name":{"type":"string","description":"1 to 40 letters, digits, - or _"}},"required":["name"]});
+    vec![
+        json!({"name":"wb_boards","description":"List the boards of this project's local whiteboard, and say which one is open.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
+        json!({"name":"wb_open","description":"Open a board you made before (by name). Loads it from its saved file if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
+        json!({"name":"wb_save","description":"Write the open board to .whiteboard/boards now. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"wb_load","description":"Put the saved file of a board back on the relay (a fresh copy under new keys) and open it. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
+    ]
+}
+
+impl Bridge {
+    pub fn new(dirs: Dirs, relay: Relay, exe: Option<PathBuf>) -> Bridge {
+        Bridge {
+            dirs,
+            relay,
+            exe,
+            label: format!("claude-{}", std::process::id() % 10000),
+            cur: None,
+            changed: None,
+            exports: 0,
+        }
+    }
+
+    pub fn with_label(mut self, label: &str) -> Bridge {
+        self.label = label.to_string();
+        self
+    }
+
+    /// The name of the open board.
+    pub fn open_name(&self) -> Option<&str> {
+        self.cur.as_ref().map(|c| c.name.as_str())
+    }
+
+    /// A relay call that, if the relay went away (it leaves after an idle half hour), starts
+    /// it again and tries once more.
+    async fn local(&mut self, path: &str, body: &Value) -> Result<Value, String> {
+        match self.relay.local(path, body).await {
+            Err(e) if e.starts_with("down") && self.exe.is_some() => {
+                self.relay = ensure_relay(&self.dirs, self.exe.as_deref().unwrap()).await?;
+                self.relay.local(path, body).await
+            }
+            r => r,
+        }
+    }
+
+    async fn mcp(&mut self, secret: &str, req: &Value) -> Result<Value, String> {
+        match self.relay.mcp(secret, req).await {
+            Err(e) if e.starts_with("down") && self.exe.is_some() => {
+                self.relay = ensure_relay(&self.dirs, self.exe.as_deref().unwrap()).await?;
+                self.relay.mcp(secret, req).await
+            }
+            r => r,
+        }
+    }
+
+    async fn admit(&mut self, edit: &str, secret: &str) -> Result<(), String> {
+        let label = self.label.clone();
+        self.local(
+            "/local/admit",
+            &json!({"edit":edit,"label":label,"secret":secret}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    fn link(&self, edit: &str) -> String {
+        format!("http://127.0.0.1:{}/b/{edit}", self.relay.port)
+    }
+
+    async fn sign_in(&mut self, name: &str, edit: String) -> Result<String, String> {
+        let secret = keys::random_key();
+        self.admit(&edit, &secret).await?;
+        let link = self.link(&edit);
+        self.cur = Some(Cur {
+            name: name.to_string(),
+            edit,
+            secret,
+        });
+        self.changed = None;
+        Ok(link)
+    }
+
+    /// Put a board document on the relay under fresh keys, remember them, sign in.
+    async fn put(&mut self, name: &str, doc: &Value) -> Result<String, String> {
+        let keys = self.local("/local/import", doc).await?;
+        let edit = keys
+            .get("edit")
+            .and_then(Value::as_str)
+            .ok_or("bad answer")?
+            .to_string();
+        write_private(&self.dirs.key_file(name), edit.as_bytes()).map_err(|e| e.to_string())?;
+        self.sign_in(name, edit).await
+    }
+
+    /// Write the open board to its file. Returns the path shown to the agent.
+    pub async fn save(&mut self) -> Result<String, String> {
+        let Some(c) = &self.cur else {
+            return Err("no board is open".into());
+        };
+        let (name, edit) = (c.name.clone(), c.edit.clone());
+        let doc = self.local("/local/dump", &json!({"edit":edit})).await?;
+        let text = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+        write_private(&self.dirs.board_file(&name), &text).map_err(|e| e.to_string())?;
+        self.changed = None;
+        self.write_index();
+        Ok(format!(".whiteboard/boards/{name}.wb.json"))
+    }
+
+    fn write_index(&self) {
+        let boards: Vec<Value> = self
+            .dirs
+            .board_names()
+            .into_iter()
+            .map(|n| json!({"name":n,"file":format!("boards/{n}.wb.json")}))
+            .collect();
+        let doc = json!({"boards":boards,"saved":now_secs()});
+        let _ = write_private(
+            &self.dirs.root.join("index.json"),
+            doc.to_string().as_bytes(),
+        );
+    }
+
+    /// Called on a timer: save once a change has been quiet for [`DEBOUNCE`].
+    pub async fn tick(&mut self) {
+        if self.changed.is_some_and(|t| t.elapsed() >= DEBOUNCE) {
+            let _ = self.save().await;
+        }
+    }
+
+    /// Called when the session ends.
+    pub async fn finish(&mut self) {
+        if self.changed.is_some() {
+            let _ = self.save().await;
+        }
+    }
+
+    fn known(&self, name: &str) -> bool {
+        self.dirs.board_file(name).exists() || self.dirs.key_file(name).exists()
+    }
+
+    async fn create(&mut self, name: &str) -> Result<String, String> {
+        if !local::valid_board_name(name) {
+            return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        if self.known(name) {
+            return Err(format!("{name} already exists: use wb_open"));
+        }
+        let empty = store::to_json(&Default::default());
+        let link = self.put(name, &empty).await?;
+        self.save().await?;
+        Ok(link)
+    }
+
+    async fn open(&mut self, name: &str) -> Result<String, String> {
+        if !local::valid_board_name(name) {
+            return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        if let Some(c) = &self.cur {
+            if c.name == name {
+                return Ok(self.link(&c.edit.clone()));
+            }
+        }
+        // The relay's own copy first (it survives a restart); the file if it lost it.
+        if let Ok(edit) = std::fs::read_to_string(self.dirs.key_file(name)) {
+            let edit = edit.trim().to_string();
+            if self
+                .local("/local/dump", &json!({"edit":edit}))
+                .await
+                .is_ok()
+            {
+                return self.sign_in(name, edit).await;
+            }
+        }
+        self.load(name).await
+    }
+
+    async fn load(&mut self, name: &str) -> Result<String, String> {
+        if !local::valid_board_name(name) {
+            return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        let text = std::fs::read(self.dirs.board_file(name))
+            .map_err(|_| format!("no board named {name}: use wb_create"))?;
+        let doc: Value = serde_json::from_slice(&text).map_err(|_| "not a board file")?;
+        self.put(name, &doc).await
+    }
+
+    /// Answer one line of the protocol. None: a notification, nothing goes back.
+    pub async fn handle(&mut self, req: Value) -> Option<Value> {
+        let Some(method) = req.get("method").and_then(Value::as_str) else {
+            return Some(rpc_err(&Value::Null, -32600, "invalid request"));
+        };
+        let id = req.get("id").filter(|i| i.is_string() || i.is_number())?;
+        match method {
+            "initialize" => Some(ok(
+                id,
+                json!({
+                    "protocolVersion":"2025-03-26",
+                    "capabilities":{"tools":{}},
+                    "serverInfo":{"name":"plasma-whiteboard-local","version":env!("CARGO_PKG_VERSION")},
+                    "instructions":INSTRUCTIONS
+                }),
+            )),
+            "ping" => Some(ok(id, json!({}))),
+            "tools/list" => {
+                let mut tools = local_tools();
+                if let Ok(v) = self
+                    .mcp("-", &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                    .await
+                {
+                    for t in v["result"]["tools"].as_array().into_iter().flatten() {
+                        if t["name"] != "wb_join" {
+                            tools.push(t.clone());
+                        }
+                    }
+                }
+                Some(ok(id, json!({"tools":tools})))
+            }
+            "tools/call" => Some(self.call(id, &req).await),
+            _ => Some(rpc_err(id, -32601, "method not found")),
+        }
+    }
+
+    async fn call(&mut self, id: &Value, req: &Value) -> Value {
+        let p = req.get("params");
+        let tool = p.and_then(|p| p.get("name")).and_then(Value::as_str);
+        let arg = |k: &str| {
+            p.and_then(|p| p.get("arguments"))
+                .and_then(|a| a.get(k))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let done = |r: Result<String, String>| match r {
+            Ok(t) => said(id, &t, false),
+            Err(e) => said(id, &e, true),
+        };
+        match tool {
+            Some("wb_boards") => {
+                let open = self.open_name().unwrap_or("").to_string();
+                let list: Vec<String> = self
+                    .dirs
+                    .board_names()
+                    .into_iter()
+                    .map(|n| if n == open { format!("{n} (open)") } else { n })
+                    .collect();
+                said(
+                    id,
+                    &if list.is_empty() {
+                        "no boards yet: use wb_create".to_string()
+                    } else {
+                        list.join("\n")
+                    },
+                    false,
+                )
+            }
+            Some("wb_create") => {
+                let r = self.create(&arg("name")).await;
+                done(r.map(|l| format!("created and open: {l}")))
+            }
+            Some("wb_open") => {
+                let r = self.open(&arg("name")).await;
+                done(r.map(|l| format!("open: {l}")))
+            }
+            Some("wb_save") => {
+                let r = self.save().await;
+                done(r.map(|f| format!("saved to {f}")))
+            }
+            Some("wb_load") => {
+                let n = match (arg("name"), self.open_name()) {
+                    (n, _) if !n.is_empty() => n,
+                    (_, Some(o)) => o.to_string(),
+                    _ => String::new(),
+                };
+                let r = self.load(&n).await;
+                done(r.map(|l| format!("loaded and open: {l}")))
+            }
+            Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
+                self.forward(id, req, t).await
+            }
+            _ => rpc_err(id, -32602, "unknown tool"),
+        }
+    }
+
+    async fn forward(&mut self, id: &Value, req: &Value, tool: &str) -> Value {
+        let Some(c) = &self.cur else {
+            return said(
+                id,
+                "no board is open: call wb_boards, then wb_create or wb_open",
+                true,
+            );
+        };
+        let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
+        let mut res = match self.mcp(&secret, req).await {
+            Ok(v) => v,
+            Err(e) => return said(id, &format!("the local relay did not answer ({e})"), true),
+        };
+        if is_refusal(&res) {
+            // The relay forgot this agent (it unloaded the board or restarted): sign in again.
+            if self.admit(&edit, &secret).await.is_ok() {
+                if let Ok(v) = self.mcp(&secret, req).await {
+                    res = v;
+                }
+            }
+        }
+        if res["result"]["isError"] == true || res.get("error").is_some() {
+            return res;
+        }
+        match tool {
+            "wb_diagram" | "wb_import" | "wb_edit" => self.changed = Some(Instant::now()),
+            "wb_export" => {
+                if let Some(svg) = res["result"]["content"][0]["text"].as_str() {
+                    self.exports += 1;
+                    let f = format!("{name}-{}-{}.svg", now_secs(), self.exports);
+                    if std::fs::write(self.dirs.exports.join(&f), svg).is_ok() {
+                        if let Some(a) = res["result"]["content"].as_array_mut() {
+                            a.push(json!({"type":"text","text":format!("written to .whiteboard/exports/{f}")}));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        res
+    }
+}
+
+/// `wb-relay local-mcp [--data DIR] [--board NAME]`.
+pub async fn local_mcp(args: Vec<String>) -> Result<(), String> {
+    let mut data = PathBuf::from(".whiteboard");
+    let mut board: Option<String> = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--data" => data = PathBuf::from(it.next().ok_or("--data needs a directory")?),
+            "--board" => {
+                let b = it.next().ok_or("--board needs a name")?;
+                if !local::valid_board_name(&b) {
+                    return Err(format!(
+                        "a board name is 1 to 40 letters, digits, - or _: {b}"
+                    ));
+                }
+                board = Some(b);
+            }
+            o => return Err(format!("not an option here: {o}")),
+        }
+    }
+    let dirs = Dirs::prepare(&data).map_err(|e| format!("cannot make {}: {e}", data.display()))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let relay = ensure_relay(&dirs, &exe).await?;
+    let mut b = Bridge::new(dirs, relay, Some(exe));
+    if let Some(n) = board {
+        let r = if b.known(&n) {
+            b.open(&n).await
+        } else {
+            b.create(&n).await
+        };
+        if let Err(e) = r {
+            eprintln!("wb-relay local-mcp: board {n}: {e}");
+        }
+    }
+    run_stdio(b).await;
+    Ok(())
+}
+
+async fn run_stdio(mut b: Bridge) {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    let mut timer = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            l = lines.next_line() => {
+                let Ok(Some(l)) = l else { break };
+                if l.trim().is_empty() {
+                    continue;
+                }
+                let reply = match serde_json::from_str::<Value>(&l) {
+                    Ok(v) => b.handle(v).await,
+                    Err(_) => Some(rpc_err(&Value::Null, -32700, "parse error")),
+                };
+                if let Some(r) = reply {
+                    let mut s = r.to_string();
+                    s.push('\n');
+                    if out.write_all(s.as_bytes()).await.is_err() || out.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }
+            _ = timer.tick() => b.tick().await,
+        }
+    }
+    b.finish().await;
+}

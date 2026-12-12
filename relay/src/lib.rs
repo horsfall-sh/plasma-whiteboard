@@ -2,12 +2,14 @@
 //! the browsers on a board. See PROTOCOL.md for the wire contract.
 
 pub mod agent;
+pub mod bridge;
 pub mod db;
 pub mod diagram;
 pub mod edit;
 pub mod import;
 pub mod keys;
 pub mod limits;
+pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod room;
