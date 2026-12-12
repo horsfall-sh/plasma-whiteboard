@@ -156,6 +156,11 @@ pub fn draw_full(
         if s.st.sd {
             ctx.op(&Op::Shadow(true));
         }
+        let ops = if view.sketch && matches!(s.sh, Some(shape::Shape::Box { .. })) {
+            sketchy(ops, &s.id)
+        } else {
+            ops
+        };
         for op in ops {
             ctx.op(&op);
         }
@@ -192,6 +197,32 @@ pub fn draw_full(
     for op in geom::full(&s.pts, s.w, view.bw) {
         ctx.op(&op);
     }
+}
+
+/// The same path with each point nudged by up to about a pixel, the same way every time for an
+/// item (the nudge comes from its id and the point's place in the path), so a box looks drawn by
+/// hand and does not shimmer.
+fn sketchy(ops: Vec<Op>, id: &str) -> Vec<Op> {
+    let mut h: u32 = 2166136261;
+    for b in id.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(16777619);
+    }
+    let mut k = 0u32;
+    let mut j = move || {
+        k += 1;
+        let mut x = h ^ k.wrapping_mul(0x9e37_79b9);
+        x = (x ^ (x >> 15)).wrapping_mul(0x85eb_ca6b);
+        x ^= x >> 13;
+        (f64::from(x & 0xffff) / 65535.0 - 0.5) * 2.4
+    };
+    ops.into_iter()
+        .map(|op| match op {
+            Op::MoveTo(x, y) => Op::MoveTo(x + j(), y + j()),
+            Op::LineTo(x, y) => Op::LineTo(x + j(), y + j()),
+            Op::Quad(a, b, c, d) => Op::Quad(a + j(), b + j(), c + j(), d + j()),
+            op => op,
+        })
+        .collect()
 }
 
 /// A finished item, on the canvas it belongs to (A-185): `diagram` for a shape, an arrow or
@@ -569,6 +600,22 @@ pub fn blit(base: &CanvasRenderingContext2d, spare: &HtmlCanvasElement) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sketch_look_nudges_points_a_little_and_the_same_way_every_time() {
+        let ops = vec![
+            Op::Begin,
+            Op::MoveTo(100.0, 100.0),
+            Op::LineTo(200.0, 100.0),
+            Op::Close,
+        ];
+        let a = sketchy(ops.clone(), "box1");
+        assert_eq!(a, sketchy(ops.clone(), "box1"), "stable");
+        assert_ne!(a, ops, "moved");
+        assert_ne!(a, sketchy(ops.clone(), "box2"), "per item");
+        let Op::MoveTo(x, y) = a[1] else { panic!() };
+        assert!((x - 100.0).abs() <= 1.2 && (y - 100.0).abs() <= 1.2);
+    }
 
     /// Records the calls, as the differential harness's JavaScript context does.
     #[derive(Default)]

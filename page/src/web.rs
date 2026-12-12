@@ -3318,7 +3318,13 @@ impl App {
         clear(&m);
         let avoid = inp.sel_value(page, "avoid").map(|v| v == "on");
         let shadow = inp.sel_value(page, "shadow").map(|v| v == "on");
-        for ent in ctx_entries(kind, page.grid != Grid::Board, avoid, shadow) {
+        for ent in ctx_entries(
+            kind,
+            page.grid != Grid::Board,
+            page.view.sketch,
+            avoid,
+            shadow,
+        ) {
             m.append_child(&ent.node()).ok();
         }
         // ring the current value of each colour row
@@ -3380,6 +3386,10 @@ impl App {
                 page.place_paper();
             }
             "fit" => self.zoom_home(),
+            "sketch" => {
+                self.page.view.sketch = !self.page.view.sketch;
+                self.page.base_redraw(true);
+            }
             "add" => {
                 if let Some(k) = BoxKind::from_key(val) {
                     let (x, y) = page.ctx_at;
@@ -5049,6 +5059,7 @@ fn ctx_tail() -> Vec<Ent> {
 fn ctx_entries(
     kind: input::Ctx,
     grid_on: bool,
+    sketch: bool,
     avoid: Option<bool>,
     shadow: Option<bool>,
 ) -> Vec<Ent> {
@@ -5074,6 +5085,11 @@ fn ctx_entries(
             ));
             v.push(Ent::Sep);
             v.push(Ent::Item("Grid".into(), "grid".into(), Some(grid_on)));
+            v.push(Ent::Item(
+                "Sketch look".into(),
+                "sketch".into(),
+                Some(sketch),
+            ));
             v.push(Ent::Item("Zoom to fit".into(), "fit".into(), None));
         }
         Ctx::Shape | Ctx::Multi => {

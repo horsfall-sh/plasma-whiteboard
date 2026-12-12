@@ -105,6 +105,8 @@ pub struct View {
     laid_out_before: bool,
     /// CSS px of the window's top the toolbar covers (0 unless the page sets it).
     pub inset: f64,
+    /// A hand-drawn look for boxes, on this screen only (never stored or sent).
+    pub sketch: bool,
 }
 
 impl Default for View {
@@ -120,6 +122,7 @@ impl Default for View {
             laid_out: false,
             laid_out_before: false,
             inset: 0.0,
+            sketch: false,
         }
     }
 }
