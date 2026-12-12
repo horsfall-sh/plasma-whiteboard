@@ -2418,6 +2418,16 @@ impl Page {
                 }
             }
         }
+        if let Ok(all) = doc().query_selector_all("#dashMenu [data-lw]") {
+            for i in 0..all.length() {
+                if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                    let on = b
+                        .get_attribute("data-lw")
+                        .is_some_and(|w: String| js_number(&w) == self.width);
+                    checked(&b, on);
+                }
+            }
+        }
         if let Ok(all) = doc().query_selector_all("#widthMenu [data-w]") {
             for i in 0..all.length() {
                 if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
@@ -4625,6 +4635,17 @@ fn wire(page: &Page) {
             });
             return;
         }
+        // line weight: the next lines, and the selected shapes and arrows
+        if let Some(w) = closest(&e, "button[data-lw]").and_then(|b| b.get_attribute("data-lw")) {
+            with(|a| {
+                a.page.width = js_number(&w);
+                let App { inp, page, .. } = a;
+                inp.restyle_sel(page, "width", &w);
+                page.open_menu(None);
+                page.mark_tools();
+            });
+            return;
+        }
         let Some(b) = closest(&e, "button[data-dash]") else {
             return;
         };
@@ -4753,8 +4774,10 @@ fn wire(page: &Page) {
         };
         with(|a| {
             a.page.width = js_number(&w);
-            a.page.open_menu(None);
-            a.page.mark_tools();
+            let App { inp, page, .. } = a;
+            inp.restyle_sel(page, "width", &w);
+            page.open_menu(None);
+            page.mark_tools();
         });
     });
     listen_id("headMenu", "click", |e| {

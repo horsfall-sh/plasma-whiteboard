@@ -7540,4 +7540,18 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_line_weight_pick_restyles_the_selected_shapes_and_lines_and_keeps_their_place() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        three_boxes_and_a_line(&mut h, &mut i);
+        click(&mut h, &mut i, 0.0, 0.0, false);
+        i.sel = h.board.strokes.iter().map(|s| s.id.clone()).collect();
+        assert!(i.restyle_sel(&mut h, "width", "0.009"));
+        assert_eq!(h.board.strokes.len(), 4);
+        assert!(
+            h.board.strokes.iter().all(|s| s.w == 0.009),
+            "every item is thick"
+        );
+    }
 }
