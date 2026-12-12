@@ -28,6 +28,15 @@ On a reachable port any client could send that header itself. With `WB_TRUSTED_P
 a request from outside the listed networks has its forwarded headers ignored, so it is seen as
 plain http and refused on `/mcp`, and its rate limits use its real address.
 
+Before you set it:
+- Never use `0.0.0.0/0` (or `::/0`): a /0 matches every peer and turns the check off.
+- Read the peer address the relay really sees behind the Istio sidecar (the relay's own
+  log or a `/healthz` probe from the gateway) once, and set the CIDR from that. A wrong
+  guess fails closed: `/mcp` answers 403 and every client shares one rate-limit address.
+- The image has not been started yet. The first run must show one `docker run` of it
+  answering `/healthz` 200 and writing a file under `/data` (it is `FROM scratch`, so
+  there is no `/tmp` and no shell).
+
 ## Boards and admission
 
 There is no admission code. A board is made on demand: the page's "new board" calls

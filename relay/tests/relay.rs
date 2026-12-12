@@ -1420,6 +1420,34 @@ async fn the_agent_endpoint_needs_https_a_same_site_origin_and_counts_the_real_a
 }
 
 #[tokio::test]
+async fn a_peer_outside_the_trusted_networks_cannot_claim_https_or_an_address() {
+    let https = "X-Forwarded-Proto: https\r\n";
+    // The test client is 127.0.0.1. Trusted networks that do not hold it: its
+    // X-Forwarded-Proto is not believed, so /mcp stays refused.
+    let db = temp_db("mcpcidr-out");
+    let s = start_with(Config {
+        trust_proxy: true,
+        trusted_proxies: wb_relay::parse_cidrs("10.0.0.0/8").unwrap(),
+        ..config(&db)
+    })
+    .await;
+    assert_eq!(mcp_status(&s.addr, https).await, 403);
+    let spoof = format!("{https}X-Forwarded-For: 203.0.113.9\r\n");
+    assert_eq!(mcp_status(&s.addr, &spoof).await, 403);
+    s.stop().await;
+    // Trusted networks that do hold it: the same request passes the https gate.
+    let db = temp_db("mcpcidr-in");
+    let s = start_with(Config {
+        trust_proxy: true,
+        trusted_proxies: wb_relay::parse_cidrs("127.0.0.0/8").unwrap(),
+        ..config(&db)
+    })
+    .await;
+    assert_ne!(mcp_status(&s.addr, https).await, 403);
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn presence_lists_the_layers_that_are_connected() {
     let s = start(&temp_db("online")).await;
     let (edit, _) = new_board(&s.addr).await;

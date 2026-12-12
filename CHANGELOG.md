@@ -5,6 +5,7 @@
 - New `WB_TRUSTED_PROXIES` (comma-separated CIDRs). With `WB_TRUST_PROXY=1`, `X-Forwarded-Proto` and `X-Forwarded-For` are believed only from a peer inside those networks; any other peer's headers are ignored. Unset keeps the old behaviour (any peer), which is right only when the proxy is on the loopback.
 - The relay refuses to start with `WB_TRUST_PROXY=1` on a non-loopback `WB_ADDR` and no `WB_TRUSTED_PROXIES`, and with an unparseable list.
 - `deploy/lab/Dockerfile` (a `scratch` image around the `make linux` binary, uid 10001, data in `/data`) and `deploy/lab/LAB.md` (settings, boards on demand, no admission code, the cluster shape).
+- Tests: an out-of-network peer cannot claim https on `/mcp`; `scripts/local-e2e.sh` runs the real binary through the startup refusals. LAB.md says never to use a /0 network.
 - `RELEASE` and the About panel are 0.5.16.
 
 ## v0.5.15 (A-265 r4, test helper)
