@@ -435,10 +435,7 @@ mod tests {
             ("graph TD\ne1(E) --> e2([F])", 5),
             ("graph TD\nc1[(C)] --> c2[D]", 5),
             ("graph LR\nl1 -->|http| l2", 6),
-            (
-                "graph LR\nweb[Web] -->|http| api(API)\napi --> db[(DB)]",
-                10,
-            ),
+            ("graph LR\nw1[Web] -->|http| a1(API)\na1 --> d1[(DB)]", 9),
         ] {
             let m = rpc("wb_import", json!({"mermaid":src}), Some(secret));
             assert_eq!(m["result"]["isError"], false, "{src}: {m}");
