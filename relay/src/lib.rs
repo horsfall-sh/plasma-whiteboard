@@ -1005,4 +1005,36 @@ mod about_tests {
             assert!(toml.contains("license = \"AGPL-3.0-only\""));
         }
     }
+
+    // The Docker context of `make linux` must carry every file the release build embeds
+    // (v0.5.10 shipped without LICENSE in it). Runs the same guard as `make check-tar`.
+    #[test]
+    fn every_embedded_file_is_in_the_linux_docker_context() {
+        use std::process::Command;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let make = std::fs::read_to_string(root.join("Makefile")).unwrap();
+        let list: Vec<&str> = make
+            .lines()
+            .find_map(|l| l.strip_prefix("TAR_PATHS = "))
+            .expect("TAR_PATHS in the Makefile")
+            .split_whitespace()
+            .collect();
+        let run = |paths: &[&str]| {
+            Command::new("sh")
+                .arg("scripts/check-tar-includes.sh")
+                .args(paths)
+                .current_dir(&root)
+                .output()
+                .expect("sh runs")
+        };
+        let ok = run(&list);
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        // The guard bites: without LICENSE in the list it fails.
+        let short: Vec<&str> = list.iter().copied().filter(|p| *p != "LICENSE").collect();
+        assert!(!run(&short).status.success());
+    }
 }

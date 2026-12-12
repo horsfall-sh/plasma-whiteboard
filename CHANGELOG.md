@@ -4,7 +4,7 @@
 
 - `make linux` failed to compile: the relay embeds `LICENSE` but the Docker context did not carry it.
   `LICENSE` and `NOTICE` are now in the context (one `TAR_PATHS` list in the Makefile).
-- New guard `scripts/check-tar-includes.sh` (`make check-tar`, also run by `make test` and `make linux`)
+- New guard `scripts/check-tar-includes.sh` (`make check-tar`, also run by `make test`, `make linux` and a relay unit test, so the `wasm` build row runs it)
   fails when a shipped include path lands outside that list.
 - A source comment no longer names a reviewer. No change to behaviour, boards or protocol.
 
