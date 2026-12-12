@@ -239,6 +239,9 @@ impl Shown {
 }
 
 /// A shape gesture in progress (board units).
+// One gesture is live at a time (a single `Option<Gest>`), never a collection, so the size gap
+// between variants costs nothing; boxing `Item` would touch every match site for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gest {
     NewBox {
@@ -1571,7 +1574,7 @@ impl Input {
                 let mut gs = vec![];
                 if let Some([x0, y0, x1, y1]) = shape::norm_box(&old.pts) {
                     (*dx, *dy) = Self::snap_by(h, x0, y0, *dx, *dy);
-                    let others = Self::other_boxes(h, &[old.id.clone()]);
+                    let others = Self::other_boxes(h, std::slice::from_ref(&old.id));
                     let (gx, gy, g) = guides::snap_move(
                         [x0 + *dx, y0 + *dy, x1 + *dx, y1 + *dy],
                         &others,
@@ -2731,7 +2734,7 @@ impl Input {
                 } else {
                     [mov.x, mov.y, fixed.x, fixed.y]
                 };
-                let bends = Self::route_after(&old, &ob, &p);
+                let bends = Self::route_after(old, &ob, &p);
                 Overlay {
                     ghosts: vec![(
                         old.c.clone(),
@@ -2745,7 +2748,7 @@ impl Input {
                 old, fx, fy, bb, ..
             } => {
                 let (px, py) = Self::snap(h, x, y);
-                let others = Self::other_boxes(h, &[old.id.clone()]);
+                let others = Self::other_boxes(h, std::slice::from_ref(&old.id));
                 let ((px, py), guides) =
                     guides::snap_corner((*fx, *fy), (px, py), &others, Self::guide_tol(h));
                 *bb = [fx.min(px), fy.min(py), fx.max(px), fy.max(py)];
@@ -4910,7 +4913,7 @@ mod tests {
     #[test]
     fn a_moved_box_snaps_its_left_edge_to_another_boxs_and_shows_a_guide() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        let (x, y) = mid(&mut h);
+        let (x, y) = mid(&h);
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
         drag(&mut h, &mut i, (x + 0.4, y + 0.3), (x + 0.5, y + 0.4));
@@ -4950,7 +4953,7 @@ mod tests {
     #[test]
     fn a_drawn_box_and_line_are_selected_only_when_the_setting_is_on() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        let (x, y) = mid(&mut h);
+        let (x, y) = mid(&h);
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         // off (the default): nothing is selected after drawing
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));

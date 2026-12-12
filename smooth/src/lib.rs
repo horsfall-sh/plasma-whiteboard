@@ -122,7 +122,7 @@ mod tests {
     fn tiny_and_degenerate_inputs() {
         assert_eq!(simplify(&mut [], 0.001), 0);
         assert_eq!(simplify(&mut [0.1, 0.1, 0.5], 0.001), 1);
-        let mut same = vec![0.3, 0.3, 0.5].repeat(50);
+        let mut same = [0.3, 0.3, 0.5].repeat(50);
         assert_eq!(simplify(&mut same, 0.001), 2);
     }
 

@@ -62,7 +62,7 @@ pub fn keep(path: &str, search: &str) -> String {
 /// anything else. `None` when the stamp is missing or the answer is not believable, which is
 /// what a clock the page cannot compare with its own looks like.
 pub fn age(now: f64, wall: f64, stamp: f64) -> Option<f64> {
-    if !(stamp > 0.0) {
+    if stamp.is_nan() || stamp <= 0.0 {
         return None;
     }
     let a = if stamp > 1e11 {
@@ -604,7 +604,7 @@ mod tests {
         let at = |x: f64, y: f64| Ptr {
             x: p.x + x,
             y: p.y + y,
-            ..p.clone()
+            ..*p
         };
         m.down(t0, age, p);
         let chain = m.began(true);
@@ -975,15 +975,7 @@ mod tests {
         let hand = ptr(9, Kind::Touch, 400.0, 500.0);
         m.down(1004.0, Some(2.0), &hand);
         m.handled(1040.0);
-        m.moved(
-            1005.0,
-            Some(90.0),
-            &Ptr {
-                x: 460.0,
-                ..hand.clone()
-            },
-            6,
-        );
+        m.moved(1005.0, Some(90.0), &Ptr { x: 460.0, ..hand }, 6);
         assert!(m.frame(1010.0));
         m.inked(1011.0);
         m.moved(
@@ -992,7 +984,7 @@ mod tests {
             &Ptr {
                 x: 103.0,
                 y: 204.0,
-                ..p.clone()
+                ..p
             },
             2,
         );
@@ -1183,7 +1175,7 @@ mod tests {
                 Some(2.0),
                 &Ptr {
                     x: 100.0 + i as f64,
-                    ..p.clone()
+                    ..p
                 },
                 1,
             );

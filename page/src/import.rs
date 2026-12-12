@@ -391,7 +391,7 @@ fn nearest(a: &Placed, b: &Placed) -> (u8, u8, (f64, f64), (f64, f64)) {
         for sb in 0..b.kind.sides() {
             let pb = shape::anchor_point(b.kind, &b.bb, sb, 0.5);
             let d = (pa.0 - pb.0).hypot(pa.1 - pb.1);
-            if best.as_ref().map_or(true, |x| d < x.0 - 1e-12) {
+            if best.as_ref().is_none_or(|x| d < x.0 - 1e-12) {
                 best = Some((d, sa, sb, pa, pb));
             }
         }
@@ -425,7 +425,14 @@ mod tests {
             .collect()
     }
 
-    fn lines(items: &[Item]) -> Vec<(&Item, Option<&Anchor>, Option<&Anchor>, &Vec<(f64, f64)>)> {
+    type LineRow<'a> = (
+        &'a Item,
+        Option<&'a Anchor>,
+        Option<&'a Anchor>,
+        &'a Vec<(f64, f64)>,
+    );
+
+    fn lines(items: &[Item]) -> Vec<LineRow<'_>> {
         items
             .iter()
             .filter_map(|i| match &i.sh {

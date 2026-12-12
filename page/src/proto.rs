@@ -131,6 +131,9 @@ impl ShelfEntry {
 }
 
 /// A frame from the relay.
+// A frame is parsed, matched once and dropped, never stored in bulk, so the size gap between
+// variants costs nothing; boxing would touch every match site for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum In {
     Hello {
@@ -224,18 +227,17 @@ impl In {
     }
 
     fn from_value(m: &Value) -> Option<In> {
-        let m = m;
         if !m.is_object() {
             return None;
         }
-        let id = || str_of(&m, "id").unwrap_or_default();
+        let id = || str_of(m, "id").unwrap_or_default();
         let l = || m.get("l").and_then(Value::as_i64);
         let k = || m.get("k").and_then(Value::as_i64).unwrap_or(0);
         Some(match m.get("t")?.as_str()? {
             "hello" => In::Hello {
                 edit: m.get("role").and_then(Value::as_str) == Some("edit"),
                 me: m.get("me").and_then(Value::as_i64),
-                view: str_of(&m, "view").filter(|v| !v.is_empty()),
+                view: str_of(m, "view").filter(|v| !v.is_empty()),
                 layers: list(m.get("layers"), LayerInfo::from_value).unwrap_or_default(),
                 shelf: list(m.get("shelf"), ShelfEntry::from_value).unwrap_or_default(),
             },
@@ -244,21 +246,21 @@ impl In {
             "b" => In::Begin {
                 id: id(),
                 l: l(),
-                c: str_of(&m, "c").unwrap_or_default(),
+                c: str_of(m, "c").unwrap_or_default(),
                 w: m.get("w").and_then(Value::as_f64).unwrap_or(0.0),
             },
             "p" => In::Points {
                 id: id(),
                 pts: nums(m.get("pts")),
             },
-            "e" => In::End(Item::from_value(&m)?),
+            "e" => In::End(Item::from_value(m)?),
             "ok" => In::Ok {
                 id: id(),
                 q: m.get("q").and_then(Value::as_f64),
             },
             "no" => In::No {
                 id: id(),
-                m: str_of(&m, "m").filter(|s| !s.is_empty()),
+                m: str_of(m, "m").filter(|s| !s.is_empty()),
             },
             "u" => In::Undo { id: id() },
             // Only removals and new items: a batch holds nothing else.
@@ -272,7 +274,7 @@ impl In {
             ),
             "l" => In::NewLayer {
                 l: l()?,
-                c: str_of(&m, "c").unwrap_or_default(),
+                c: str_of(m, "c").unwrap_or_default(),
             },
             "ld" => In::LayerDeleted { l: l()? },
             "lr" => In::LayerRestored {
@@ -309,13 +311,13 @@ impl In {
             },
             "nm" => In::Name {
                 l: l()?,
-                n: str_of(&m, "n"),
-                c: str_of(&m, "c"),
+                n: str_of(m, "n"),
+                c: str_of(m, "c"),
             },
             "pg" => In::Ping {
                 l: l(),
                 // `String(m.k || '?').slice(0, 1)`
-                k: str_of(&m, "k")
+                k: str_of(m, "k")
                     .filter(|s| !s.is_empty())
                     .and_then(|s| s.chars().next())
                     .unwrap_or('?')
@@ -323,8 +325,8 @@ impl In {
                 pts: nums(m.get("pts")),
             },
             "err" => In::Error {
-                code: str_of(&m, "code").unwrap_or_default(),
-                m: str_of(&m, "m").filter(|s| !s.is_empty()),
+                code: str_of(m, "code").unwrap_or_default(),
+                m: str_of(m, "m").filter(|s| !s.is_empty()),
             },
             _ => return None,
         })

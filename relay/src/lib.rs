@@ -238,7 +238,7 @@ fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     headers
         .get_all("x-forwarded-for")
         .iter()
-        .last()
+        .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse::<IpAddr>().ok())
@@ -806,7 +806,7 @@ async fn janitor(app: Arc<App>) {
     loop {
         tick.tick().await;
         app.ips.prune();
-        if app.cfg.ttl_days > 0 && n % 6 == 0 {
+        if app.cfg.ttl_days > 0 && n.is_multiple_of(6) {
             let skip = app.rooms.boards();
             let cutoff = db::now() - i64::from(app.cfg.ttl_days) * 86_400;
             let gone = app.db.sweep(cutoff, skip).await;
