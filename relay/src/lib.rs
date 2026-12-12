@@ -537,7 +537,16 @@ async fn local_import(
     };
     let data = match store::from_json(&doc) {
         Ok(d) => d,
-        Err(why) => return plain(StatusCode::BAD_REQUEST, &why),
+        Err(why) => {
+            return secure(
+                (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    why,
+                )
+                    .into_response(),
+            );
+        }
     };
     let edit = keys::random_key();
     let view = keys::view_key(&edit);
