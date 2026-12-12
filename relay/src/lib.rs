@@ -403,19 +403,19 @@ fn same_key(a: &str, b: &str) -> bool {
 }
 
 /// A-265: the check every `/local/*` route makes first. Err: a plain refusal (404 when not local).
-fn local_gate(app: &App, headers: &HeaderMap, addr: SocketAddr) -> Result<(), Response> {
+fn local_gate(app: &App, headers: &HeaderMap, addr: SocketAddr) -> Result<(), Box<Response>> {
     let Some(key) = app.cfg.local_key.as_deref() else {
-        return Err(plain(StatusCode::NOT_FOUND, "not found"));
+        return Err(Box::new(plain(StatusCode::NOT_FOUND, "not found")));
     };
     if !local_peer(headers, addr) {
-        return Err(plain(StatusCode::FORBIDDEN, "local only"));
+        return Err(Box::new(plain(StatusCode::FORBIDDEN, "local only")));
     }
     let given = headers
         .get("x-wb-run")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !same_key(given, key) {
-        return Err(plain(StatusCode::FORBIDDEN, "not available"));
+        return Err(Box::new(plain(StatusCode::FORBIDDEN, "not available")));
     }
     Ok(())
 }
@@ -475,7 +475,7 @@ async fn local_admit(
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(r) = local_gate(&app, &headers, addr) {
-        return r;
+        return *r;
     }
     app.touch();
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
@@ -503,7 +503,7 @@ async fn local_dump(
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(r) = local_gate(&app, &headers, addr) {
-        return r;
+        return *r;
     }
     app.touch();
     let edit = serde_json::from_slice::<serde_json::Value>(&body)
@@ -529,7 +529,7 @@ async fn local_import(
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(r) = local_gate(&app, &headers, addr) {
-        return r;
+        return *r;
     }
     app.touch();
     let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&body) else {
