@@ -20,7 +20,7 @@ Build and tag by commit:
 | `WB_DB` | `/data/whiteboard.db` (image default) | SQLite file. Put a volume at `/data`. |
 | `WB_TRUST_PROXY` | `1` | Believe `X-Forwarded-Proto` and `X-Forwarded-For`. |
 | `WB_TRUSTED_PROXIES_ALLOW_ANY` | unset | `1` lets a /0 network through. Leave unset. |
-| `WB_TRUSTED_PROXIES` | the gateway's pod network, e.g. `10.42.0.0/16` | Believe those headers only from a peer in these networks (comma-separated CIDRs). **Required** when `WB_TRUST_PROXY=1` and the address is not loopback: the relay refuses to start without it. |
+| `WB_TRUSTED_PROXIES` | your ingress gateway's pod or node CIDRs, e.g. `10.0.0.0/8` | Believe those headers only from a peer in these networks (comma-separated CIDRs). **Required** when `WB_TRUST_PROXY=1` and the address is not loopback: the relay refuses to start without it. |
 | `WB_TTL_DAYS` | default 90 | Days a board survives unused. 0 keeps for ever. |
 | `WB_MAX_DB_MB`, `WB_MAX_LOADED_MB`, `WB_MAX_ROOMS` | defaults | Storage and memory caps. |
 
@@ -50,5 +50,5 @@ address and refused when the database is full. Who can reach the host is the acc
 
 - One replica (SQLite, single writer). A PVC mounted at `/data`, with `fsGroup: 10001`.
 - Container port 8787; liveness and readiness on `GET /healthz`.
-- Gateway route: `whiteboard.jah74.dedyn.io` to the service, all paths, WebSocket upgrade allowed.
+- Gateway route: `whiteboard.example.internal` to the service, all paths, WebSocket upgrade allowed.
 - Set `WB_TRUST_PROXY=1` and `WB_TRUSTED_PROXIES` to the networks the gateway's pods use.

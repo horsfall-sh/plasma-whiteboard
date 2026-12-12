@@ -111,7 +111,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release the about panel in `web/index.html` shows; a test keeps the two equal.
 #[cfg(test)]
-const RELEASE: &str = "0.5.16";
+const RELEASE: &str = "0.5.17";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [
@@ -345,14 +345,14 @@ mod cidr_tests {
 
     #[test]
     fn networks_match_by_prefix() {
-        let c = parse_cidrs("10.42.0.0/16, fd00::/8,192.0.2.7").unwrap();
-        assert!(in_cidrs(&c, ip("10.42.9.9")));
-        assert!(!in_cidrs(&c, ip("10.43.0.1")));
+        let c = parse_cidrs("10.0.0.0/16, fd00::/8,192.0.2.7").unwrap();
+        assert!(in_cidrs(&c, ip("10.0.9.9")));
+        assert!(!in_cidrs(&c, ip("10.1.0.1")));
         assert!(in_cidrs(&c, ip("fd12::1")));
         assert!(!in_cidrs(&c, ip("fe80::1")));
         assert!(in_cidrs(&c, ip("192.0.2.7")));
         assert!(!in_cidrs(&c, ip("192.0.2.8")));
-        assert!(in_cidrs(&c, ip("::ffff:10.42.1.1")));
+        assert!(in_cidrs(&c, ip("::ffff:10.0.1.1")));
     }
 
     #[test]

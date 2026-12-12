@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.5.17 (A-269, scrub only)
+- Docs and test fixtures only, no behaviour change: LAB.md uses a placeholder host and generic CIDR wording; relay CIDR tests use documentation and private example ranges. `RELEASE` and the About panel are 0.5.17.
+
 ## v0.5.16 (A-269, lab relay)
 
 - New `WB_TRUSTED_PROXIES` (comma-separated CIDRs). With `WB_TRUST_PROXY=1`, `X-Forwarded-Proto` and `X-Forwarded-For` are believed only from a peer inside those networks; any other peer's headers are ignored. Unset keeps the old behaviour (any peer), which is right only when the proxy is on the loopback.
