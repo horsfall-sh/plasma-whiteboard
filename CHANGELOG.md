@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (A-248, first MCP slice)
+
+- **Agents on a board.** `POST /mcp` lets an AI agent work on one board once a person approves
+  it with a code: `wb_join`, `wb_read` (with a change feed), `wb_diagram`, `wb_import` (Mermaid
+  subset), `wb_edit` (own items only, atomic, undo) and `wb_export` (SVG). The owner has an Agent
+  access menu; an agent shows as a named, coloured cursor. Sessions end after 10 idle minutes or
+  2 hours. Wire details in PROTOCOL.md; no secret is ever logged (a test reads the source for it).
+- **SVG export:** a shape filled with the bucket tool is now exported with its fill (it was
+  exported unfilled).
+
 ## v0.5.6
 
 - **Relay hardening (A-256).** A failed write now stops that room's later writes; a shelf move or drop

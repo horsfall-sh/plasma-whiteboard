@@ -147,6 +147,32 @@ stored; undo, layer delete and restore only flip its state.
 The relay handles one board's messages one at a time and broadcasts in that order, so every client sees the
 same sequence. What is broadcast while a joining client's snapshot is still being sent is held for it (up to 8 MB) and sent right after, so a slow link is not dropped just for joining a big, busy board. A client that falls too far behind is disconnected with `slow` and gets a fresh snapshot when it reconnects; the page waits from the shortest delay again only after a connection has stayed ready for 30 s.
 
+## Agents and `/mcp` (A-248)
+
+An AI agent works on one board through `POST /mcp` (JSON-RPC 2.0, https only, no cross-origin
+page). It is let in by a person: the board's owner turns agents on (`ag`, the relay answers
+`{"t":"ag","on":true,"h":"<handle>"}`), the agent calls `wb_join` with the handle and a label of at
+most 40 characters and gets an 8-character code, and an owner or admin types the code (`adm` tells
+a page it may). The agent's own secret (32 to 128 characters, sent as the one `Mcp-Session-Id` header)
+is the session; it is never stored in the clear and never logged.
+
+| Limit | Value |
+| --- | --- |
+| Pending requests per board / per address | 8 (the oldest is evicted) / 2 |
+| A code can be approved for | 10 minutes after it was asked for |
+| Wrong codes the admin may type | 10 a minute, then approvals are refused for that minute |
+| Live agent sessions per board | 4 |
+| A session ends | 10 minutes after its last call, or 2 hours after approval, used or not |
+| `/mcp` calls per address | burst 20, then 2 a second |
+
+Tools: `wb_read` (items and what changed since the last read, at most 500 items), `wb_diagram`
+(nodes and edges laid out in one atomic batch, 40 nodes and 80 edges at most), `wb_import` (a
+Mermaid flowchart subset or the same nodes and edges), `wb_edit` (up to 100 ops on the agent's own
+items only, all or nothing, with `undo` of the last edit), `wb_export` (the board as one SVG: no
+script, no link), `wb_join`. An agent draws on its own layer through the same checks as a person
+(the `x` batch and its limits) and shows as a named, coloured cursor (`cu`). Every refusal of a
+caller who is not let in is the same text, `not available`.
+
 ## Limits
 
 | Limit | Value |

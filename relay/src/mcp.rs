@@ -720,4 +720,50 @@ mod tests {
         }
         assert!(svg.matches("<rect").count() + svg.matches("<path").count() >= 3);
     }
+
+    /// The log check (A-248 step 12): the agent code writes no log line at all, and no line the
+    /// relay does write names a secret, handle, code or label.
+    #[test]
+    fn nothing_that_logs_can_carry_an_agent_secret() {
+        for (name, src) in [
+            ("mcp.rs", include_str!("mcp.rs")),
+            ("agent.rs", include_str!("agent.rs")),
+            ("edit.rs", include_str!("edit.rs")),
+            ("diagram.rs", include_str!("diagram.rs")),
+            ("import.rs", include_str!("import.rs")),
+        ] {
+            // The test module's own text is after the first `#[cfg(test)]`.
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            for bad in [
+                "eprintln!",
+                "println!",
+                "print!",
+                "dbg!",
+                "log::",
+                "tracing::",
+            ] {
+                assert!(!code.contains(bad), "{name} uses {bad}");
+            }
+        }
+        for (name, src) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("room.rs", include_str!("room.rs")),
+            ("db.rs", include_str!("db.rs")),
+        ] {
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            let mut rest = code;
+            while let Some(i) = rest.find("eprintln!(") {
+                let call = &rest[i..];
+                let end = call.find(");").unwrap_or(call.len());
+                let line = call[..end].to_lowercase();
+                for word in ["secret", "handle", "code", "label", "token"] {
+                    assert!(
+                        !line.contains(word),
+                        "{name}: a log line names {word}: {line}"
+                    );
+                }
+                rest = &call[end..];
+            }
+        }
+    }
 }
