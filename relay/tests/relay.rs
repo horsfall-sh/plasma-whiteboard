@@ -1340,6 +1340,49 @@ async fn a_cursor_reaches_the_others_only_and_is_not_stored() {
     s.stop().await;
 }
 
+/// One POST to /mcp with the given extra header lines; the status code.
+async fn mcp_status(addr: &str, extra: &str) -> u16 {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: test\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut sock = TcpStream::connect(addr).await.unwrap();
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    sock.read_to_end(&mut buf).await.unwrap();
+    String::from_utf8_lossy(&buf)[9..12].parse().unwrap()
+}
+
+#[tokio::test]
+async fn the_agent_endpoint_needs_https_a_same_site_origin_and_counts_the_real_address() {
+    let db = temp_db("mcpedge");
+    let s = start_with(Config {
+        trust_proxy: true,
+        ..config(&db)
+    })
+    .await;
+    let https = "X-Forwarded-Proto: https\r\n";
+    // Plain http, or another site's page, is refused.
+    assert_eq!(mcp_status(&s.addr, "").await, 403);
+    let evil = format!("{https}Origin: https://evil.example\r\n");
+    assert_eq!(mcp_status(&s.addr, &evil).await, 403);
+    // The limit is counted per forwarded client address, not per proxy connection:
+    // address A runs out after its burst, address B on the same proxy does not.
+    let a = format!("{https}X-Forwarded-For: 203.0.113.1\r\n");
+    let b = format!("{https}X-Forwarded-For: 203.0.113.2\r\n");
+    let mut limited = false;
+    for _ in 0..30 {
+        if mcp_status(&s.addr, &a).await == 429 {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "address A was never slowed down");
+    assert_ne!(mcp_status(&s.addr, &b).await, 429);
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn presence_lists_the_layers_that_are_connected() {
     let s = start(&temp_db("online")).await;
