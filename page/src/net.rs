@@ -573,6 +573,16 @@ impl Conn {
         }
     }
 
+    /// Items drawn while online (an import): queue them behind whatever is still uploading and
+    /// start a bite if none is running (a running one has a timer and picks them up).
+    pub fn upload(&mut self, h: &mut impl Host, ids: Vec<String>) {
+        let idle = self.todo.is_empty();
+        self.todo.extend(ids);
+        if idle {
+            self.bite(h, self.sock);
+        }
+    }
+
     /// One `bite` of the upload, on socket `sock`. It stops when the socket changed; the next
     /// `ready` starts again.
     pub fn bite(&mut self, h: &mut impl Host, sock: u64) {
@@ -1290,6 +1300,29 @@ mod tests {
         c.connect();
         c.bite(&mut h, 1);
         assert_eq!(h.sent.len(), 202);
+    }
+
+    /// v0.5.7: an import goes up in bites, not in one burst the relay's rate limit would cut off.
+    #[test]
+    fn an_import_goes_up_in_bites() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = online(&mut h, &mut inp, true);
+        let ids: Vec<String> = (0..250).map(|i| format!("m{i:03}")).collect();
+        for id in &ids {
+            h.b.pending.insert(id.clone(), it(id, 2, None));
+        }
+        c.upload(&mut h, ids);
+        assert_eq!(h.sent.len(), 100, "the first bite only");
+        assert_eq!(h.take(), ["schedule 500 Bite(1)"]);
+        // more arrives while a bite is waiting: queued, no second timer
+        h.b.pending.insert("late".into(), it("late", 2, None));
+        c.upload(&mut h, vec!["late".into()]);
+        assert_eq!((h.sent.len(), h.take().len()), (100, 0));
+        c.bite(&mut h, 1);
+        c.bite(&mut h, 1);
+        assert_eq!(h.sent.len(), 251);
+        assert!(h.sent[250].starts_with(r#"{"t":"s","id":"late""#));
+        assert!(h.take().is_empty() || c.todo.is_empty());
     }
 
     #[test]
