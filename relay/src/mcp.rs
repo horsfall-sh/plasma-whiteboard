@@ -810,7 +810,13 @@ mod tests {
     async fn board_with_agent(
         tag: &str,
         secret: &str,
-    ) -> (Rooms, Db, std::sync::Arc<Room>, String, std::path::PathBuf) {
+    ) -> (
+        std::sync::Arc<Rooms>,
+        Db,
+        std::sync::Arc<Room>,
+        String,
+        std::path::PathBuf,
+    ) {
         use crate::db::Role;
         let path = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
