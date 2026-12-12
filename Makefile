@@ -40,7 +40,7 @@ run: wasm
 RUST_IMAGE = rust:1.96.0-alpine@sha256:f87aa870663e2b57ec8c69de82c7eedf7383bee987eef7612c0359635eaadb41
 linux: wasm
 	mkdir -p relay/target-linux/release
-	tar -c --exclude target --exclude target-linux relay web | \
+	tar -c --exclude target --exclude target-linux relay web page smooth crumple | \
 	  docker run --rm -i --platform linux/amd64 -v wb-cargo-cache:/usr/local/cargo/registry $(RUST_IMAGE) \
 	  sh -c "apk add --no-cache musl-dev >/dev/null && mkdir /src && tar -x -C /src && cd /src/relay && cargo build --release --locked >&2 && cat target/release/wb-relay" \
 	  > relay/target-linux/release/wb-relay.tmp
