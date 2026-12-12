@@ -224,7 +224,9 @@ body.edit.bucket #live { cursor: cell; }
   #bar { flex-wrap: wrap; }
   #bar #moreBtn { display: inline-block; }
   #bar .more { display: none !important; }
-  #bar.open .more { display: inline-block !important; order: 2; }  /* the core row stays put; the rest wrap below it */
+  #bar.open .more { display: inline-block !important; order: 2; }
+  #bar.open #moreBtn { order: 1; }
+  #bar.open::after { content: ""; order: 1; flex: 0 0 100%; height: 0; }  /* the core row stays put; the rest wrap below it */
   #bar.open .sep.more { display: block !important; }
   #bar button, #bar .sep { flex: none; }
 }
