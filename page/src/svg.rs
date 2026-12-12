@@ -9,7 +9,7 @@
 use crate::geom::Op;
 use crate::proto::Item;
 use crate::render::{draw_full, Bounds, Surface};
-use crate::shape::{is_colour, Scene};
+use crate::shape::{is_colour, Align, BoxKind, Scene, Shape};
 use crate::view::View;
 use std::fmt::Write;
 
@@ -67,6 +67,8 @@ pub struct SvgSurface {
     fill_over: Option<String>,
     d: String,
     skip: bool,
+    /// The opacity of what is drawn now (`globalAlpha`).
+    alpha: f64,
     /// x0, y0, x1, y1 of everything drawn; `None` until something is.
     bb: Option<[f64; 4]>,
 }
@@ -81,6 +83,7 @@ impl Default for SvgSurface {
             fill_over: None,
             d: String::new(),
             skip: false,
+            alpha: 1.0,
             bb: None,
         }
     }
@@ -101,6 +104,15 @@ impl SvgSurface {
     fn pt(&mut self, x: f64, y: f64) -> String {
         self.grow(x, y, self.lw / 2.0);
         format!("{} {}", n(x), n(y))
+    }
+
+    /// ` opacity="..."` when drawing is not opaque.
+    fn alpha_attr(&self) -> String {
+        if self.alpha < 1.0 {
+            format!(" opacity=\"{}\"", n(self.alpha))
+        } else {
+            String::new()
+        }
     }
 
     fn dash_attr(&self) -> String {
@@ -204,11 +216,12 @@ impl Surface for SvgSurface {
                     let _ = writeln!(
                         self.out,
                         "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" \
-                         stroke-linecap=\"round\" stroke-linejoin=\"round\"{}/>",
+                         stroke-linecap=\"round\" stroke-linejoin=\"round\"{}{}/>",
                         self.d.trim_end(),
                         self.stroke,
                         n(self.lw),
-                        self.dash_attr()
+                        self.dash_attr(),
+                        self.alpha_attr()
                     );
                 }
             }
@@ -220,9 +233,10 @@ impl Surface for SvgSurface {
                         .unwrap_or_else(|| self.stroke.clone());
                     let _ = writeln!(
                         self.out,
-                        "<path d=\"{}\" fill=\"{}\" stroke=\"none\"/>",
+                        "<path d=\"{}\" fill=\"{}\" stroke=\"none\"{}/>",
                         self.d.trim_end(),
-                        f
+                        f,
+                        self.alpha_attr()
                     );
                 }
             }
@@ -230,14 +244,21 @@ impl Surface for SvgSurface {
                 self.grow(x, y, r);
                 let _ = writeln!(
                     self.out,
-                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"/>",
+                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"{}/>",
                     n(x),
                     n(y),
                     n(r),
-                    self.stroke
+                    self.stroke,
+                    self.alpha_attr()
                 );
             }
-            Op::Alpha(_) => {}
+            Op::Alpha(a) => {
+                self.alpha = if a.is_finite() {
+                    a.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            }
             Op::FillColor(rgb) => {
                 // The canvas sets the fill style and fills at once (`render.rs`), so this draws.
                 self.fill_over = Some(format!("#{:06x}", rgb & 0xff_ffff));
@@ -275,6 +296,40 @@ impl Surface for SvgSurface {
         }
     }
 
+    fn label(&mut self, font: &str, c: &str, align: Align, lines: &[(String, f64, f64)]) {
+        if self.skip {
+            return;
+        }
+        let size = font_px(font);
+        let anchor = match align {
+            Align::Left => "start",
+            Align::Center => "middle",
+            Align::Right => "end",
+        };
+        for (line, x, y) in lines {
+            let w = self.measure(font, line);
+            let (l, r) = match align {
+                Align::Left => (*x, *x + w),
+                Align::Center => (*x - w / 2.0, *x + w / 2.0),
+                Align::Right => (*x - w, *x),
+            };
+            self.grow(l, *y - size / 2.0, 0.0);
+            self.grow(r, *y + size / 2.0, 0.0);
+            let _ = writeln!(
+                self.out,
+                "<text x=\"{}\" y=\"{}\" fill=\"{}\" style=\"font:{}\" text-anchor=\"{}\" \
+                 dominant-baseline=\"middle\" xml:space=\"preserve\"{}>{}</text>",
+                n(*x),
+                n(*y),
+                colour(c),
+                esc(font),
+                anchor,
+                self.alpha_attr(),
+                esc(line)
+            );
+        }
+    }
+
     /// No font metrics outside a browser: an average advance of 0.55 em per character.
     fn measure(&mut self, font: &str, line: &str) -> f64 {
         line.chars().count() as f64 * 0.55 * font_px(font)
@@ -301,7 +356,21 @@ pub fn export(items: &[Item], bg: Option<&str>) -> String {
     let scene = Scene::build(items.iter(), |_| false);
     let mut ctx = SvgSurface::default();
     let mut bounds = Bounds::default();
-    for it in items {
+    // frames sit behind what they hold, whenever they were drawn
+    let frame = |it: &Item| {
+        matches!(
+            it.sh,
+            Some(Shape::Box {
+                kind: BoxKind::Frame,
+                ..
+            })
+        )
+    };
+    for it in items
+        .iter()
+        .filter(|i| frame(i))
+        .chain(items.iter().filter(|i| !frame(i)))
+    {
         if it.eraser().is_some() {
             continue;
         }
@@ -451,5 +520,23 @@ mod tests {
         assert_eq!(n(0.126), "0.13");
         assert_eq!(n(-0.001), "0");
         assert_eq!(n(f64::NAN), "0");
+    }
+
+    #[test]
+    fn a_label_is_drawn_inside_its_shape_and_a_frame_is_behind_what_it_holds() {
+        let it = items(vec![
+            // the member comes first on the board, the frame after it
+            json!({"id":"m","c":"#336699","w":0.004,"pts":[0.2,0.2,0.5,0.4,0.3,0.5],
+                   "sh":{"k":"rect","n":"m","f":false,"l":"Hello","tc":"#dc2626","tb":true,"o":0.5}}),
+            json!({"id":"f","c":"#336699","w":0.004,"pts":[0.1,0.1,0.5,0.9,0.6,0.5],
+                   "sh":{"k":"frame","n":"f","f":false,"l":"Group"}}),
+        ]);
+        let svg = export(&it, Some("#ffffff"));
+        let frame_at = svg.find("Group").expect("the frame's title");
+        let member_at = svg.find("Hello").expect("the member's label");
+        assert!(frame_at < member_at, "the frame is drawn first");
+        assert!(svg.contains("text-anchor=\"middle\""), "{svg}");
+        assert!(svg.contains("fill=\"#dc2626\""), "label colour");
+        assert!(svg.contains("opacity=\"0.5\""), "opacity");
     }
 }

@@ -9,10 +9,27 @@ use indexmap::IndexMap;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// `qOf`: an item the relay has not stored sorts after every stored one.
+/// `qOf`: an item the relay has not stored sorts after every stored one. A frame (a titled
+/// container) sorts before everything that is not one, so it is always behind what it holds
+/// and moving a member or the frame never covers the other.
 pub fn q_of(s: &Item) -> f64 {
-    s.q.unwrap_or(f64::INFINITY)
+    let frame = matches!(
+        s.sh,
+        Some(crate::shape::Shape::Box {
+            kind: crate::shape::BoxKind::Frame,
+            ..
+        })
+    );
+    match (s.q, frame) {
+        (Some(q), true) => q - FRAME_BACK,
+        (None, true) => -FRAME_BACK / 2.0,
+        (None, false) => f64::INFINITY,
+        (Some(q), false) => q,
+    }
 }
+
+/// How far behind the rest a frame is put in the order (stored positions are far smaller).
+const FRAME_BACK: f64 = 1.0e15;
 
 /// `byQ`.
 pub fn by_q(a: &Item, b: &Item) -> Ordering {
@@ -814,5 +831,26 @@ mod tests {
         assert!(b.layers[&3].del);
         b.uncrumpled(vec![], None);
         assert_eq!(order(&b), ["x", "y", "m"]);
+    }
+
+    #[test]
+    fn a_frame_is_ordered_behind_everything_else_however_late_it_came() {
+        use crate::proto::Item;
+        use serde_json::json;
+        let it = |id: &str, k: &str, q: f64| {
+            let mut v = json!({"id":id,"c":"#000000","w":0.004,"q":q,"pts":[0.1,0.1,0.5,0.2,0.2,0.5],
+                "sh":{"k":k,"n":id,"f":false}});
+            if q.is_nan() {
+                v.as_object_mut().unwrap().remove("q");
+            }
+            Item::from_value(&v).unwrap()
+        };
+        let mut b = Board::default();
+        b.insert(it("a", "rect", 1.0));
+        b.insert(it("f", "frame", 2.0));
+        b.insert(it("b", "ellipse", 3.0));
+        b.insert(it("g", "frame", f64::NAN));
+        let order: Vec<&str> = b.strokes.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, ["f", "g", "a", "b"]);
     }
 }

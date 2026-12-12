@@ -17,6 +17,7 @@ pub mod hold;
 pub mod import;
 pub mod input;
 pub mod json;
+pub mod label;
 pub mod lag;
 pub mod local;
 pub mod model;

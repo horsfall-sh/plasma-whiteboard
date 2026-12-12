@@ -40,6 +40,16 @@ pub enum BoxKind {
     /// A-249: a can. On the wire it is a `rect` whose node name starts with [`CYL_PREFIX`]
     /// (the relay accepts no other kind); an old client draws it as a plain box.
     Cyl,
+    /// A decision: a rhombus whose points are the middles of the box's sides.
+    Diamond,
+    Hex,
+    /// A parallelogram (input or output).
+    Para,
+    /// A page with a wavy bottom edge.
+    Doc,
+    /// A labelled container: a box with its title at the top left. It is meant to sit behind
+    /// its members.
+    Frame,
 }
 
 /// The node-name prefix that marks a rect as a cylinder (A-249, ADR 0002).
@@ -55,12 +65,19 @@ impl BoxKind {
         }
     }
 
-    /// The kind on the wire: a cylinder travels as `rect`.
+    /// The kind on the wire. A cylinder used to travel as a `rect` named `cyl_...` and is still
+    /// read that way (see [`BoxKind::from_wire`]), but is written as `cyl`.
     pub fn key(self) -> &'static str {
         match self {
-            BoxKind::Rect | BoxKind::Cyl => "rect",
+            BoxKind::Rect => "rect",
+            BoxKind::Cyl => "cyl",
             BoxKind::Ellipse => "ellipse",
             BoxKind::Tri => "tri",
+            BoxKind::Diamond => "diamond",
+            BoxKind::Hex => "hex",
+            BoxKind::Para => "para",
+            BoxKind::Doc => "doc",
+            BoxKind::Frame => "frame",
         }
     }
 
@@ -69,6 +86,12 @@ impl BoxKind {
             "rect" => BoxKind::Rect,
             "ellipse" => BoxKind::Ellipse,
             "tri" => BoxKind::Tri,
+            "cyl" => BoxKind::Cyl,
+            "diamond" => BoxKind::Diamond,
+            "hex" => BoxKind::Hex,
+            "para" => BoxKind::Para,
+            "doc" => BoxKind::Doc,
+            "frame" => BoxKind::Frame,
             _ => return None,
         })
     }
@@ -83,11 +106,7 @@ impl BoxKind {
 
     /// A fresh node name for a box of this kind, from a fresh id.
     pub fn node_name(self, id: &str) -> String {
-        if self == BoxKind::Cyl {
-            format!("{CYL_PREFIX}{id}")
-        } else {
-            id.to_string()
-        }
+        id.to_string()
     }
 
     /// How many sides carry anchors: a triangle has three.
@@ -225,8 +244,36 @@ impl Dash {
     }
 }
 
+/// How a label sits in its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl Align {
+    pub fn key(self) -> &'static str {
+        match self {
+            Align::Left => "l",
+            Align::Center => "c",
+            Align::Right => "r",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<Align> {
+        Some(match k {
+            "l" => Align::Left,
+            "c" => Align::Center,
+            "r" => Align::Right,
+            _ => return None,
+        })
+    }
+}
+
 /// The style and grouping an item carries in its `sh`, apart from its shape: groups (outer
-/// first), the line style, a box's fill colour, and bold/italic text. The default is none.
+/// first), the line style, a box's fill colour, bold/italic text, and for a shape or an arrow
+/// its bound label and how it and the shape look. The default is none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub g: Vec<String>,
@@ -234,6 +281,20 @@ pub struct Style {
     pub fc: Option<String>,
     pub b: bool,
     pub i: bool,
+    /// The label bound to a shape or an arrow (`l`).
+    pub l: Option<String>,
+    /// Label colour (`tc`); the outline colour when absent.
+    pub tc: Option<String>,
+    /// Label font size in board units (`fs`); absent: the default for the kind.
+    pub fs: Option<f64>,
+    /// Label alignment (`ta`); absent: centred (a frame's title: left).
+    pub ta: Option<Align>,
+    /// Corner radius of a box, a share of its shorter side (`rr`).
+    pub rr: Option<f64>,
+    /// Opacity of the whole item (`o`); absent: opaque.
+    pub o: Option<f64>,
+    /// The stable name an item keeps while edits replace it (`rf`).
+    pub rf: Option<String>,
 }
 
 /// The deepest a group may nest, as the relay allows.
@@ -264,13 +325,64 @@ impl Style {
             .filter(|c| is_colour(c))
             .map(str::to_ascii_lowercase);
         let flag = |k| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let colour = |k| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|c| is_colour(c))
+                .map(str::to_ascii_lowercase)
+        };
+        let num = |k| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         Style {
             g,
             d,
             fc,
-            b: flag("b"),
-            i: flag("i"),
+            // text says `b` and `i`; a shape or an arrow, whose `b` is an end, says `tb` and `ti`
+            b: flag("b") || flag("tb"),
+            i: flag("i") || flag("ti"),
+            l: v.get("l").and_then(Value::as_str).map(str::to_string),
+            tc: colour("tc"),
+            fs: num("fs").filter(|x| *x > 0.0),
+            ta: v
+                .get("ta")
+                .and_then(Value::as_str)
+                .and_then(Align::from_key),
+            rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
+            o: num("o").map(|x| x.clamp(0.05, 1.0)),
+            rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
         }
+    }
+
+    /// The label and look keys of a shape or an arrow, in the relay's canonical order.
+    fn look_fields(&self, boxy: bool) -> Vec<(&'static str, J)> {
+        let mut f = vec![];
+        if let Some(l) = &self.l {
+            f.push(("l", J::str(l)));
+        }
+        if let Some(c) = &self.tc {
+            f.push(("tc", J::str(c)));
+        }
+        if let Some(x) = self.fs {
+            f.push(("fs", J::Num(x)));
+        }
+        if self.b {
+            f.push(("tb", J::Bool(true)));
+        }
+        if self.i {
+            f.push(("ti", J::Bool(true)));
+        }
+        if let Some(a) = self.ta {
+            f.push(("ta", J::str(a.key())));
+        }
+        if let (true, Some(x)) = (boxy, self.rr) {
+            f.push(("rr", J::Num(x)));
+        }
+        if let Some(x) = self.o {
+            f.push(("o", J::Num(x)));
+        }
+        if let Some(r) = &self.rf {
+            f.push(("rf", J::str(r)));
+        }
+        f
     }
 
     /// The outermost group, which a click selects.
@@ -299,6 +411,7 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             if let Some(fc) = &st.fc {
                 f.push(("fc", J::str(fc)));
             }
+            f.extend(st.look_fields(true));
             f
         }
         Some(Shape::Line { h, a, b, bends }) => {
@@ -315,10 +428,11 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
                     J::Arr(bends.iter().map(|&(x, y)| J::nums(&[x, y])).collect()),
                 ));
             }
+            f.extend(st.look_fields(false));
             f
         }
         None if text => {
-            if !st.b && !st.i && st.g.is_empty() {
+            if !st.b && !st.i && st.g.is_empty() && st.rf.is_none() {
                 return None;
             }
             let mut f = vec![("k", J::str("text"))];
@@ -328,16 +442,26 @@ pub fn sh_json(sh: Option<&Shape>, st: &Style, text: bool) -> Option<J> {
             if st.i {
                 f.push(("i", J::Bool(true)));
             }
+            if let Some(r) = &st.rf {
+                f.push(("rf", J::str(r)));
+            }
             if !st.g.is_empty() {
                 f.push(g());
             }
             return Some(J::obj(f));
         }
         None => {
-            if st.g.is_empty() {
+            if st.g.is_empty() && st.rf.is_none() {
                 return None;
             }
-            return Some(J::obj([("k", J::str("ink")), g()]));
+            let mut f = vec![("k", J::str("ink"))];
+            if !st.g.is_empty() {
+                f.push(g());
+            }
+            if let Some(r) = &st.rf {
+                f.push(("rf", J::str(r)));
+            }
+            return Some(J::obj(f));
         }
     };
     if let Some(d) = st.d.key() {
@@ -449,6 +573,13 @@ pub fn norm_box(pts: &[f64]) -> Option<[f64; 4]> {
     Some([ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)])
 }
 
+/// How far a parallelogram leans, a share of its width.
+pub const PARA_SKEW: f64 = 0.18;
+/// How much of its width a hexagon's corners are cut by, each side.
+pub const HEX_CUT: f64 = 0.2;
+/// How far above a document's bottom its wavy edge runs, a share of its height.
+pub const DOC_WAVE: f64 = 0.08;
+
 /// The point at side `s`, `t` along it, on a shape of `kind` in box `bb`. Sides run
 /// clockwise: a box's top, right, bottom, left; an ellipse's quarter arcs around the top,
 /// right, bottom and left points; a triangle's right edge, base, left edge (apex at the top
@@ -458,12 +589,74 @@ pub fn anchor_point(kind: BoxKind, bb: &[f64; 4], s: u8, t: f64) -> (f64, f64) {
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let lerp = |a: (f64, f64), b: (f64, f64)| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
     match kind {
-        BoxKind::Rect | BoxKind::Cyl => match s % 4 {
+        BoxKind::Rect | BoxKind::Cyl | BoxKind::Frame => match s % 4 {
             0 => lerp((x0, y0), (x1, y0)),
             1 => lerp((x1, y0), (x1, y1)),
             2 => lerp((x1, y1), (x0, y1)),
             _ => lerp((x0, y1), (x0, y0)),
         },
+        BoxKind::Doc => {
+            // the bottom edge is a wave about its baseline, a little above the box's bottom
+            let yb = y1 - (y1 - y0) * DOC_WAVE;
+            match s % 4 {
+                0 => lerp((x0, y0), (x1, y0)),
+                1 => lerp((x1, y0), (x1, yb)),
+                2 => lerp((x1, yb), (x0, yb)),
+                _ => lerp((x0, yb), (x0, y0)),
+            }
+        }
+        BoxKind::Diamond => {
+            // each side runs through its own vertex (at t 0.5): from the vertex before it,
+            // through it, to the vertex after it
+            let v = [(cx, y0), (x1, cy), (cx, y1), (x0, cy)];
+            let (prev, me, next) = (
+                v[(s as usize + 3) % 4],
+                v[s as usize % 4],
+                v[(s as usize + 1) % 4],
+            );
+            if t < 0.5 {
+                let u = t * 2.0;
+                (prev.0 + (me.0 - prev.0) * u, prev.1 + (me.1 - prev.1) * u)
+            } else {
+                let u = (t - 0.5) * 2.0;
+                (me.0 + (next.0 - me.0) * u, me.1 + (next.1 - me.1) * u)
+            }
+        }
+        BoxKind::Para => {
+            let k = (x1 - x0) * PARA_SKEW;
+            match s % 4 {
+                0 => lerp((x0 + k, y0), (x1, y0)),
+                1 => lerp((x1, y0), (x1 - k, y1)),
+                2 => lerp((x1 - k, y1), (x0, y1)),
+                _ => lerp((x0, y1), (x0 + k, y0)),
+            }
+        }
+        BoxKind::Hex => {
+            let k = (x1 - x0) * HEX_CUT;
+            // top and bottom are single edges; the right and left sides bend at their vertex
+            match s % 4 {
+                0 => lerp((x0 + k, y0), (x1 - k, y0)),
+                1 => {
+                    if t < 0.5 {
+                        let u = t * 2.0;
+                        ((x1 - k) + k * u, y0 + (cy - y0) * u)
+                    } else {
+                        let u = (t - 0.5) * 2.0;
+                        (x1 - k * u, cy + (y1 - cy) * u)
+                    }
+                }
+                2 => lerp((x1 - k, y1), (x0 + k, y1)),
+                _ => {
+                    if t < 0.5 {
+                        let u = t * 2.0;
+                        ((x0 + k) - k * u, y1 + (cy - y1) * u)
+                    } else {
+                        let u = (t - 0.5) * 2.0;
+                        (x0 + k * u, cy + (y0 - cy) * u)
+                    }
+                }
+            }
+        }
         BoxKind::Ellipse => {
             // y grows downwards, so the top is at -pi/2 and clockwise is increasing angle
             let a = -FRAC_PI_2 + (s % 4) as f64 * FRAC_PI_2 + (t - 0.5) * FRAC_PI_2;
@@ -801,23 +994,100 @@ pub fn box_ops(
     w: f64,
     bw: f64,
 ) -> Vec<Op> {
+    box_ops_r(kind, bb, fill, fc, d, w, bw, None)
+}
+
+/// [`box_ops`] with a corner radius (`rr`, a share of the shorter side) for a box.
+#[allow(clippy::too_many_arguments)]
+pub fn box_ops_r(
+    kind: BoxKind,
+    bb: &[f64; 4],
+    fill: bool,
+    fc: Option<&str>,
+    d: Dash,
+    w: f64,
+    bw: f64,
+    rr: Option<f64>,
+) -> Vec<Op> {
     let [x0, y0, x1, y1] = bb.map(|v| v * bw);
     let lw = line_w(w, bw, 0.5);
     let mut o = vec![Op::LineWidth(lw), Op::Begin];
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     match kind {
-        BoxKind::Rect => o.extend([
-            Op::MoveTo(x0, y0),
-            Op::LineTo(x1, y0),
-            Op::LineTo(x1, y1),
-            Op::LineTo(x0, y1),
+        BoxKind::Rect | BoxKind::Frame => {
+            let r = rr.unwrap_or(if kind == BoxKind::Frame { 0.04 } else { 0.0 });
+            let r = r.clamp(0.0, 0.5) * (x1 - x0).min(y1 - y0);
+            if r > 0.5 {
+                o.extend([
+                    Op::MoveTo(x0 + r, y0),
+                    Op::LineTo(x1 - r, y0),
+                    Op::Quad(x1, y0, x1, y0 + r),
+                    Op::LineTo(x1, y1 - r),
+                    Op::Quad(x1, y1, x1 - r, y1),
+                    Op::LineTo(x0 + r, y1),
+                    Op::Quad(x0, y1, x0, y1 - r),
+                    Op::LineTo(x0, y0 + r),
+                    Op::Quad(x0, y0, x0 + r, y0),
+                    Op::Close,
+                ]);
+            } else {
+                o.extend([
+                    Op::MoveTo(x0, y0),
+                    Op::LineTo(x1, y0),
+                    Op::LineTo(x1, y1),
+                    Op::LineTo(x0, y1),
+                    Op::Close,
+                ]);
+            }
+        }
+        BoxKind::Diamond => o.extend([
+            Op::MoveTo(cx, y0),
+            Op::LineTo(x1, cy),
+            Op::LineTo(cx, y1),
+            Op::LineTo(x0, cy),
             Op::Close,
         ]),
+        BoxKind::Hex => {
+            let k = (x1 - x0) * HEX_CUT;
+            o.extend([
+                Op::MoveTo(x0 + k, y0),
+                Op::LineTo(x1 - k, y0),
+                Op::LineTo(x1, cy),
+                Op::LineTo(x1 - k, y1),
+                Op::LineTo(x0 + k, y1),
+                Op::LineTo(x0, cy),
+                Op::Close,
+            ]);
+        }
+        BoxKind::Para => {
+            let k = (x1 - x0) * PARA_SKEW;
+            o.extend([
+                Op::MoveTo(x0 + k, y0),
+                Op::LineTo(x1, y0),
+                Op::LineTo(x1 - k, y1),
+                Op::LineTo(x0, y1),
+                Op::Close,
+            ]);
+        }
+        BoxKind::Doc => {
+            let a = (y1 - y0) * DOC_WAVE;
+            let (yb, bump, l) = (y1 - a, a * 1.33, (x1 - x0) / 2.0);
+            o.extend([
+                Op::MoveTo(x0, y0),
+                Op::LineTo(x1, y0),
+                Op::LineTo(x1, yb),
+                Op::Bezier(x1 - 0.36 * l, yb + bump, x1 - 0.64 * l, yb + bump, cx, yb),
+                Op::Bezier(cx - 0.36 * l, yb - bump, cx - 0.64 * l, yb - bump, x0, yb),
+                Op::Close,
+            ]);
+        }
         BoxKind::Cyl => {
             // a flat ellipse on top, straight sides, a curved bottom edge
             const K: f64 = 0.552_284_749_8;
             let (rx, cx) = ((x1 - x0) / 2.0, (x0 + x1) / 2.0);
             let ry = ((y1 - y0) * 0.15).min(rx).max(0.0);
             let yb = y1 - ry;
+            let _ = cy;
             o.extend([
                 Op::MoveTo(x0, y0 + ry),
                 Op::LineTo(x0, yb),
@@ -827,14 +1097,9 @@ pub fn box_ops(
                 Op::Ellipse(cx, y0 + ry, rx, ry),
             ]);
         }
-        BoxKind::Ellipse => o.push(Op::Ellipse(
-            (x0 + x1) / 2.0,
-            (y0 + y1) / 2.0,
-            (x1 - x0) / 2.0,
-            (y1 - y0) / 2.0,
-        )),
+        BoxKind::Ellipse => o.push(Op::Ellipse(cx, cy, (x1 - x0) / 2.0, (y1 - y0) / 2.0)),
         BoxKind::Tri => o.extend([
-            Op::MoveTo((x0 + x1) / 2.0, y0),
+            Op::MoveTo(cx, y0),
             Op::LineTo(x1, y1),
             Op::LineTo(x0, y1),
             Op::Close,
@@ -1002,7 +1267,7 @@ pub fn bent_ops(p: &[f64; 4], bends: &[(f64, f64)], w: f64, h: Heads, d: Dash, b
 pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f64; 4]>)> {
     match it.sh.as_ref()? {
         Shape::Box { kind, fill, .. } => Some((
-            box_ops(
+            box_ops_r(
                 *kind,
                 &norm_box(&it.pts)?,
                 *fill,
@@ -1010,6 +1275,7 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
                 it.st.d,
                 it.w,
                 bw,
+                it.st.rr,
             ),
             None,
         )),
@@ -1026,6 +1292,31 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
                 bent_ops(&s.p, &s.bends, s.w, s.h, it.st.d, bw)
             };
             Some((ops, scene.bbox(&it.id, bw)))
+        }
+    }
+}
+
+/// The bound label of a shape or an arrow, laid out in board px for a view `bw` px wide, or
+/// `None` when it has none (or an arrow the scene does not show). `measure` is the width of a
+/// string in a 100 px font of the label's weight and slant.
+pub fn label_of(
+    it: &Item,
+    scene: &Scene,
+    bw: f64,
+    measure: &mut dyn FnMut(&str) -> f64,
+) -> Option<crate::label::Placed> {
+    it.st.l.as_ref()?;
+    match it.sh.as_ref()? {
+        Shape::Box { kind, .. } => {
+            let bb = norm_box(&it.pts)?.map(|v| v * bw);
+            crate::label::in_box(*kind, bb, &it.st, &it.c, bw, measure)
+        }
+        Shape::Line { .. } => {
+            let s = scene.seg(&it.id)?;
+            let mut route = vec![(s.p[0] * bw, s.p[1] * bw)];
+            route.extend(s.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
+            route.push((s.p[2] * bw, s.p[3] * bw));
+            crate::label::on_line(&route, &it.st, &it.c, bw, measure)
         }
     }
 }
@@ -1254,14 +1545,22 @@ mod tests {
     }
 
     #[test]
-    fn a_cylinder_travels_as_a_rect_named_cyl() {
+    fn a_cylinder_is_read_as_a_cyl_or_the_old_rect_named_cyl_and_written_as_a_cyl() {
         let v = serde_json::json!({"k": "rect", "n": "cyl_ab12", "f": true});
         let sh = Shape::from_value(&v).unwrap();
         assert!(matches!(&sh, Shape::Box { kind: BoxKind::Cyl, n, .. } if n == "cyl_ab12"));
-        // out again it is a plain rect: the relay accepts no other kind
+        // out again it is a `cyl` that keeps its name
         let j = sh.to_json().stringify();
-        assert!(j.contains(r#""k":"rect""#) && j.contains("cyl_ab12"), "{j}");
-        // an ordinary rect stays a rect, and a name for a cylinder carries the prefix
+        assert!(j.contains(r#""k":"cyl""#) && j.contains("cyl_ab12"), "{j}");
+        let new = serde_json::json!({"k": "cyl", "n": "db"});
+        assert!(matches!(
+            Shape::from_value(&new),
+            Some(Shape::Box {
+                kind: BoxKind::Cyl,
+                ..
+            })
+        ));
+        // an ordinary rect stays a rect, and a cylinder's name is its own
         let plain = serde_json::json!({"k": "rect", "n": "ab12"});
         assert!(matches!(
             Shape::from_value(&plain),
@@ -1270,7 +1569,7 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(BoxKind::Cyl.node_name("x1"), "cyl_x1");
+        assert_eq!(BoxKind::Cyl.node_name("x1"), "x1");
         assert_eq!(BoxKind::Rect.node_name("x1"), "x1");
         // anchors are the box's, and the outline has a top ellipse and curved bottom
         let bb = [0.0, 0.0, 2.0, 2.0];

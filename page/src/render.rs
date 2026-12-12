@@ -18,7 +18,7 @@
 use crate::geom::{self, Erase, Op};
 use crate::model::Live;
 use crate::proto::Item;
-use crate::shape::{self, Scene};
+use crate::shape::{self, Align, Scene};
 use crate::view::{View, V};
 use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")]
@@ -45,6 +45,24 @@ pub trait Surface {
     /// `drawText`'s calls: the font and colour, then each line at its point (baseline middle,
     /// aligned left).
     fn text(&mut self, font: &str, c: &str, lines: &[(String, f64, f64)]);
+    /// A bound label's lines: like [`Surface::text`], but each line's x is its left, middle or
+    /// right by `align`. The default measures and shifts; a surface that can align text itself
+    /// (the SVG export) says so instead.
+    fn label(&mut self, font: &str, c: &str, align: Align, lines: &[(String, f64, f64)]) {
+        let left: Vec<(String, f64, f64)> = lines
+            .iter()
+            .map(|(t, x, y)| {
+                let w = self.measure(font, t);
+                let x = match align {
+                    Align::Left => *x,
+                    Align::Center => x - w / 2.0,
+                    Align::Right => x - w,
+                };
+                (t.clone(), x, *y)
+            })
+            .collect();
+        self.text(font, c, &left);
+    }
     /// The width in px of `line` in `font`, leaving the context's font as it was.
     fn measure(&mut self, font: &str, line: &str) -> f64;
     /// Erase instead of draw. While on, whatever is drawn removes what the canvas holds under
@@ -115,16 +133,37 @@ pub fn draw_full(
         if let Some(v) = cull {
             // a line moves with its shapes, so its box is the scene's, never cached
             let bb = match bb {
+                // an arrow's label rides beside it, a little outside its box
                 Some(b) => b,
                 None => bounds.of(s, ctx),
+            };
+            let bb = if s.st.l.is_some() && s.sh.as_ref().is_some_and(shape::Shape::is_line) {
+                [bb[0] - 0.08, bb[1] - 0.08, bb[2] + 0.08, bb[3] + 0.08]
+            } else {
+                bb
             };
             if view.off_screen(&bb, v) {
                 return;
             }
         }
+        // the label is laid out before drawing: measuring borrows the surface
+        let font = geom::measure_font(s.st.b, s.st.i);
+        let label = shape::label_of(s, scene, view.bw, &mut |w| ctx.measure(&font, w));
         ctx.prep(&s.c);
+        if let Some(o) = s.st.o {
+            ctx.op(&Op::Alpha(o));
+        }
         for op in ops {
             ctx.op(&op);
+        }
+        if let Some(p) = label {
+            for op in p.halo_ops() {
+                ctx.op(&op);
+            }
+            ctx.label(&p.font, &p.colour, p.align, &p.lines);
+        }
+        if s.st.o.is_some() {
+            ctx.op(&Op::Alpha(1.0));
         }
         return;
     }

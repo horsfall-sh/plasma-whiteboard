@@ -512,17 +512,6 @@ mod tests {
             .collect();
         assert_eq!(kinds.iter().filter(|k| **k == BoxKind::Cyl).count(), 2);
         assert_eq!(kinds.iter().filter(|k| **k == BoxKind::Ellipse).count(), 1);
-        // cylinders are rects named cyl_ on the wire
-        for b in boxes(&items) {
-            if let Some(Shape::Box {
-                kind: BoxKind::Cyl,
-                n,
-                ..
-            }) = &b.sh
-            {
-                assert!(n.starts_with(shape::CYL_PREFIX));
-            }
-        }
         let ln = lines(&items);
         // gateway->auth and gateway->svc are bent; the rest straight
         assert_eq!(ln.iter().filter(|l| !l.3.is_empty()).count(), 2);

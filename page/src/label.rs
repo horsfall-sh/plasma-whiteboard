@@ -1,0 +1,583 @@
+//! Bound labels: the text that belongs to a shape or an arrow (`sh.l`).
+//!
+//! A label is laid out from the item it belongs to, so it moves, resizes and restyles with it.
+//! Inside a shape it sits centred in the shape's inscribed area (the part of the box the outline
+//! leaves free: an ellipse's inner rectangle, a cylinder below its cap, a triangle's lower
+//! part), wrapped to the area's width and shrunk, down to a floor, until it fits. On an arrow it
+//! sits at the middle of the line, set off to one side, on a halo that hides what lies under it.
+//!
+//! Everything here is plain geometry in board px. Measuring text is the caller's: `measure`
+//! gives the width of a string in a 100 px font, which is all the layout needs (widths scale
+//! with size), so a label costs one measurement per word however far it shrinks.
+
+use crate::geom::{self, Op};
+use crate::shape::{Align, BoxKind, Style, DOC_WAVE, HEX_CUT, PARA_SKEW};
+
+/// The font size labels start at, board units.
+pub const DEFAULT_SIZE: f64 = 0.018;
+/// A frame's title and an arrow's label start at these.
+pub const FRAME_SIZE: f64 = 0.02;
+pub const EDGE_SIZE: f64 = 0.015;
+/// The smallest a label shrinks to, board units.
+pub const FLOOR: f64 = 0.007;
+/// The widest an arrow's label grows before it wraps, board units.
+pub const EDGE_WIDTH: f64 = 0.16;
+/// The halo behind an arrow's label, around the text, board px.
+const HALO: f64 = 3.0;
+/// The gap between an arrow's label and the line, board px.
+const GAP: f64 = 3.0;
+
+/// A label ready to draw: the font, colour and alignment, each line at its anchor point (x is
+/// the left, the middle or the right of the line by `align`; y its vertical middle), and the
+/// halo rectangle to clear first (arrows only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub font: String,
+    pub colour: String,
+    pub align: Align,
+    pub lines: Vec<(String, f64, f64)>,
+    pub halo: Option<[f64; 4]>,
+    /// The box of the whole label, board px: x0, y0, x1, y1.
+    pub bounds: [f64; 4],
+    pub size: f64,
+}
+
+impl Placed {
+    /// The path that clears the halo, as ops (empty without one).
+    pub fn halo_ops(&self) -> Vec<Op> {
+        let Some([x0, y0, x1, y1]) = self.halo else {
+            return vec![];
+        };
+        vec![
+            Op::Begin,
+            Op::MoveTo(x0, y0),
+            Op::LineTo(x1, y0),
+            Op::LineTo(x1, y1),
+            Op::LineTo(x0, y1),
+            Op::Close,
+            Op::FillColor(0xff_ffff),
+        ]
+    }
+}
+
+/// The room a label has inside a shape, board px: x0, y0, x1, y1, as a share of the box
+/// `bb` (board px). The inscribed area of each kind.
+pub fn area(kind: BoxKind, bb: [f64; 4]) -> [f64; 4] {
+    let [x0, y0, x1, y1] = bb;
+    let (w, h) = (x1 - x0, y1 - y0);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let inset = |fx: f64, fy: f64| {
+        [
+            cx - w * fx / 2.0,
+            cy - h * fy / 2.0,
+            cx + w * fx / 2.0,
+            cy + h * fy / 2.0,
+        ]
+    };
+    let r = match kind {
+        BoxKind::Rect => inset(0.92, 0.88),
+        BoxKind::Ellipse => inset(
+            std::f64::consts::FRAC_1_SQRT_2 * 0.96,
+            std::f64::consts::FRAC_1_SQRT_2 * 0.96,
+        ),
+        BoxKind::Diamond => inset(0.5, 0.5),
+        BoxKind::Hex => inset(1.0 - 2.0 * HEX_CUT - 0.04, 0.88),
+        BoxKind::Para => inset(1.0 - 2.0 * PARA_SKEW - 0.04, 0.88),
+        BoxKind::Doc => [
+            x0 + w * 0.04,
+            y0 + h * 0.04,
+            x1 - w * 0.04,
+            y1 - h * (DOC_WAVE * 2.0 + 0.04),
+        ],
+        BoxKind::Cyl => {
+            // below the cap (an ellipse of 15% of the height, twice over), above the bottom curve
+            let ry = (h * 0.15).min(w / 2.0);
+            [
+                x0 + w * 0.05,
+                y0 + 2.0 * ry + h * 0.02,
+                x1 - w * 0.05,
+                y1 - ry - h * 0.02,
+            ]
+        }
+        BoxKind::Tri => {
+            // the lower part: at half the height the triangle is half as wide as its base
+            [cx - w * 0.25, y0 + h * 0.5, cx + w * 0.25, y1 - h * 0.05]
+        }
+        BoxKind::Frame => [
+            x0 + w * 0.02,
+            y0 + h * 0.01,
+            x1 - w * 0.02,
+            y0 + h * 0.01 + 0.16 * h.min(w),
+        ],
+    };
+    // a hair of padding all round, so text never touches the outline
+    let pad = (w.min(h) * 0.04).max(1.5);
+    [
+        r[0] + pad,
+        r[1] + pad,
+        (r[2] - pad).max(r[0] + pad),
+        (r[3] - pad).max(r[1] + pad),
+    ]
+}
+
+/// Words of `text` broken into lines no wider than `max_w` (px) at `size` px. A word wider
+/// than a line is broken between letters. Paragraphs (newlines) stay apart.
+fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Vec<(String, f64)> {
+    let space = m(" ") * size / 100.0;
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        let mut lw = 0.0;
+        let flush = |line: &mut String, lw: &mut f64, out: &mut Vec<(String, f64)>| {
+            if !line.is_empty() {
+                out.push((std::mem::take(line), *lw));
+                *lw = 0.0;
+            }
+        };
+        let mut any = false;
+        for word in para.split_whitespace() {
+            any = true;
+            let ww = m(word) * size / 100.0;
+            if ww > max_w {
+                // too long for any line: its own lines, cut between letters
+                flush(&mut line, &mut lw, &mut out);
+                let mut piece = String::new();
+                let mut pw = 0.0;
+                for ch in word.chars() {
+                    let cs = ch.to_string();
+                    let cw = m(&cs) * size / 100.0;
+                    if pw + cw > max_w && !piece.is_empty() {
+                        out.push((std::mem::take(&mut piece), pw));
+                        pw = 0.0;
+                    }
+                    piece.push(ch);
+                    pw += cw;
+                }
+                line = piece;
+                lw = pw;
+                continue;
+            }
+            if line.is_empty() {
+                line = word.to_string();
+                lw = ww;
+            } else if lw + space + ww <= max_w {
+                line.push(' ');
+                line.push_str(word);
+                lw += space + ww;
+            } else {
+                flush(&mut line, &mut lw, &mut out);
+                line = word.to_string();
+                lw = ww;
+            }
+        }
+        if any {
+            flush(&mut line, &mut lw, &mut out);
+        } else {
+            out.push((String::new(), 0.0));
+        }
+    }
+    out
+}
+
+/// The text fitted to `aw` by `ah` px: the size it ended at and its lines with their widths.
+/// It starts at `base` px and shrinks by a tenth at a time to `floor` px; at the floor what
+/// still does not fit loses its last lines, ending in an ellipsis.
+fn fit(
+    text: &str,
+    base: f64,
+    floor: f64,
+    aw: f64,
+    ah: f64,
+    m: &mut dyn FnMut(&str) -> f64,
+) -> (f64, Vec<(String, f64)>) {
+    let mut size = base.max(floor);
+    loop {
+        let lines = wrap(text, size, aw, m);
+        let h = lines.len() as f64 * size * geom::LINE_HEIGHT;
+        if h <= ah + 1e-6 || size <= floor + 1e-9 {
+            if h <= ah + 1e-6 {
+                return (size, lines);
+            }
+            // at the floor and still too tall: keep the lines that fit, mark the cut
+            let keep = ((ah / (size * geom::LINE_HEIGHT)).floor() as usize).max(1);
+            let mut lines = lines;
+            if lines.len() > keep {
+                lines.truncate(keep);
+                if let Some(last) = lines.last_mut() {
+                    let mut t = last.0.clone();
+                    while !t.is_empty() && (m(&format!("{t}…")) * size / 100.0) > aw {
+                        t.pop();
+                    }
+                    last.0 = format!("{t}…");
+                    last.1 = m(&last.0) * size / 100.0;
+                }
+            }
+            return (size, lines);
+        }
+        size = (size * 0.9).max(floor);
+    }
+}
+
+fn font(size: f64, b: bool, i: bool) -> String {
+    format!(
+        "{}{}px {}",
+        geom::font_style(b, i),
+        crate::json::num_to_string(size),
+        geom::FONT
+    )
+}
+
+/// The label of a shape of `kind` in box `bb` (board px), or `None` if it has none (or the
+/// box is too small to hold any text at all). `ink` is the outline colour, which the text
+/// takes when the style names none.
+pub fn in_box(
+    kind: BoxKind,
+    bb: [f64; 4],
+    st: &Style,
+    ink: &str,
+    bw: f64,
+    m: &mut dyn FnMut(&str) -> f64,
+) -> Option<Placed> {
+    let text = st.l.as_deref().filter(|t| !t.trim().is_empty())?;
+    let a = area(kind, bb);
+    let (aw, ah) = (a[2] - a[0], a[3] - a[1]);
+    if aw < 4.0 || ah < 4.0 {
+        return None;
+    }
+    let base = st.fs.unwrap_or(if kind == BoxKind::Frame {
+        FRAME_SIZE
+    } else {
+        DEFAULT_SIZE
+    }) * bw;
+    let floor = FLOOR * bw;
+    let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
+    let (size, lines) = fit(text, base, floor.min(base), aw, ah, boldm);
+    let lh = size * geom::LINE_HEIGHT;
+    let align = st.ta.unwrap_or(if kind == BoxKind::Frame {
+        Align::Left
+    } else {
+        Align::Center
+    });
+    let total = lines.len() as f64 * lh;
+    // a frame's title hugs the top; everything else is centred in its area
+    let top = if kind == BoxKind::Frame {
+        a[1]
+    } else {
+        a[1] + (ah - total) / 2.0
+    };
+    let x = match align {
+        Align::Left => a[0],
+        Align::Center => (a[0] + a[2]) / 2.0,
+        Align::Right => a[2],
+    };
+    let wmax = lines.iter().map(|l| l.1).fold(0.0, f64::max);
+    let placed: Vec<(String, f64, f64)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(k, (t, _))| (t, x, top + (k as f64 + 0.5) * lh))
+        .collect();
+    let (bx0, bx1) = match align {
+        Align::Left => (x, x + wmax),
+        Align::Center => (x - wmax / 2.0, x + wmax / 2.0),
+        Align::Right => (x - wmax, x),
+    };
+    Some(Placed {
+        font: font(size, st.b, st.i),
+        colour: st.tc.clone().unwrap_or_else(|| ink.to_string()),
+        align,
+        lines: placed,
+        halo: None,
+        bounds: [bx0, top, bx1, top + total],
+        size,
+    })
+}
+
+/// The point halfway along the polyline `pts` (board px), and the direction of the piece it
+/// falls on.
+pub fn midpoint(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
+    let len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let total: f64 = pts.windows(2).map(|w| len(w[0], w[1])).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut left = total / 2.0;
+    for w in pts.windows(2) {
+        let l = len(w[0], w[1]);
+        if l <= 0.0 {
+            continue;
+        }
+        if left <= l {
+            let u = left / l;
+            let d = ((w[1].0 - w[0].0) / l, (w[1].1 - w[0].1) / l);
+            return Some((
+                (
+                    w[0].0 + (w[1].0 - w[0].0) * u,
+                    w[0].1 + (w[1].1 - w[0].1) * u,
+                ),
+                d,
+            ));
+        }
+        left -= l;
+    }
+    None
+}
+
+/// The label of an arrow whose route (ends and bend nodes, board px) is `route`.
+pub fn on_line(
+    route: &[(f64, f64)],
+    st: &Style,
+    ink: &str,
+    bw: f64,
+    m: &mut dyn FnMut(&str) -> f64,
+) -> Option<Placed> {
+    let text = st.l.as_deref().filter(|t| !t.trim().is_empty())?;
+    let ((mx, my), (dx, dy)) = midpoint(route)?;
+    let base = st.fs.unwrap_or(EDGE_SIZE) * bw;
+    let floor = (FLOOR * bw).min(base);
+    let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
+    let (size, lines) = fit(
+        text,
+        base,
+        floor,
+        EDGE_WIDTH * bw,
+        6.0 * base * geom::LINE_HEIGHT,
+        boldm,
+    );
+    let lh = size * geom::LINE_HEIGHT;
+    let (w, h) = (
+        lines.iter().map(|l| l.1).fold(0.0, f64::max),
+        lines.len() as f64 * lh,
+    );
+    // off the line, to its upper side (to the right of a line that runs up or down)
+    let (mut nx, mut ny) = (dy, -dx);
+    if dy.abs() > dx.abs() {
+        if nx < 0.0 {
+            (nx, ny) = (-nx, -ny);
+        }
+    } else if ny > 0.0 {
+        (nx, ny) = (-nx, -ny);
+    }
+    let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO;
+    let (cx, cy) = (mx + nx * off, my + ny * off);
+    let top = cy - h / 2.0;
+    let align = st.ta.unwrap_or(Align::Center);
+    let x = match align {
+        Align::Left => cx - w / 2.0,
+        Align::Center => cx,
+        Align::Right => cx + w / 2.0,
+    };
+    let placed: Vec<(String, f64, f64)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(k, (t, _))| (t, x, top + (k as f64 + 0.5) * lh))
+        .collect();
+    let b = [cx - w / 2.0, top, cx + w / 2.0, top + h];
+    Some(Placed {
+        font: font(size, st.b, st.i),
+        colour: st.tc.clone().unwrap_or_else(|| ink.to_string()),
+        align,
+        lines: placed,
+        halo: Some([b[0] - HALO, b[1] - HALO, b[2] + HALO, b[3] + HALO]),
+        bounds: b,
+        size,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 0.55 em per character, as the SVG export measures.
+    fn m(s: &str) -> f64 {
+        s.chars().count() as f64 * 55.0
+    }
+
+    fn st(l: &str) -> Style {
+        Style {
+            l: Some(l.into()),
+            ..Style::default()
+        }
+    }
+
+    const KINDS: [BoxKind; 9] = [
+        BoxKind::Rect,
+        BoxKind::Ellipse,
+        BoxKind::Tri,
+        BoxKind::Cyl,
+        BoxKind::Diamond,
+        BoxKind::Hex,
+        BoxKind::Para,
+        BoxKind::Doc,
+        BoxKind::Frame,
+    ];
+
+    #[test]
+    fn a_label_stays_inside_its_shapes_area_for_every_kind_and_length() {
+        let bb = [100.0, 50.0, 300.0, 170.0];
+        for k in KINDS {
+            let a = area(k, bb);
+            for t in [
+                "OK",
+                "Authentication service",
+                "a very long label that has to wrap over several lines and shrink to fit the shape it is in",
+                "supercalifragilisticexpialidocious_and_more_without_any_spaces_at_all",
+            ] {
+                let p = in_box(k, bb, &st(t), "#1f2937", 1000.0, &mut m).unwrap();
+                let [x0, y0, x1, y1] = p.bounds;
+                assert!(x0 >= a[0] - 1e-6 && x1 <= a[2] + 1e-6, "{k:?} {t}: x {x0}..{x1} vs {a:?}");
+                assert!(y0 >= a[1] - 1e-6 && y1 <= a[3] + 1e-6, "{k:?} {t}: y {y0}..{y1} vs {a:?}");
+                // and the area is inside the box
+                assert!(a[0] >= bb[0] && a[2] <= bb[2] && a[1] >= bb[1] && a[3] <= bb[3]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_centred_label_is_centred_in_its_area_both_ways() {
+        let bb = [0.0, 0.0, 200.0, 100.0];
+        let p = in_box(BoxKind::Rect, bb, &st("Hi"), "#000000", 1000.0, &mut m).unwrap();
+        let a = area(BoxKind::Rect, bb);
+        let (cx, cy) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0);
+        assert!(
+            (p.lines[0].1 - cx).abs() < 1e-6,
+            "x {} vs {cx}",
+            p.lines[0].1
+        );
+        assert!(
+            (p.lines[0].2 - cy).abs() < 1e-6,
+            "y {} vs {cy}",
+            p.lines[0].2
+        );
+        assert_eq!(p.align, Align::Center);
+    }
+
+    #[test]
+    fn it_shrinks_to_fit_but_never_below_the_floor() {
+        let bb = [0.0, 0.0, 120.0, 60.0];
+        let long = "word ".repeat(40);
+        let p = in_box(BoxKind::Rect, bb, &st(&long), "#000000", 1000.0, &mut m).unwrap();
+        assert!(p.size < DEFAULT_SIZE * 1000.0);
+        assert!(p.size >= FLOOR * 1000.0 - 1e-9);
+        // so long that even the floor cannot hold it: cut with an ellipsis, still inside
+        let huge = "word ".repeat(400);
+        let p = in_box(BoxKind::Rect, bb, &st(&huge), "#000000", 1000.0, &mut m).unwrap();
+        assert!(p.lines.last().unwrap().0.ends_with('…'));
+        assert!(p.bounds[3] <= area(BoxKind::Rect, bb)[3] + 1e-6);
+    }
+
+    #[test]
+    fn a_frames_title_hugs_the_top_left_and_a_cylinders_text_sits_below_its_cap() {
+        let bb = [0.0, 0.0, 400.0, 300.0];
+        let f = in_box(
+            BoxKind::Frame,
+            bb,
+            &st("Backend"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert_eq!(f.align, Align::Left);
+        assert!(f.lines[0].2 < 60.0 && f.lines[0].1 < 40.0);
+        let c = in_box(
+            BoxKind::Cyl,
+            [0.0, 0.0, 200.0, 200.0],
+            &st("DB"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert!(
+            c.lines[0].2 > 2.0 * 0.15 * 200.0,
+            "below the cap: {}",
+            c.lines[0].2
+        );
+    }
+
+    #[test]
+    fn size_colour_bold_and_align_come_from_the_style() {
+        let s = Style {
+            l: Some("x".into()),
+            fs: Some(0.03),
+            tc: Some("#2563eb".into()),
+            b: true,
+            ta: Some(Align::Right),
+            ..Style::default()
+        };
+        let p = in_box(
+            BoxKind::Rect,
+            [0.0, 0.0, 300.0, 200.0],
+            &s,
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert_eq!(p.colour, "#2563eb");
+        assert!(
+            p.font.starts_with("700 ") && p.font.contains("30px"),
+            "{}",
+            p.font
+        );
+        assert_eq!(p.align, Align::Right);
+    }
+
+    #[test]
+    fn an_arrows_label_is_off_the_line_on_a_halo() {
+        // a horizontal line: the label rides above it
+        let p = on_line(
+            &[(0.0, 100.0), (400.0, 100.0)],
+            &st("sql"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert!(p.bounds[3] < 100.0, "above the line: {:?}", p.bounds);
+        let h = p.halo.unwrap();
+        assert!(h[0] < p.bounds[0] && h[2] > p.bounds[2]);
+        assert!(((p.bounds[0] + p.bounds[2]) / 2.0 - 200.0).abs() < 1e-6);
+        // a vertical one: to the right of it
+        let v = on_line(
+            &[(100.0, 0.0), (100.0, 400.0)],
+            &st("sql"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert!(v.bounds[0] > 100.0, "right of the line: {:?}", v.bounds);
+        // a bent one is labelled at the middle of its length
+        let b = on_line(
+            &[(0.0, 0.0), (100.0, 0.0), (100.0, 300.0)],
+            &st("x"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert!(b.bounds[1] > 40.0, "{:?}", b.bounds);
+    }
+
+    #[test]
+    fn no_label_no_placement() {
+        assert!(in_box(
+            BoxKind::Rect,
+            [0.0, 0.0, 100.0, 100.0],
+            &Style::default(),
+            "#000000",
+            1000.0,
+            &mut m
+        )
+        .is_none());
+        assert!(on_line(
+            &[(0.0, 0.0), (10.0, 0.0)],
+            &st("  "),
+            "#000000",
+            1000.0,
+            &mut m
+        )
+        .is_none());
+    }
+}
