@@ -131,6 +131,9 @@ impl ShelfEntry {
 }
 
 /// A frame from the relay.
+// A frame is parsed, matched once and dropped, never stored in bulk, so the size gap between
+// variants costs nothing; boxing would touch every match site for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum In {
     Hello {
