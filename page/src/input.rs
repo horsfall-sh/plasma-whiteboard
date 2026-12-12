@@ -705,6 +705,30 @@ impl Input {
             self.select_down(h, e);
             return true;
         }
+        // a double-click on a shape with the pen still edits the shape's label
+        if pen.tool == Tool::Pen && t == Kind::Mouse {
+            let rect = h.rect();
+            let (x, y) = h.view().board_point(e.x - rect.0, e.y - rect.1);
+            if let Some(hit) =
+                Self::pick(h, x, y).filter(|s| matches!(s.sh, Some(Shape::Box { .. })))
+            {
+                let double = self
+                    .last_click
+                    .as_ref()
+                    .is_some_and(|(t0, id)| now - t0 < DOUBLE_MS && *id == hit.id);
+                self.last_click = Some((now, hit.id.clone()));
+                if double {
+                    self.last_click = None;
+                    h.capture(e.id);
+                    self.sel = Self::members(h, &hit.id);
+                    self.show_sel(h, Overlay::default());
+                    self.box_text(h, &hit);
+                    return true;
+                }
+            } else {
+                self.last_click = None;
+            }
+        }
         // Button 5 / buttons bit 32 is the eraser end of a pen.
         let pen_eraser = t == Kind::Pen && (e.button == 5 || e.buttons & 32 != 0);
         let ping = pen.tool == Tool::Ping && !pen_eraser;
@@ -829,6 +853,7 @@ impl Input {
             out,
             touch,
             ping,
+            pen: stylus,
             ..
         }) = self.cur.take()
         else {
@@ -860,7 +885,16 @@ impl Input {
             });
         }
         h.board().end_live(&id);
-        if s.pts.is_empty() {
+        // a mouse click with no drag (under 3 px) draws nothing
+        let tiny = !stylus && !touch && {
+            let span = |o: usize| {
+                let v: Vec<f64> = s.pts.iter().skip(o).step_by(3).copied().collect();
+                v.iter().cloned().fold(f64::MIN, f64::max)
+                    - v.iter().cloned().fold(f64::MAX, f64::min)
+            };
+            span(0).max(span(1)) * bw * zoom < 3.0
+        };
+        if s.pts.is_empty() || tiny {
             h.redraw_live();
             if sent {
                 h.send(Out::Undo { id });
@@ -5429,6 +5463,30 @@ mod tests {
             "{:?}",
             b.st.tc
         );
+    }
+
+    #[test]
+    fn a_mouse_click_with_the_pen_draws_nothing_and_a_double_click_on_a_shape_edits_it() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+        h.pen.tool = Tool::Pen;
+        let n = h.board.strokes.len();
+        let p = at(&h, 0.9, 0.9);
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert_eq!(h.board.strokes.len(), n, "no dot");
+        let p = at(&h, x + 0.02, y + 0.09);
+        h.now += 1000.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        h.now += 100.0;
+        i.down(&mut h, &p);
+        i.end(&mut h, &p, true);
+        assert!(
+            i.editor.as_ref().is_some_and(|e| e.label.is_some()),
+            "label editor opens"
+        );
+        assert_eq!(h.board.strokes.len(), n);
     }
 
     #[test]

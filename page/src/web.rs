@@ -1400,6 +1400,10 @@ impl Page {
 
     // ---- the text box ----
 
+    fn text_menu_open(&self) -> bool {
+        html("textMenu").is_some_and(|m| !m.has_attribute("hidden"))
+    }
+
     fn place_editor(&self) {
         let Some(ed) = &self.editor else { return };
         let ta: &HtmlElement = &self.d.ta;
@@ -3371,6 +3375,14 @@ impl App {
                 self.page.mark_tools();
             }
             "eraser" => flip(&mut self.page, Tool::Erase),
+            "textBtn"
+                if hold::text_tap(!self.inp.sel.is_empty(), self.page.text_menu_open())
+                    == hold::TextTap::OpenMenu =>
+            {
+                // with something selected, T opens its menu for the selection (the selection
+                // and the tool stay as they are)
+                self.hold_open("textBtn", "textMenu");
+            }
             "textBtn" => {
                 // the press leaves the focus in an open text box (so that a hold can style
                 // it); a tap saves the box, as it did when the press took the focus
@@ -3408,6 +3420,13 @@ impl App {
     /// Shows the options of the tool on `button`. It takes that tool up, as a tap would, and
     /// never puts it down or closes the options: asking twice is the same as asking once.
     fn hold_open(&mut self, button: &str, menu: &str) {
+        if button == "textBtn" && !self.inp.sel.is_empty() {
+            // the menu is for the selection: nothing else changes
+            let App { inp, page, .. } = self;
+            page.open_menu(Some(menu));
+            inp.sel_redraw(page);
+            return;
+        }
         let App { inp, page, .. } = self;
         if !page.edit {
             return;

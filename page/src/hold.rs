@@ -319,3 +319,31 @@ mod tests {
         assert_eq!(h.fire(b), Some(("dashBtn", "dashMenu")));
     }
 }
+
+/// What a tap on T does: with something selected it opens the text menu for the selection
+/// (the selection and the tool stay); otherwise it flips the text tool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextTap {
+    OpenMenu,
+    FlipTool,
+}
+
+pub fn text_tap(selected: bool, menu_open: bool) -> TextTap {
+    if selected && !menu_open {
+        TextTap::OpenMenu
+    } else {
+        TextTap::FlipTool
+    }
+}
+
+#[cfg(test)]
+mod text_tap_tests {
+    use super::*;
+
+    #[test]
+    fn t_opens_its_menu_when_a_shape_is_selected_and_flips_the_tool_otherwise() {
+        assert_eq!(text_tap(true, false), TextTap::OpenMenu);
+        assert_eq!(text_tap(true, true), TextTap::FlipTool);
+        assert_eq!(text_tap(false, false), TextTap::FlipTool);
+    }
+}
