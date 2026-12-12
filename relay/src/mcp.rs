@@ -59,6 +59,16 @@ fn tools() -> Value {
             "origin":{"type":"object"}
         },"required":["nodes"]}
     },{
+        "name":"wb_import",
+        "description":"Import a diagram as editable shapes. Give mermaid: a flowchart (graph/flowchart TD|LR; nodes A[t] A(t) A([t]) A[(t)] A{t}; links --> --- -.-> ==> with |label|; subgraph) or the same nodes/edges/direction/origin as wb_diagram. Up to 40 nodes and 80 edges; no pictures. Returns the node names drawn.",
+        "inputSchema":{"type":"object","properties":{
+            "mermaid":{"type":"string","maxLength":8000},
+            "nodes":{"type":"array","maxItems":40,"items":{"type":"object"}},
+            "edges":{"type":"array","maxItems":80,"items":{"type":"object"}},
+            "direction":{"type":"string"},
+            "origin":{"type":"object"}
+        }}
+    },{
         "name":"wb_join",
         "description":"Ask to join a whiteboard. Needs the board's agent handle and a label. Returns a code to show the person at the board; they type it to let you in.",
         "inputSchema":{"type":"object","properties":{
@@ -115,8 +125,26 @@ pub fn answer(
                     None => text(id, NOPE, true),
                 });
             }
-            if name == Some("wb_diagram") {
+            if name == Some("wb_diagram") || name == Some("wb_import") {
                 let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
+                let mut converted = None;
+                if name == Some("wb_import") {
+                    if let Some(src) = args.get("mermaid") {
+                        let Some(src) = src.as_str() else {
+                            return Some(text(id, "mermaid: give text", true));
+                        };
+                        match crate::import::mermaid_to_args(src) {
+                            Ok(mut v) => {
+                                if let Some(o) = args.get("origin") {
+                                    v["origin"] = o.clone();
+                                }
+                                converted = Some(v);
+                            }
+                            Err(why) => return Some(text(id, &why, true)),
+                        }
+                    }
+                }
+                let args = converted.as_ref().unwrap_or(args);
                 let mut nonce = [0u8; 6];
                 if getrandom::fill(&mut nonce).is_err() {
                     return Some(text(id, NOPE, true));
@@ -220,7 +248,7 @@ mod tests {
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
-        assert_eq!(v["result"]["tools"][2]["name"], "wb_join");
+        assert_eq!(v["result"]["tools"][3]["name"], "wb_join");
         assert_eq!(v["result"]["tools"][1]["name"], "wb_diagram");
         // A notification gets no body.
         assert!(a(
@@ -400,6 +428,32 @@ mod tests {
         // A bad diagram says why, in plain words.
         let bad = rpc("wb_diagram", json!({"nodes":[]}), Some(secret));
         assert_eq!(bad["result"]["isError"], true);
+        // Import: a Mermaid flowchart lands as ordinary shapes and arrows; JSON goes the same way;
+        // what is not in the subset is refused in words and draws nothing.
+        let m = rpc(
+            "wb_import",
+            json!({"mermaid":"graph LR\nweb[Web] -->|http| api(API)\napi --> db[(DB)]"}),
+            Some(secret),
+        );
+        assert_eq!(m["result"]["isError"], false, "{m}");
+        let c = read(Some(secret));
+        assert_eq!(c["changes"]["added"].as_array().unwrap().len(), 10, "{c}");
+        let j = rpc(
+            "wb_import",
+            json!({"nodes":[{"name":"p"},{"name":"q"}],"edges":[{"from":"p","to":"q"}]}),
+            Some(secret),
+        );
+        assert_eq!(j["result"]["isError"], false, "{j}");
+        let _ = read(Some(secret));
+        let nope = rpc(
+            "wb_import",
+            json!({"mermaid":"sequenceDiagram\nA->>B: hi"}),
+            Some(secret),
+        );
+        assert_eq!(nope["result"]["isError"], true);
+        assert_eq!(read(Some(secret))["changes"]["added"], json!([]));
+        let nope = rpc("wb_import", json!({"mermaid":7}), Some(secret));
+        assert_eq!(nope["result"]["isError"], true);
         // Another secret reads nothing.
         let other = rpc(
             "wb_read",
