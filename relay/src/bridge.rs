@@ -181,6 +181,7 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
         db_path: d.db_file().to_string_lossy().into_owned(),
         ttl_days: 0,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         web_dir: None,
         unload_grace: crate::rooms::UNLOAD_GRACE,
         max_loaded: crate::memory::MAX_LOADED,

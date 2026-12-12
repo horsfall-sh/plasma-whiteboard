@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.16 (A-269, lab relay)
+
+- New `WB_TRUSTED_PROXIES` (comma-separated CIDRs). With `WB_TRUST_PROXY=1`, `X-Forwarded-Proto` and `X-Forwarded-For` are believed only from a peer inside those networks; any other peer's headers are ignored. Unset keeps the old behaviour (any peer), which is right only when the proxy is on the loopback.
+- The relay refuses to start with `WB_TRUST_PROXY=1` on a non-loopback `WB_ADDR` and no `WB_TRUSTED_PROXIES`, and with an unparseable list.
+- `deploy/lab/Dockerfile` (a `scratch` image around the `make linux` binary, uid 10001, data in `/data`) and `deploy/lab/LAB.md` (settings, boards on demand, no admission code, the cluster shape).
+- `RELEASE` and the About panel are 0.5.16.
+
 ## v0.5.15 (A-265 r4, test helper)
 
 - Test helper only: the raw-HTTP helpers in `relay/tests/relay.rs` now tolerate a broken pipe or reset on write (and a reset after data on read), because the relay answers an oversize body early and closes, which macOS reports as an error on the write where Linux does not. The response is still read and every assertion (status, key never echoed) is unchanged. No relay behaviour change.

@@ -35,6 +35,7 @@ fn config(db: &str) -> Config {
         db_path: db.to_string(),
         ttl_days: 0,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         web_dir: None,
         unload_grace: GRACE,
         max_loaded: usize::MAX / 2,
@@ -1183,6 +1184,7 @@ async fn whole_sheets_sent_to_everyone_are_charged_to_the_board_and_the_address(
     let db = temp_db("sheets");
     let s = start_with(Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&db)
     })
     .await;
@@ -1392,6 +1394,7 @@ async fn the_agent_endpoint_needs_https_a_same_site_origin_and_counts_the_real_a
     let db = temp_db("mcpedge");
     let s = start_with(Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&db)
     })
     .await;
@@ -1558,6 +1561,7 @@ async fn storage_near_its_quota_refuses_new_strokes_and_boards_without_losing_an
     let s = start_with(Config {
         max_db: 160 * 1024,
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&temp_db("quota"))
     })
     .await;
@@ -1721,6 +1725,7 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
     // Room for the board and a few builds of its snapshot; one address's share is about one build.
     let cfg = Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         max_loaded: 8 * 16 * 1024 * 1024,
         catch_up_min: Duration::from_secs(2),
         catch_up_rate: 1 << 40,
