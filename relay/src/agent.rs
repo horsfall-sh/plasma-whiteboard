@@ -157,6 +157,11 @@ impl Agents {
         self.enabled
     }
 
+    /// Whether `h` is this board's current handle (constant time; false when access is off).
+    pub fn is_handle(&self, h: &str) -> bool {
+        self.enabled && h.len() <= 64 && ct_eq(&keys::hash(h), &keys::hash(&self.handle))
+    }
+
     pub fn handle(&self) -> &str {
         &self.handle
     }

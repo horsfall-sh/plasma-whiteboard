@@ -195,6 +195,7 @@ struct Inner {
     creates: Tracked<Bucket>,
     joins: Tracked<Bucket>,
     layers: Tracked<Bucket>,
+    mcp: Tracked<Bucket>,
     conns: HashMap<IpKey, u32>,
     /// Kept after the last connection closes, so reconnecting does not refill it.
     outs: Tracked<Arc<Mutex<Bucket>>>,
@@ -303,6 +304,13 @@ impl IpLimits {
             inner: Arc::default(),
             store: (cap, cap / (f64::from(days) * 86_400.0)),
         }
+    }
+
+    /// One request to the agent endpoint from this address (A-248): a burst of 20, then 2 a second.
+    pub fn may_mcp(&self, ip: IpAddr) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let new = || Bucket::new(20.0, 2.0);
+        g.mcp.touch(key(ip), MAX_TRACKED, new).take()
     }
 
     pub fn may_create(&self, ip: IpAddr) -> bool {
@@ -584,5 +592,21 @@ mod tests {
             1000,
             "the open connection's share survived"
         );
+    }
+}
+
+#[cfg(test)]
+mod mcp_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_endpoint_is_limited_per_address() {
+        let l = IpLimits::default();
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        let n = (0..100).take_while(|_| l.may_mcp(a)).count();
+        assert!((20..30).contains(&n), "burst was {n}");
+        assert!(!l.may_mcp(a), "spent");
+        assert!(l.may_mcp(b), "another address is not held up");
     }
 }

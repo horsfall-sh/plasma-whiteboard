@@ -875,6 +875,33 @@ impl Room {
     }
     /// Several frames for one connection in one ring slot. A frame with a line break in it
     /// (none is built that way) would be cut wrong, so such a set goes one slot each.
+    /// A-248: whether `h` is this board's agent handle.
+    pub fn agent_handle_is(&self, h: &str) -> bool {
+        self.agents.lock().unwrap().is_handle(h)
+    }
+
+    /// A-248: an agent asks to join; gives the code it must show its human.
+    pub fn agent_request(
+        &self,
+        handle: &str,
+        label: &str,
+        secret: &str,
+        addr: &str,
+    ) -> Result<String, crate::agent::Refuse> {
+        self.agents
+            .lock()
+            .unwrap()
+            .request(std::time::Instant::now(), handle, label, secret, addr)
+    }
+
+    /// A-248: an agent's secret, checked; gives its role and label.
+    pub fn agent_session(&self, secret: &str) -> Option<(crate::db::Role, String)> {
+        self.agents
+            .lock()
+            .unwrap()
+            .session(std::time::Instant::now(), secret)
+    }
+
     fn only_many(&self, conn: u64, frames: Vec<String>) {
         if frames.len() < 2 || frames.iter().any(|f| f.contains('\n')) {
             for f in frames {

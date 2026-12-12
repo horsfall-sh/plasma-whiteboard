@@ -78,6 +78,23 @@ impl Rooms {
         fits()
     }
 
+    /// The loaded room whose agent handle is `h`. Boards being joined or loaded are skipped, so
+    /// an agent that asks in that instant is told what a wrong handle is told.
+    pub fn by_handle(&self, h: &str) -> Option<Arc<Room>> {
+        let cells: Vec<Arc<Cell>> = self.map.lock().unwrap().values().cloned().collect();
+        let mut found = None;
+        for c in cells {
+            if let Ok(slot) = c.room.try_lock() {
+                if let Some(r) = slot.as_ref() {
+                    if r.agent_handle_is(h) {
+                        found = Some(r.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The boards loaded or being loaded.
     pub fn boards(&self) -> Vec<i64> {
         self.map.lock().unwrap().keys().copied().collect()

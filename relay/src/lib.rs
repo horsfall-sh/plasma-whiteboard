@@ -5,6 +5,7 @@ pub mod agent;
 pub mod db;
 pub mod keys;
 pub mod limits;
+pub mod mcp;
 pub mod memory;
 pub mod room;
 pub mod rooms;
@@ -345,6 +346,37 @@ async fn create_board(
         }
     }
     plain(StatusCode::INTERNAL_SERVER_ERROR, "could not make a board")
+}
+
+/// A-248: the agent endpoint. Every refusal before the JSON-RPC is plain and carries no detail.
+async fn mcp_post(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !mcp::is_https(&headers, app.cfg.trust_proxy) {
+        return plain(StatusCode::FORBIDDEN, "https only");
+    }
+    if foreign_origin(&headers) {
+        return plain(StatusCode::FORBIDDEN, "wrong origin");
+    }
+    let ip = client_ip(&app, &headers, addr);
+    if !app.ips.may_mcp(ip) {
+        return plain(StatusCode::TOO_MANY_REQUESTS, "slow down");
+    }
+    let secret = mcp::session_secret(&headers);
+    match mcp::answer(&body, secret, &ip.to_string(), &app.rooms) {
+        Some(v) => secure(
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                v.to_string(),
+            )
+                .into_response(),
+        ),
+        None => plain(StatusCode::ACCEPTED, ""),
+    }
 }
 
 async fn ws_upgrade(
@@ -872,6 +904,10 @@ pub async fn serve(
             get(|| async { plain(StatusCode::NO_CONTENT, "") }),
         )
         .route("/api/boards", post(create_board))
+        .route(
+            "/mcp",
+            post(mcp_post).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+        )
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { plain(StatusCode::OK, "ok") }))
         .fallback(fallback)
