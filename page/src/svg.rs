@@ -72,6 +72,7 @@ pub struct SvgSurface {
     /// A drop shadow is on for what is drawn now, and has been used.
     shadow: bool,
     shadow_used: bool,
+    grads: u32,
     /// x0, y0, x1, y1 of everything drawn; `None` until something is.
     bb: Option<[f64; 4]>,
 }
@@ -89,6 +90,7 @@ impl Default for SvgSurface {
             alpha: 1.0,
             shadow: false,
             shadow_used: false,
+            grads: 0,
             bb: None,
         }
     }
@@ -278,6 +280,35 @@ impl Surface for SvgSurface {
                 );
             }
             Op::Shadow(on) => self.shadow = on,
+            Op::Gradient {
+                from,
+                to,
+                angle,
+                hard,
+                bb,
+            } => {
+                let ((x0, y0), (x1, y1)) = crate::geom::gradient_line(angle, bb);
+                let (p, q) = crate::geom::gradient_stops(hard);
+                self.grads += 1;
+                let id = format!("wbg{}", self.grads);
+                let _ = writeln!(
+                    self.out,
+                    "<defs><linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" \
+                     x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">\
+                     <stop offset=\"0\" stop-color=\"#{from:06x}\"/>\
+                     <stop offset=\"{}\" stop-color=\"#{from:06x}\"/>\
+                     <stop offset=\"{}\" stop-color=\"#{to:06x}\"/>\
+                     <stop offset=\"1\" stop-color=\"#{to:06x}\"/></linearGradient></defs>",
+                    n(x0),
+                    n(y0),
+                    n(x1),
+                    n(y1),
+                    n(p),
+                    n(q)
+                );
+                self.fill_over = Some(format!("url(#{id})"));
+                self.op(&Op::Fill);
+            }
             Op::Alpha(a) => {
                 self.alpha = if a.is_finite() {
                     a.clamp(0.0, 1.0)

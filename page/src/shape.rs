@@ -284,6 +284,8 @@ impl Align {
 /// its bound label and how it and the shape look. The default is none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
+    /// A gradient fill (`gr`); `fc` then holds the colour of its middle band.
+    pub gr: Option<Grad>,
     pub g: Vec<String>,
     pub d: Dash,
     pub fc: Option<String>,
@@ -312,6 +314,47 @@ pub struct Style {
     /// Where the item sits in the stack (`z`): the stored position of the item it replaced, so
     /// an edit keeps its place. Absent: its own stored position.
     pub z: Option<f64>,
+}
+
+/// A linear gradient fill: two colours, the angle they run at (degrees clockwise from 12
+/// o'clock) and how hard the change in the middle is (0 smooth to 1 a step).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grad {
+    pub from: u32,
+    pub to: u32,
+    pub angle: f64,
+    pub hard: f64,
+}
+
+impl Grad {
+    /// The colour of the middle band, which a label has to read against.
+    pub fn mid(&self) -> String {
+        let ch = |s: u32| {
+            let (a, b) = ((self.from >> s) & 255, (self.to >> s) & 255);
+            (a + b).div_ceil(2)
+        };
+        format!("#{:02x}{:02x}{:02x}", ch(16), ch(8), ch(0))
+    }
+
+    fn from_value(v: &Value) -> Option<Grad> {
+        let c = |k: &str| v.get(k).and_then(Value::as_str).and_then(rgb);
+        let n = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
+        Some(Grad {
+            from: c("f")?,
+            to: c("t")?,
+            angle: n("a").unwrap_or(0.0).rem_euclid(360.0),
+            hard: n("h").unwrap_or(0.0).clamp(0.0, 1.0),
+        })
+    }
+
+    fn to_json(self) -> J {
+        J::obj([
+            ("f", J::str(format!("#{:06x}", self.from))),
+            ("t", J::str(format!("#{:06x}", self.to))),
+            ("a", J::Num(self.angle)),
+            ("h", J::Num(self.hard)),
+        ])
+    }
 }
 
 /// The deepest a group may nest, as the relay allows.
@@ -372,6 +415,7 @@ impl Style {
                 .and_then(crate::route::RouteKind::from_key),
             no_av: v.get("av").and_then(Value::as_bool) == Some(false),
             sd: v.get("sd").and_then(Value::as_bool) == Some(true),
+            gr: v.get("gr").and_then(Grad::from_value),
             z: v.get("z")
                 .and_then(Value::as_f64)
                 .filter(|z| *z >= 0.0 && z.is_finite()),
@@ -413,6 +457,9 @@ impl Style {
         }
         if let (true, true) = (boxy, self.sd) {
             f.push(("sd", J::Bool(true)));
+        }
+        if let (true, Some(g)) = (boxy, self.gr) {
+            f.push(("gr", g.to_json()));
         }
         if let Some(r) = &self.rf {
             f.push(("rf", J::str(r)));
@@ -1449,19 +1496,34 @@ pub fn bent_ops_as(
 /// the scene does not show (an end on a hidden shape). `bb` is where it is, board units.
 pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f64; 4]>)> {
     match it.sh.as_ref()? {
-        Shape::Box { kind, fill, .. } => Some((
-            box_ops_r(
+        Shape::Box { kind, fill, .. } => {
+            let b = norm_box(&it.pts)?;
+            let mut ops = box_ops_r(
                 *kind,
-                &norm_box(&it.pts)?,
+                &b,
                 *fill,
                 it.st.fc.as_deref(),
                 it.st.d,
                 it.w,
                 bw,
                 it.st.rr,
-            ),
-            None,
-        )),
+            );
+            if let Some(g) = it.st.gr {
+                if let Some(i) = ops
+                    .iter()
+                    .rposition(|o| matches!(o, Op::FillColor(_) | Op::Fill))
+                {
+                    ops[i] = Op::Gradient {
+                        from: g.from,
+                        to: g.to,
+                        angle: g.angle,
+                        hard: g.hard,
+                        bb: b.map(|v| v * bw),
+                    };
+                }
+            }
+            Some((ops, None))
+        }
         Shape::Line { .. } => {
             let s = scene.seg(&it.id)?;
             let hops = if scene.hop {
@@ -2317,6 +2379,30 @@ mod tests {
         // a node on top of an end is dropped, not a zero-length side
         let o = bent_ops(&p, &[(0.0, 0.0)], 0.004, Heads::None, Dash::Solid, bw);
         assert!(o.iter().all(|op| !matches!(op, Op::Bezier(..))), "{o:?}");
+    }
+
+    #[test]
+    fn a_gradient_fill_reads_from_the_wire_writes_back_and_draws_as_one_gradient_op() {
+        let sh = json!({"k":"rect","n":"a","f":false,"fc":"#808080",
+            "gr":{"f":"#000000","t":"#ffffff","a":90,"h":0.5}});
+        let mut it = item("g", vec![0.1, 0.1, 1.0, 0.5, 0.3, 1.0], sh.clone());
+        it.st = Style::from_value(Some(&sh));
+        let g = it.st.gr.expect("gradient");
+        assert_eq!((g.from, g.to, g.angle, g.hard), (0, 0xffffff, 90.0, 0.5));
+        assert_eq!(g.mid(), "#808080");
+        let (ops, _) = item_ops(&it, &Scene::default(), 1000.0).unwrap();
+        let n = ops
+            .iter()
+            .filter(|o| matches!(o, Op::Gradient { .. }))
+            .count();
+        assert_eq!(n, 1, "{ops:?}");
+        assert!(!ops.iter().any(|o| matches!(o, Op::FillColor(_) | Op::Fill)));
+        let back = it.st.look_fields(true);
+        assert!(back.iter().any(|(k, _)| *k == "gr"));
+        // 90 degrees runs left to right across the box's middle
+        let ((x0, y0), (x1, y1)) = crate::geom::gradient_line(90.0, [0.0, 0.0, 200.0, 100.0]);
+        assert!((x0 - 0.0).abs() < 1e-9 && (x1 - 200.0).abs() < 1e-9);
+        assert!((y0 - 50.0).abs() < 1e-9 && (y1 - 50.0).abs() < 1e-9);
     }
 
     #[test]

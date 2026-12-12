@@ -589,7 +589,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
     let allowed: &[&str] = match k {
         k if is_box_kind(k) => &[
             "k", "n", "f", "fc", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rr", "o", "sd",
-            "rf", "z",
+            "gr", "rf", "z",
         ],
         "line" => &[
             "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rt", "av", "o",
@@ -831,6 +831,35 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
             return None;
         }
         out += r#","sd":true"#;
+    }
+    if let Some(g) = m.get("gr") {
+        if !boxy {
+            return None;
+        }
+        let g = g.as_object()?;
+        let c = |k: &str| {
+            g.get(k)
+                .and_then(|v| v.as_str())
+                .filter(|c| valid_color(c) && c.len() == 7)
+                .map(str::to_ascii_lowercase)
+        };
+        let n = |k: &str, lo: f64, hi: f64| {
+            g.get(k)
+                .and_then(|v| v.as_f64())
+                .filter(|x| x.is_finite() && (lo..=hi).contains(x))
+        };
+        if g.keys()
+            .any(|k| !matches!(k.as_str(), "f" | "t" | "a" | "h"))
+        {
+            return None;
+        }
+        out += &format!(
+            r#","gr":{{"f":"{}","t":"{}","a":{},"h":{}}}"#,
+            c("f")?,
+            c("t")?,
+            n("a", 0.0, 360.0)?,
+            n("h", 0.0, 1.0)?
+        );
     }
     out += &ref_fragment(m)?;
     Some(out)

@@ -1357,6 +1357,9 @@ impl Input {
             "route" if matches!(s.sh, Some(Shape::Line { .. })) => {
                 Some(s.st.rt.map_or("straight", |k| k.key()).to_string())
             }
+            "gradient" if matches!(s.sh, Some(Shape::Box { .. })) => {
+                Some(if s.st.gr.is_some() { "on" } else { "off" }.into())
+            }
             "shadow" if matches!(s.sh, Some(Shape::Box { .. })) => {
                 Some(if s.st.sd { "on" } else { "off" }.into())
             }
@@ -1397,6 +1400,44 @@ impl Input {
             match key {
                 "fill" if boxy => {
                     n.st.fc = if val == "none" { None } else { colour(val) };
+                    n.st.gr = None;
+                }
+                "gradient" | "gfrom" | "gto" | "gangle" | "ghard" if boxy => {
+                    let base = n.st.gr.or_else(|| {
+                        let from = n.st.fc.as_deref().and_then(shape::rgb).unwrap_or(0xdbeafe);
+                        Some(shape::Grad {
+                            from,
+                            to: 0xffffff,
+                            angle: 180.0,
+                            hard: 0.0,
+                        })
+                    });
+                    n.st.gr = match (key, base) {
+                        ("gradient", _) if val == "off" => None,
+                        ("gradient", b) => b,
+                        ("gfrom", Some(g)) => shape::rgb(val).map(|c| shape::Grad { from: c, ..g }),
+                        ("gto", Some(g)) => shape::rgb(val).map(|c| shape::Grad { to: c, ..g }),
+                        ("gangle", Some(g)) => val
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|a| a.is_finite())
+                            .map(|a| shape::Grad {
+                                angle: a.rem_euclid(360.0),
+                                ..g
+                            }),
+                        ("ghard", Some(g)) => val
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|a| a.is_finite())
+                            .map(|a| shape::Grad {
+                                hard: a.clamp(0.0, 1.0),
+                                ..g
+                            }),
+                        _ => None,
+                    };
+                    if let Some(g) = n.st.gr {
+                        n.st.fc = Some(g.mid());
+                    }
                 }
                 "stroke" => {
                     if let Some(c) = colour(val) {
@@ -1488,7 +1529,13 @@ impl Input {
                 }
                 _ => {}
             }
-            if self.auto_contrast && boxy && matches!(key, "fill" | "o") {
+            if self.auto_contrast
+                && boxy
+                && matches!(
+                    key,
+                    "fill" | "o" | "gradient" | "gfrom" | "gto" | "gangle" | "ghard"
+                )
+            {
                 n.st.tc =
                     n.st.fc
                         .as_deref()
@@ -1901,8 +1948,10 @@ impl Input {
             bw,
             it.st.rt,
         );
-        let mut o = Overlay::default();
-        o.hover = ops;
+        let o = Overlay {
+            hover: ops,
+            ..Overlay::default()
+        };
         self.show_overlay_with_sel(h, o);
     }
 
@@ -3055,6 +3104,7 @@ impl Input {
             rt: None,
             no_av: false,
             sd: false,
+            gr: None,
             ..old.st.clone()
         };
         Item {

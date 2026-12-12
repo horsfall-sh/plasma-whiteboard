@@ -3318,12 +3318,14 @@ impl App {
         clear(&m);
         let avoid = inp.sel_value(page, "avoid").map(|v| v == "on");
         let shadow = inp.sel_value(page, "shadow").map(|v| v == "on");
+        let gradient = inp.sel_value(page, "gradient").map(|v| v == "on");
         for ent in ctx_entries(
             kind,
             page.grid != Grid::Board,
             page.view.sketch,
             avoid,
             shadow,
+            gradient,
         ) {
             m.append_child(&ent.node()).ok();
         }
@@ -5062,6 +5064,7 @@ fn ctx_entries(
     sketch: bool,
     avoid: Option<bool>,
     shadow: Option<bool>,
+    gradient: Option<bool>,
 ) -> Vec<Ent> {
     use input::Ctx;
     let mut v = Vec::new();
@@ -5150,6 +5153,31 @@ fn ctx_entries(
             v.push(ctx_row("tc", &CTX_COLOURS));
             v.push(Ent::Head("Corners"));
             v.push(ctx_texts("rr", &[("Square", "0"), ("Round", "0.25")]));
+            if let Some(on) = gradient {
+                v.push(Ent::Head("Gradient"));
+                v.push(Ent::Item(
+                    "Gradient fill".into(),
+                    format!("gradient:{}", if on { "off" } else { "on" }),
+                    Some(on),
+                ));
+                if on {
+                    let both: Vec<(&str, &str)> = CTX_FILLS
+                        .iter()
+                        .chain(CTX_COLOURS[1..7].iter())
+                        .copied()
+                        .collect();
+                    v.push(ctx_row("gfrom", &both));
+                    v.push(ctx_row("gto", &both));
+                    v.push(ctx_texts(
+                        "gangle",
+                        &[("12", "0"), ("3", "90"), ("6", "180"), ("9", "270")],
+                    ));
+                    v.push(ctx_texts(
+                        "ghard",
+                        &[("Soft", "0"), ("Medium", "0.5"), ("Hard", "1")],
+                    ));
+                }
+            }
             if let Some(on) = shadow {
                 v.push(Ent::Item(
                     "Shadow".into(),

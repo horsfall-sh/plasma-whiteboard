@@ -172,6 +172,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "route",
     "avoid",
     "shadow",
+    "gradient",
 ];
 
 /// The style an op asks for: its `style` object with the style keys written on the op itself
@@ -432,6 +433,51 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                     Some(json!(colour(val, key)?))
                 };
                 set_or_clear(sh_of(v), "fc", c);
+                set_or_clear(sh_of(v), "gr", None);
+            }
+            "gradient" if boxy => {
+                if clear || val == &json!(false) || val == &json!("none") {
+                    set_or_clear(sh_of(v), "gr", None);
+                } else {
+                    let o = val
+                        .as_object()
+                        .ok_or("gradient: give {from, to, angle?, hardness?} or false")?;
+                    if let Some(k) = o
+                        .keys()
+                        .find(|k| !matches!(k.as_str(), "from" | "to" | "angle" | "hardness"))
+                    {
+                        return Err(format!("gradient.{k}: use from, to, angle, hardness"));
+                    }
+                    let col = |k: &str| -> Result<String, String> {
+                        colour(o.get(k).ok_or(format!("gradient.{k}: needed"))?, k)
+                    };
+                    let (f, t) = (col("from")?, col("to")?);
+                    let a = match o.get("angle") {
+                        None => 180.0,
+                        Some(x) => x
+                            .as_f64()
+                            .filter(|x| x.is_finite())
+                            .ok_or("gradient.angle: degrees clockwise from 12 o'clock")?
+                            .rem_euclid(360.0),
+                    };
+                    let h = match o.get("hardness") {
+                        None => 0.0,
+                        Some(_) => unit(&o["hardness"], "gradient.hardness", 0.0, 1.0)?,
+                    };
+                    let ch = |c: &str, i: usize| u32::from_str_radix(&c[i..i + 2], 16).unwrap_or(0);
+                    let mid = format!(
+                        "#{:02x}{:02x}{:02x}",
+                        (ch(&f, 1) + ch(&t, 1)).div_ceil(2),
+                        (ch(&f, 3) + ch(&t, 3)).div_ceil(2),
+                        (ch(&f, 5) + ch(&t, 5)).div_ceil(2)
+                    );
+                    set_or_clear(
+                        sh_of(v),
+                        "gr",
+                        Some(json!({"f": f, "t": t, "a": a, "h": h})),
+                    );
+                    set_or_clear(sh_of(v), "fc", Some(json!(mid)));
+                }
             }
             "text_color" if text => {
                 v["c"] = json!(colour(val, key)?);
@@ -505,7 +551,9 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
 /// `text_color` in the same style wins, and one set later wins until the next fill change.
 /// No fill clears the stored colour, as the label then sits on the plain board.
 pub fn contrast(v: &mut Value, st: &Map<String, Value>) {
-    if st.contains_key("text_color") || !(st.contains_key("fill") || st.contains_key("opacity")) {
+    if st.contains_key("text_color")
+        || !(st.contains_key("fill") || st.contains_key("opacity") || st.contains_key("gradient"))
+    {
         return;
     }
     let k = v.pointer("/sh/k").and_then(Value::as_str).unwrap_or("");
@@ -587,6 +635,12 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         if let Some(x) = get("o") {
             m.insert("opacity".into(), x.clone());
         }
+        if let Some(g) = get("gr").and_then(Value::as_object) {
+            m.insert(
+                "gradient".into(),
+                json!({"from": g.get("f"), "to": g.get("t"), "angle": g.get("a"), "hardness": g.get("h")}),
+            );
+        }
         if get("sd") == Some(&json!(true)) {
             m.insert("shadow".into(), json!(true));
         }
@@ -648,6 +702,30 @@ mod tests {
         assert!(v["sh"].get("tc").is_none());
         // a faint dark fill reads as light: the opacity counts
         assert!(tone("#1f2937", 0.1) <= 24);
+    }
+
+    #[test]
+    fn a_gradient_sets_its_middle_as_the_fill_reads_back_and_a_flat_fill_clears_it() {
+        let mut v = json!({"c":INK,"w":LINE_W,"sh":{"k":"rect","n":"a","f":false}});
+        let st = requested(
+            &json!({"gradient":{"from":"#000000","to":"#ffffff","angle":90,"hardness":0.5}}),
+        )
+        .unwrap();
+        apply(&mut v, &st).unwrap();
+        contrast(&mut v, &st);
+        assert_eq!(
+            v["sh"]["gr"],
+            json!({"f":"#000000","t":"#ffffff","a":90.0,"h":0.5})
+        );
+        assert_eq!(v["sh"]["fc"], "#808080");
+        assert!(v["sh"].get("tc").is_some(), "a label colour was worked out");
+        let d = describe("rect", INK, LINE_W, v.get("sh"));
+        assert_eq!(d["gradient"]["angle"], 90.0);
+        assert_eq!(d["gradient"]["from"], "#000000");
+        let bad = requested(&json!({"gradient":{"from":"red"}})).unwrap();
+        assert!(apply(&mut v.clone(), &bad).is_err(), "to is needed");
+        apply(&mut v, &requested(&json!({"fill":"blue"})).unwrap()).unwrap();
+        assert!(v["sh"].get("gr").is_none());
     }
 
     #[test]

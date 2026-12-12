@@ -556,6 +556,24 @@ impl Surface for CanvasRenderingContext2d {
                 self.set_fill_style_str(&format!("#{c:06x}"));
                 self.fill();
             }
+            Op::Gradient {
+                from,
+                to,
+                angle,
+                hard,
+                bb,
+            } => {
+                let ((x0, y0), (x1, y1)) = crate::geom::gradient_line(angle, bb);
+                let (p, q) = crate::geom::gradient_stops(hard);
+                let g = self.create_linear_gradient(x0, y0, x1, y1);
+                let (a, b) = (format!("#{from:06x}"), format!("#{to:06x}"));
+                let _ = g.add_color_stop(0.0, &a);
+                let _ = g.add_color_stop(p as f32, &a);
+                let _ = g.add_color_stop(q as f32, &b);
+                let _ = g.add_color_stop(1.0, &b);
+                self.set_fill_style_canvas_gradient(&g);
+                self.fill();
+            }
         }
     }
 

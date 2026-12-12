@@ -95,6 +95,37 @@ pub enum Op {
     Dash(f64, f64),
     /// A soft drop shadow under what is drawn next (shape shadows).
     Shadow(bool),
+    /// Fill the path with a linear gradient over a box `[x0, y0, x1, y1]` (board px): colours
+    /// `from` and `to` (0xrrggbb), `angle` in degrees clockwise from 12 o'clock, the way the
+    /// colour runs, and `hard` (0 smooth to 1 a hard edge in the middle).
+    Gradient {
+        from: u32,
+        to: u32,
+        angle: f64,
+        hard: f64,
+        bb: [f64; 4],
+    },
+}
+
+/// The ends of a gradient's line across `bb` and where its two colours finish: the line runs
+/// through the centre along `angle` (0 = up, clockwise) and reaches the corners' projection.
+pub fn gradient_line(angle: f64, bb: [f64; 4]) -> ((f64, f64), (f64, f64)) {
+    let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+    let (cx, cy) = (bb[0] + w / 2.0, bb[1] + h / 2.0);
+    let a = angle.to_radians();
+    let (dx, dy) = (a.sin(), -a.cos());
+    let half = (w * dx.abs() + h * dy.abs()) / 2.0;
+    (
+        (cx - dx * half, cy - dy * half),
+        (cx + dx * half, cy + dy * half),
+    )
+}
+
+/// The two stop positions of a gradient with hardness `hard`: the first colour holds to the
+/// first, the second from the other.
+pub fn gradient_stops(hard: f64) -> (f64, f64) {
+    let p = 0.5 * hard.clamp(0.0, 1.0);
+    (p, 1.0 - p)
 }
 
 /// `dot`: a one-point stroke.
