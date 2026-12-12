@@ -634,4 +634,26 @@ mod tests {
         assert_eq!(ln[0].1.unwrap().s, 1, "a's right side");
         assert_eq!(ln[0].2.unwrap().s, 3, "b's left side");
     }
+
+    #[test]
+    fn huge_coordinates_are_refused_not_turned_into_nan() {
+        // x+w overflows to infinity, and the scale then makes NaN of every point
+        for (x, y, w, h) in [
+            ("1e308", "0", "1e308", "9"),
+            ("0", "1e308", "9", "1e308"),
+            ("-1e308", "0", "9", "9"),
+            ("0", "0", "1.7e308", "9"),
+            ("1e300", "0", "9", "9"),
+        ] {
+            let f = format!(
+                r#"{{"format":"wb-diagram","version":1,"shapes":[{{"id":"a","kind":"rect","x":{x},"y":{y},"w":{w},"h":{h}}},{{"id":"b","kind":"rect","x":0,"y":0,"w":9,"h":9}}]}}"#
+            );
+            let err = run(&f).expect_err(&format!("{x} {y} {w} {h} must be refused"));
+            assert!(err.contains("too large") || err.contains("range"), "{err}");
+        }
+        // an ordinary big diagram still imports and every point is finite
+        let ok = r#"{"format":"wb-diagram","version":1,"shapes":[{"id":"a","kind":"rect","x":-5000000,"y":0,"w":9,"h":9},{"id":"b","kind":"rect","x":5000000,"y":0,"w":9,"h":9}]}"#;
+        let items = run(ok).unwrap();
+        assert!(items.iter().all(|i| i.pts.iter().all(|p| p.is_finite())));
+    }
 }
