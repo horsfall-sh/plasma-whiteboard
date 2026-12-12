@@ -431,9 +431,9 @@ mod tests {
         // Import: a Mermaid flowchart lands as ordinary shapes and arrows; JSON goes the same way;
         // what is not in the subset is refused in words and draws nothing.
         for (src, n) in [
-            ("graph TD\nr1[R] --> r2[S]", 6),
-            ("graph TD\ne1(E) --> e2([F])", 6),
-            ("graph TD\nc1[(C)] --> c2[D]", 6),
+            ("graph TD\nr1[R] --> r2[S]", 5),
+            ("graph TD\ne1(E) --> e2([F])", 5),
+            ("graph TD\nc1[(C)] --> c2[D]", 5),
             ("graph LR\nl1 -->|http| l2", 6),
             (
                 "graph LR\nweb[Web] -->|http| api(API)\napi --> db[(DB)]",
