@@ -3,7 +3,7 @@
 ## v0.5.10 (A-268, licence change)
 
 - **Licence: AGPL-3.0-only.** From this release the whiteboard is under the GNU Affero General Public
-  License v3.0 only (was Apache-2.0 up to and including v0.5.4.1). `LICENSE` is the verbatim AGPL text,
+  License v3.0 only (was Apache-2.0 up to and including v0.5.9). `LICENSE` is the verbatim AGPL text,
   every `Cargo.toml` says `AGPL-3.0-only`, `NOTICE` and the README licence section are updated, and
   commercial licences are available from the copyright holder.
 - **About panel.** A small info icon at the left edge of the page (outside the board, never drawn or
