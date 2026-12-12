@@ -541,6 +541,12 @@ async fn local_import(
         return *r;
     }
     app.touch();
+    if app.db.is_full() {
+        return plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage is full; try again later",
+        );
+    }
     let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return plain(StatusCode::BAD_REQUEST, "not a board file");
     };

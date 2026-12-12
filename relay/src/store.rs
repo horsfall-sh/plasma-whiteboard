@@ -8,6 +8,15 @@ use serde_json::{json, Value};
 pub const FORMAT: &str = "wb-board/1";
 /// A document larger than this is refused on load.
 pub const MAX_DOC: usize = 64 << 20;
+/// Limits on one stroke's fields and on the whole board; a document past them is refused.
+const MAX_ID: usize = 64;
+const MAX_COLOR: usize = 32;
+const MAX_PTS: usize = 1 << 20;
+const MAX_TXT: usize = 1 << 16;
+const MAX_LAYERS: usize = 4096;
+const MAX_STROKES: usize = 1_000_000;
+const MAX_SEQ: u64 = 1 << 53;
+const MAX_WIDTH: f64 = 1000.0;
 
 fn hex(b: &[u8; 32]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -51,6 +60,9 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             .ok_or_else(|| format!("missing {k}"))
     };
     let mut out = Loaded::default();
+    if arr("layers")?.len() > MAX_LAYERS || arr("strokes")?.len() > MAX_STROKES {
+        return Err("too many layers or strokes".into());
+    }
     for l in arr("layers")? {
         let n = l.get("n").and_then(Value::as_u64).ok_or("bad layer n")?;
         let who = l
@@ -62,11 +74,14 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
             .get("color")
             .and_then(Value::as_str)
             .ok_or("bad layer color")?;
-        out.layers.push((
-            u32::try_from(n).map_err(|_| "bad layer n")?,
-            who,
-            color.to_string(),
-        ));
+        if color.len() > MAX_COLOR {
+            return Err("bad layer color".into());
+        }
+        let n = u32::try_from(n).map_err(|_| "bad layer n")?;
+        if out.layers.iter().any(|x| x.0 == n) {
+            return Err("duplicate layer".into());
+        }
+        out.layers.push((n, who, color.to_string()));
     }
     let mut last = None;
     for s in arr("strokes")? {
@@ -83,6 +98,9 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
         };
         let opt = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
         let seq = u("seq")?;
+        if seq > MAX_SEQ {
+            return Err("bad stroke seq".into());
+        }
         if last.is_some_and(|p| seq <= p) {
             return Err("strokes out of order".into());
         }
@@ -91,18 +109,42 @@ pub fn from_json(v: &Value) -> Result<Loaded, String> {
         if state > 2 {
             return Err("bad stroke state".into());
         }
+        let id = t("id")?;
+        let color = t("color")?;
+        let pts = t("pts")?;
+        let txt = opt("txt");
+        let sh = opt("sh");
+        let width = s
+            .get("width")
+            .and_then(Value::as_f64)
+            .ok_or("bad stroke width")?;
+        let layer = u32::try_from(u("layer")?).map_err(|_| "bad stroke layer")?;
+        if id.is_empty()
+            || id.len() > MAX_ID
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || color.len() > MAX_COLOR
+            || pts.len() > MAX_PTS
+            || txt.as_ref().is_some_and(|x| x.len() > MAX_TXT)
+            || sh.as_ref().is_some_and(|x| x.len() > MAX_TXT)
+            || !width.is_finite()
+            || !(0.0..=MAX_WIDTH).contains(&width)
+        {
+            return Err("bad stroke".into());
+        }
+        if !out.layers.iter().any(|x| x.0 == layer) {
+            return Err("stroke on a layer that is not in the file".into());
+        }
         out.strokes.push(StrokeRow {
             seq,
-            id: t("id")?,
-            layer: u32::try_from(u("layer")?).map_err(|_| "bad stroke layer")?,
-            color: t("color")?,
-            width: s
-                .get("width")
-                .and_then(Value::as_f64)
-                .ok_or("bad stroke width")?,
-            pts: t("pts")?,
-            txt: opt("txt"),
-            sh: opt("sh"),
+            id,
+            layer,
+            color,
+            width,
+            pts,
+            txt,
+            sh,
             state: state as u8,
             sheet: u32::try_from(u("sheet")?).map_err(|_| "bad stroke sheet")?,
         });
@@ -167,6 +209,27 @@ mod tests {
         assert!(from_json(&j).is_err());
         let mut j = to_json(&sample());
         j["layers"][0]["who"] = json!("zz");
+        assert!(from_json(&j).is_err());
+    }
+
+    #[test]
+    fn a_hostile_document_is_refused() {
+        let ok = to_json(&sample());
+        assert!(from_json(&ok).is_ok());
+        let mut j = ok.clone();
+        j["strokes"][0]["seq"] = json!(u64::MAX);
+        assert!(from_json(&j).is_err());
+        let mut j = ok.clone();
+        j["strokes"][0]["id"] = json!("../x");
+        assert!(from_json(&j).is_err());
+        let mut j = ok.clone();
+        j["strokes"][0]["width"] = json!(1e30);
+        assert!(from_json(&j).is_err());
+        let mut j = ok.clone();
+        j["strokes"][0]["layer"] = json!(77);
+        assert!(from_json(&j).is_err());
+        let mut j = ok;
+        j["layers"][1]["n"] = j["layers"][0]["n"].clone();
         assert!(from_json(&j).is_err());
     }
 }
