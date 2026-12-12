@@ -102,6 +102,9 @@ pub struct View {
     /// Device pixels per CSS px, capped at 2.
     pub dpr: f64,
     laid_out: bool,
+    laid_out_before: bool,
+    /// CSS px of the window's top the toolbar covers (0 unless the page sets it).
+    pub inset: f64,
 }
 
 impl Default for View {
@@ -115,11 +118,34 @@ impl Default for View {
             pan_y: 0.0,
             dpr: 1.0,
             laid_out: false,
+            laid_out_before: false,
+            inset: 0.0,
         }
     }
 }
 
+/// The toolbar's height in CSS px: a page's top is kept below it when the window is about as
+/// tall as the page.
+pub const TOP_INSET_PX: f64 = 56.0;
+
 impl View {
+    /// Board units the toolbar covers at zoom `z`.
+    pub fn top_pad(&self, z: f64) -> f64 {
+        self.inset / (self.bw * z)
+    }
+
+    /// The top (board y) of a window showing row `j` at zoom `z`, centred on the page, but
+    /// never with the page's top under the toolbar.
+    fn row_top(&self, j: f64, z: f64) -> f64 {
+        let h = self.vis_h(z);
+        let centred = (j + 0.5) * ASPECT - h / 2.0;
+        if h < ASPECT + 2.0 * self.top_pad(z) {
+            centred.min(j * ASPECT - self.top_pad(z))
+        } else {
+            centred
+        }
+    }
+
     pub fn cur(&self) -> V {
         V {
             z: self.zoom,
@@ -162,6 +188,7 @@ impl View {
                 cx = self.vis_w(1.0) / 2.0 - 0.02;
             }
         }
+        self.laid_out_before = self.laid_out;
         self.laid_out = true;
         self.zoom = MAX_ZOOM.min(self.min_zoom().max(self.zoom));
         self.pan_x = clamp_pan(
@@ -170,12 +197,13 @@ impl View {
             WX,
             WW,
         );
-        self.pan_y = clamp_pan(
-            cy - self.vis_h(self.zoom) / 2.0,
-            self.vis_h(self.zoom),
-            WY,
-            WH,
-        );
+        let top = if self.laid_out_before {
+            cy - self.vis_h(self.zoom) / 2.0
+        } else {
+            self.row_top(0.0, self.zoom)
+        };
+        let pad = self.top_pad(self.zoom);
+        self.pan_y = clamp_pan(top, self.vis_h(self.zoom), WY - pad, WH + pad);
         let dpr = if device_pixel_ratio > 0.0 {
             device_pixel_ratio
         } else {
@@ -195,7 +223,8 @@ impl View {
             z = 1.0;
         }
         let x = clamp_pan(x, self.vis_w(z), WX, WW);
-        let y = clamp_pan(y, self.vis_h(z), WY, WH);
+        let pad = self.top_pad(z);
+        let y = clamp_pan(y, self.vis_h(z), WY - pad, WH + pad);
         let same = z == self.zoom && x == self.pan_x && y == self.pan_y;
         self.zoom = z;
         self.pan_x = x;
@@ -223,10 +252,8 @@ impl View {
         let pf = self.vw.min(self.vh / ASPECT) / self.bw;
         let (i, j) = self.page_at();
         if self.zoom == 1.0 && pf < 0.9 {
-            let (x, y) = (
-                i + 0.5 - self.vis_w(pf) / 2.0,
-                (j + 0.5) * ASPECT - self.vis_h(pf) / 2.0,
-            );
+            let x = i + 0.5 - self.vis_w(pf) / 2.0;
+            let y = self.row_top(j, pf);
             self.set(pf, x, y)
         } else if self.zoom == 1.0 || (self.zoom < 1.0 && self.zoom > self.min_zoom() * 1.02) {
             self.set(self.min_zoom(), WX, WY)
@@ -255,11 +282,7 @@ impl View {
     pub fn go_page(&mut self, i: f64, j: f64) -> bool {
         let i = clamp(i, -1.0, 1.0);
         let j = clamp(j, -1.0, 1.0);
-        self.set(
-            1.0,
-            i + 0.5 - self.vis_w(1.0) / 2.0,
-            (j + 0.5) * ASPECT - self.vis_h(1.0) / 2.0,
-        )
+        self.set(1.0, i + 0.5 - self.vis_w(1.0) / 2.0, self.row_top(j, 1.0))
     }
 
     /// `pageStep`: the arrows move a page at a time, or most of a screenful where a whole page
@@ -443,6 +466,27 @@ mod tests {
         assert_eq!(clamp_pan(5.0, 1.0, -1.0, 3.0), 1.0);
         assert_eq!(clamp_pan(-5.0, 1.0, -1.0, 3.0), -1.0);
         assert_eq!(clamp_pan(0.3, 1.0, -1.0, 3.0), 0.3);
+    }
+
+    #[test]
+    fn with_a_toolbar_inset_the_first_view_keeps_the_pages_top_below_the_bar() {
+        let mut v = View {
+            inset: TOP_INSET_PX,
+            ..View::default()
+        };
+        v.layout(1600.0, 900.0, 1.0);
+        assert!(
+            v.pan_y <= -v.top_pad(1.0) + 1e-9,
+            "page top sits {} below the window top",
+            -v.pan_y
+        );
+        // zoom to fit still shows everything, and a taller window is left centred
+        let mut t = View {
+            inset: TOP_INSET_PX,
+            ..View::default()
+        };
+        t.layout(1000.0, 3000.0, 1.0);
+        assert!((t.pan_y + t.vis_h(1.0) / 2.0 - ASPECT / 2.0).abs() < 1e-9);
     }
 
     #[test]

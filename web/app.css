@@ -206,10 +206,14 @@ body.edit.bucket #live { cursor: cell; }
 #shelfList .who { flex: 1; min-width: 0; }
 #shelfList .who small { display: block; color: #9aa3ad; }
 
-/* ---- narrow screens: one row of tools that scrolls sideways ---- */
+/* ---- narrow screens: the core tools, the rest behind "More", never clipped ---- */
+#bar #moreBtn { display: none; }
 @media (max-width: 760px) {
-  #bar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior: contain; touch-action: pan-x; scrollbar-width: none; }
-  #bar::-webkit-scrollbar { display: none; }
+  #bar { flex-wrap: wrap; }
+  #bar #moreBtn { display: inline-block; }
+  #bar .more { display: none !important; }
+  #bar.open .more { display: inline-block !important; }
+  #bar.open .sep.more { display: block !important; }
   #bar button, #bar .sep { flex: none; }
 }
 
@@ -339,6 +343,7 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 .ctx .sw-row button.sw { width: 26px; min-width: 26px; padding: 0; background: var(--sw); border: 2px solid #4b5563; border-radius: 50%; }
 .ctx .sw-row button.sw[data-act="fill:none"] { background: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%); }
 .ctx .sw-row { max-width: 260px; }
+.ctx .sw-row button.cur { box-shadow: 0 0 0 2px #fff; }
 .ctx button[role="menuitemcheckbox"]::before, .ctx button[role="menuitemradio"]::before {
   content: "\2610"; width: 1em; flex: none;
 }

@@ -67,6 +67,19 @@ thread_local! {
     /// The pen lag meter (A-185), there only when the page was opened with `?lag=1`. It lives
     /// outside the app so that a clock reading never waits on the app: see [`meter`].
     static LAG: RefCell<Option<Meter>> = const { RefCell::new(None) };
+    /// A finger held down on the board (iOS fires no `contextmenu`): timer, pointer id, x, y.
+    static HOLD: Cell<(i32, i32, f64, f64)> = const { Cell::new((0, -1, 0.0, 0.0)) };
+}
+
+/// A still finger this long opens the same menu as a right-click.
+const LONG_PRESS_MS: i32 = 500;
+/// A finger that moves this many CSS px is not holding.
+const LONG_PRESS_SLOP: f64 = 10.0;
+
+fn long_press_cancel() {
+    let (t, ..) = HOLD.with(Cell::get);
+    clear_timeout(t);
+    HOLD.with(|h| h.set((0, -1, 0.0, 0.0)));
 }
 
 /// Run `f` on the app, then [`App::after`]. `None` (the event is dropped) when the app is
@@ -1038,6 +1051,7 @@ impl Page {
             .ok()
             .and_then(|v| v.as_f64())
             .unwrap_or(1.0);
+        self.view.inset = crate::view::TOP_INSET_PX;
         let (cw, ch) = self.view.layout(iw, ih, w.device_pixel_ratio());
         for c in [
             &self.d.base,
@@ -3192,6 +3206,15 @@ impl App {
         for ent in ctx_entries(kind, page.grid != Grid::Board) {
             m.append_child(&ent.node()).ok();
         }
+        // ring the current value of each colour row
+        for key in ["fill", "stroke", "tc"] {
+            if let Some(v) = inp.sel_value(page, key) {
+                let sel = format!(r#"button[data-act="{key}:{v}"]"#);
+                if let Some(b) = m.query_selector(&sel).ok().flatten() {
+                    let _ = b.class_list().add_1("cur");
+                }
+            }
+        }
         page.open_menu(None);
         m.set_hidden(false);
         let (vw, vh) = (page.view.vw, page.view.vh);
@@ -3734,6 +3757,23 @@ fn wire(page: &Page) {
         if let Some((at, age)) = clock {
             meter(|m| m.down(at, age, &ptr));
         }
+        long_press_cancel();
+        if p.pointer_type() == "touch" && p.is_primary() {
+            let (x, y, id) = (p.client_x() as f64, p.client_y() as f64, ptr.id);
+            let t = timeout(LONG_PRESS_MS, move || {
+                HOLD.with(|h| h.set((0, -1, 0.0, 0.0)));
+                with(|a| {
+                    let App { inp, page, .. } = a;
+                    if !matches!(page.tool, Tool::Select | Tool::Move) {
+                        return;
+                    }
+                    // the press is the menu's now, not a drag
+                    inp.end(page, &Ptr { id, ..ptr }, false);
+                    a.ctx_show(x, y);
+                });
+            });
+            HOLD.with(|h| h.set((t, id, x, y)));
+        }
         if with(|a| {
             let App { inp, page, .. } = a;
             if hold::MENUS.iter().any(|(_, m)| !is_hidden(m)) {
@@ -3757,6 +3797,10 @@ fn wire(page: &Page) {
         let (ptr, co) = (ptr_of(p), coalesced(p));
         if let Some((at, age)) = clock {
             meter(|m| m.moved(at, age, &ptr, co.len()));
+        }
+        let (_, hid, hx, hy) = HOLD.with(Cell::get);
+        if hid == ptr.id && (ptr.x - hx).hypot(ptr.y - hy) > LONG_PRESS_SLOP {
+            long_press_cancel();
         }
         with(|a| {
             let App { inp, page, .. } = a;
@@ -3783,6 +3827,7 @@ fn wire(page: &Page) {
                 return;
             };
             let ptr = ptr_of(p);
+            long_press_cancel();
             with(|a| {
                 let App { inp, page, .. } = a;
                 inp.end(page, &ptr, up);
@@ -4342,6 +4387,14 @@ fn wire(page: &Page) {
             a.page.mark_tools();
         });
     });
+    // narrow screens: the rest of the tools sit behind "More"
+    listen_id("moreBtn", "click", |_| {
+        if let (Some(bar), Some(b)) = (html("bar"), html("moreBtn")) {
+            let open = !bar.class_list().contains("open");
+            let _ = bar.class_list().toggle_with_force("open", open);
+            let _ = b.set_attribute("aria-expanded", if open { "true" } else { "false" });
+        }
+    });
     listen_id("textMenu", "click", |e| {
         // S2-3: size, alignment and colour act on the selection; with nothing selected they
         // are the defaults for what is drawn next
@@ -4809,6 +4862,7 @@ fn ctx_entries(kind: input::Ctx, grid_on: bool) -> Vec<Ent> {
         Ctx::Shape | Ctx::Multi => {
             if kind == Ctx::Shape {
                 v.push(Ent::Head("Fill"));
+                v.push(ctx_row("fill", &CTX_COLOURS[1..7]));
                 v.push(Ent::Row(
                     std::iter::once((
                         "transparent".to_string(),

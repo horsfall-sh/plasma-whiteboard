@@ -1265,6 +1265,22 @@ impl Input {
         }
     }
 
+    /// The value of style `key` (`fill`, `stroke`, `tc`) every selected item shares, if any.
+    pub fn sel_value(&self, h: &mut impl Host, key: &str) -> Option<String> {
+        let items = self.sel_items(h);
+        let get = |s: &Item| match key {
+            "fill" => s.st.fc.clone(),
+            "stroke" => Some(s.c.to_ascii_lowercase()),
+            "tc" => s.st.tc.clone(),
+            _ => None,
+        };
+        let first = get(items.first()?)?;
+        items
+            .iter()
+            .all(|s| get(s).as_deref() == Some(first.as_str()))
+            .then_some(first)
+    }
+
     /// The style menu: set `key` to `val` on my selected shapes and arrows, as ONE edit and one
     /// undo. Keys: `fill` (a colour, or `none`), `stroke` (a colour), `tc` (the label's colour,
     /// or `auto`), `fs` (S, M, L, XL or `auto`), `o` (opacity, 1 is opaque), `rr` (corner
