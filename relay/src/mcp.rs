@@ -178,4 +178,47 @@ mod tests {
         assert_eq!(one["result"]["isError"], true);
         assert_eq!(one["result"]["content"], two["result"]["content"]);
     }
+
+    #[tokio::test]
+    async fn a_live_board_hands_out_a_code_and_the_rest_look_alike() {
+        use crate::db::{Db, Role};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, _j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let call = |hd: &str, label: &str, s: Option<&str>| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"wb_join","arguments":{"handle":hd,"label":label}}});
+            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms).unwrap()
+        };
+        let v = call(&handle, "my agent", Some(secret));
+        assert_eq!(v["result"]["isError"], false);
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("code"), "{t}");
+        // Wrong handle, no secret, a bad label and a short secret: one answer.
+        let nope = call("ffffffffffffffffff", "my agent", Some(secret));
+        for w in [
+            nope.clone(),
+            call(&handle, "my agent", None),
+            call(&handle, "", Some(secret)),
+            call(&handle, "my agent", Some("short")),
+        ] {
+            assert_eq!(w["result"], nope["result"]);
+        }
+        assert_eq!(nope["result"]["isError"], true);
+        let _ = std::fs::remove_file(path);
+    }
 }

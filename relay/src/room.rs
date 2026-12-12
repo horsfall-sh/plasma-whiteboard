@@ -875,6 +875,14 @@ impl Room {
     }
     /// Several frames for one connection in one ring slot. A frame with a line break in it
     /// (none is built that way) would be cut wrong, so such a set goes one slot each.
+    /// Test only: switch agent access on and give the handle.
+    #[cfg(test)]
+    pub fn test_enable_agents(&self) -> String {
+        let mut a = self.agents.lock().unwrap();
+        a.set_enabled(true);
+        a.handle().to_string()
+    }
+
     /// A-248: whether `h` is this board's agent handle.
     pub fn agent_handle_is(&self, h: &str) -> bool {
         self.agents.lock().unwrap().is_handle(h)
