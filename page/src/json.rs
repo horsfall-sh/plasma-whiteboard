@@ -186,6 +186,8 @@ mod tests {
     }
 
     /// Each expected string is what a browser prints for `String(v)`.
+    // The exact-tie vectors are written out in full on purpose: they pin the last-digit rule.
+    #[allow(clippy::excessive_precision)]
     #[test]
     fn numbers_print_as_javascript_prints_them() {
         let cases: &[(f64, &str)] = &[

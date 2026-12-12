@@ -425,7 +425,12 @@ mod tests {
             .collect()
     }
 
-    type LineRow<'a> = (&'a Item, Option<&'a Anchor>, Option<&'a Anchor>, &'a Vec<(f64, f64)>);
+    type LineRow<'a> = (
+        &'a Item,
+        Option<&'a Anchor>,
+        Option<&'a Anchor>,
+        &'a Vec<(f64, f64)>,
+    );
 
     fn lines(items: &[Item]) -> Vec<LineRow<'_>> {
         items
