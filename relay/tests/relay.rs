@@ -78,14 +78,41 @@ impl Srv {
     }
 }
 
+/// A-265 r4: send a raw request. The relay may answer (413, 400, 403) and close before it has read
+/// all of a large body; macOS then fails the write with a broken pipe where Linux buffers it. That is
+/// the relay doing its job, so a peer that has gone is not a test failure: the response is read and
+/// asserted by the caller. Any other write error still fails the test.
+async fn send_tolerant(sock: &mut TcpStream, bytes: &[u8]) {
+    if let Err(e) = sock.write_all(bytes).await {
+        assert!(
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ),
+            "write failed: {e}"
+        );
+    }
+}
+
+/// The matching read: a reset after the relay has closed on unread input ends the read, keeping what
+/// arrived. An empty result still fails the caller's status check.
+async fn read_tolerant(sock: &mut TcpStream, buf: &mut Vec<u8>) {
+    if let Err(e) = sock.read_to_end(buf).await {
+        assert!(
+            e.kind() == std::io::ErrorKind::ConnectionReset && !buf.is_empty(),
+            "read failed: {e}"
+        );
+    }
+}
+
 async fn http(addr: &str, method: &str, path: &str) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
-    s.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut s, req.as_bytes()).await;
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut s, &mut buf).await;
     let text = String::from_utf8_lossy(&buf).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
@@ -1245,15 +1272,15 @@ async fn other_sites_cannot_use_the_relay() {
     let s = start(&temp_db("origin")).await;
     let mut sock = TcpStream::connect(&s.addr).await.unwrap();
     let req = "POST /api/boards HTTP/1.1\r\nHost: test\r\nOrigin: https://evil.example\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 403"));
     let mut sock = TcpStream::connect(&s.addr).await.unwrap();
     let req = "POST /api/boards HTTP/1.1\r\nHost: test\r\nOrigin: http://test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 201"));
     s.stop().await;
 }
@@ -1354,9 +1381,9 @@ async fn mcp_status(addr: &str, extra: &str) -> u16 {
         body.len()
     );
     let mut sock = TcpStream::connect(addr).await.unwrap();
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     String::from_utf8_lossy(&buf)[9..12].parse().unwrap()
 }
 
@@ -2189,9 +2216,9 @@ async fn raw(
         body.len()
     );
     let mut sock = TcpStream::connect(addr).await.unwrap();
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     let text = String::from_utf8_lossy(&buf).to_string();
     let status = text[9..12].parse().unwrap();
     let body = text.split_once("\r\n\r\n").map_or("", |x| x.1).to_string();

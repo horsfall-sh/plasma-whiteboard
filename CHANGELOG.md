@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.15 (A-265 r4, test helper)
+
+- Test helper only: the raw-HTTP helpers in `relay/tests/relay.rs` now tolerate a broken pipe or reset on write (and a reset after data on read), because the relay answers an oversize body early and closes, which macOS reports as an error on the write where Linux does not. The response is still read and every assertion (status, key never echoed) is unchanged. No relay behaviour change.
+- `RELEASE` and the About panel are 0.5.15.
+
 ## v0.5.14 (A-265, local mode)
 
 - Local mode: a board for one person on one machine, kept in a data folder (`.whiteboard` unless `--data` says otherwise). `wb-relay local-mcp` is the agent bridge and `local-serve` the loopback relay it starts. The relay binds loopback only and answers its `/local/*` routes only to a loopback peer with a loopback Host, no Origin and the run key. The public relay is unchanged: without the key every `/local/*` route is 404.
