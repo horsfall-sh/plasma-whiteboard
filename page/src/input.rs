@@ -4913,7 +4913,7 @@ mod tests {
     #[test]
     fn a_moved_box_snaps_its_left_edge_to_another_boxs_and_shows_a_guide() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        let (x, y) = mid(&mut h);
+        let (x, y) = mid(&h);
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));
         drag(&mut h, &mut i, (x + 0.4, y + 0.3), (x + 0.5, y + 0.4));
@@ -4953,7 +4953,7 @@ mod tests {
     #[test]
     fn a_drawn_box_and_line_are_selected_only_when_the_setting_is_on() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        let (x, y) = mid(&mut h);
+        let (x, y) = mid(&h);
         h.pen.tool = Tool::Shape(BoxKind::Rect);
         // off (the default): nothing is selected after drawing
         drag(&mut h, &mut i, (x, y), (x + 0.1, y + 0.1));

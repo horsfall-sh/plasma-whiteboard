@@ -425,7 +425,9 @@ mod tests {
             .collect()
     }
 
-    fn lines(items: &[Item]) -> Vec<(&Item, Option<&Anchor>, Option<&Anchor>, &Vec<(f64, f64)>)> {
+    type LineRow<'a> = (&'a Item, Option<&'a Anchor>, Option<&'a Anchor>, &'a Vec<(f64, f64)>);
+
+    fn lines(items: &[Item]) -> Vec<LineRow<'_>> {
         items
             .iter()
             .filter_map(|i| match &i.sh {
