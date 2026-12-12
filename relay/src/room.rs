@@ -977,8 +977,9 @@ impl Room {
                 }
             }
         }
+        // What the agent has seen is the whole board, not the part sent: an item past the cut
+        // is reported when it arrives, and not again when it later comes into view.
         let truncated = items.len() > AGENT_READ_MAX;
-        items.truncate(AGENT_READ_MAX);
         let now: HashMap<String, u64> = items.iter().map(|(i, h, _)| (i.clone(), *h)).collect();
         let before = self.agents.lock().unwrap().swap_seen(
             std::time::Instant::now(),
@@ -1002,7 +1003,7 @@ impl Room {
             .collect();
         removed.sort();
         Some(json!({
-            "items": items.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+            "items": items.into_iter().take(AGENT_READ_MAX).map(|(_, _, v)| v).collect::<Vec<_>>(),
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
             "truncated": truncated,
@@ -1019,8 +1020,9 @@ impl Room {
         conn: u64,
         frames: Vec<serde_json::Value>,
         db: &Db,
+        budget: &mut Budget,
     ) -> Result<Vec<String>, String> {
-        self.agent_apply(secret, conn, db, |_, _| Ok((Vec::new(), frames)))
+        self.agent_apply(secret, conn, db, budget, |_, _| Ok((Vec::new(), frames)))
             .map(|(ids, _)| ids)
     }
 
@@ -1034,6 +1036,7 @@ impl Room {
         ops: &serde_json::Value,
         nonce: &str,
         db: &Db,
+        budget: &mut Budget,
     ) -> Result<serde_json::Value, String> {
         let who = crate::keys::hash(secret);
         let last = self
@@ -1044,7 +1047,7 @@ impl Room {
             .cloned()
             .unwrap_or_default();
         let mut plan = None;
-        let r = self.agent_apply(secret, conn, db, |st, layer| {
+        let r = self.agent_apply(secret, conn, db, budget, |st, layer| {
             let items: Vec<crate::edit::Item> = st
                 .strokes
                 .iter()
@@ -1077,10 +1080,9 @@ impl Room {
         secret: &str,
         conn: u64,
         db: &Db,
+        budget: &mut Budget,
         build: impl FnOnce(&State, u32) -> Result<(Vec<String>, Vec<serde_json::Value>), String>,
     ) -> Result<(Vec<String>, Vec<String>), String> {
-        use crate::limits::{Bucket, Budget};
-        use std::sync::{Arc, Mutex};
         const NOPE: &str = "not available";
         let (role, _) = self.agent_session(secret).ok_or(NOPE)?;
         if role != Role::Edit {
@@ -1122,17 +1124,13 @@ impl Room {
             if taken {
                 return Err("a shape of yours already has one of those names".to_string());
             }
-            let mut budget = Budget::new(
-                Arc::new(Mutex::new(Bucket::new(1.0e6, 0.0))),
-                Arc::new(Mutex::new(Bucket::new(400_000.0, 0.0))),
-            );
             let mut all: Vec<serde_json::Value> = undo
                 .iter()
                 .map(|i| serde_json::json!({"t":"u","id":i}))
                 .collect();
             all.extend(frames);
             let text = serde_json::json!({"t":"x","a":all}).to_string();
-            self.handle(peer, &text, db, &mut budget);
+            self.handle(peer, &text, db, budget);
             let st = self.st.lock().unwrap();
             let live = |id: &String| {
                 st.strokes

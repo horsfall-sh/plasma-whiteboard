@@ -17,6 +17,9 @@ pub const UNLOAD_GRACE: Duration = Duration::from_secs(15);
 /// memory before the budget can weigh it.
 const MAX_LOADING: usize = 2;
 
+/// How long an agent call waits for a board that is being joined or loaded.
+const AGENT_WAIT: Duration = Duration::from_millis(500);
+
 #[derive(Default)]
 struct Cell {
     room: tokio::sync::Mutex<Option<Arc<Room>>>,
@@ -78,37 +81,33 @@ impl Rooms {
         fits()
     }
 
-    /// The loaded room whose agent handle is `h`. Boards being joined or loaded are skipped, so
-    /// an agent that asks in that instant is told what a wrong handle is told.
-    pub fn by_handle(&self, h: &str) -> Option<Arc<Room>> {
+    /// The loaded room for which `is` holds. A board being joined or loaded is waited for a
+    /// moment (it holds its cell while it reads storage); one that stays busy is skipped, so
+    /// the answer is the one a wrong secret gets (fail closed, never a guess).
+    async fn find(&self, is: impl Fn(&Room) -> bool) -> Option<Arc<Room>> {
         let cells: Vec<Arc<Cell>> = self.map.lock().unwrap().values().cloned().collect();
         let mut found = None;
         for c in cells {
-            if let Ok(slot) = c.room.try_lock() {
-                if let Some(r) = slot.as_ref() {
-                    if r.agent_handle_is(h) {
-                        found = Some(r.clone());
-                    }
+            let Ok(slot) = tokio::time::timeout(AGENT_WAIT, c.room.lock()).await else {
+                continue;
+            };
+            if let Some(r) = slot.as_ref() {
+                if is(r) {
+                    found = Some(r.clone());
                 }
             }
         }
         found
     }
 
+    /// The loaded room whose agent handle is `h`.
+    pub async fn by_handle(&self, h: &str) -> Option<Arc<Room>> {
+        self.find(|r| r.agent_handle_is(h)).await
+    }
+
     /// The loaded room that holds a live agent session for `secret`.
-    pub fn by_secret(&self, secret: &str) -> Option<Arc<Room>> {
-        let cells: Vec<Arc<Cell>> = self.map.lock().unwrap().values().cloned().collect();
-        let mut found = None;
-        for c in cells {
-            if let Ok(slot) = c.room.try_lock() {
-                if let Some(r) = slot.as_ref() {
-                    if r.agent_has_session(secret) {
-                        found = Some(r.clone());
-                    }
-                }
-            }
-        }
-        found
+    pub async fn by_secret(&self, secret: &str) -> Option<Arc<Room>> {
+        self.find(|r| r.agent_has_session(secret)).await
     }
 
     /// The boards loaded or being loaded.

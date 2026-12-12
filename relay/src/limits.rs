@@ -370,6 +370,39 @@ impl IpLimits {
         })
     }
 
+    /// The budgets of one agent call from `ip` (A-248): the same reply and storage buckets the
+    /// address's boards connections draw on, so an approved agent is held by the address's
+    /// share and cannot write more than the address could by hand. Takes no connection slot.
+    pub fn agent_budget(&self, ip: IpAddr) -> Budget {
+        let k = key(ip);
+        let mut g = self.inner.lock().unwrap();
+        let Inner {
+            conns,
+            outs,
+            stores,
+            ..
+        } = &mut *g;
+        let in_use = |a: &IpKey| conns.contains_key(a);
+        let out = outs
+            .touch_unless(
+                k,
+                MAX_TRACKED,
+                || Arc::new(Mutex::new(Bucket::new(OUT_BURST, OUT_PER_SEC))),
+                in_use,
+            )
+            .clone();
+        let (cap, per_sec) = self.store;
+        let store = stores
+            .touch_unless(
+                k,
+                MAX_TRACKED,
+                || Arc::new(Mutex::new(Bucket::new(cap, per_sec))),
+                in_use,
+            )
+            .clone();
+        Budget::new(out, store)
+    }
+
     /// Forget addresses whose bucket has refilled.
     pub fn prune(&self) {
         let mut g = self.inner.lock().unwrap();

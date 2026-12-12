@@ -165,13 +165,20 @@ is the session; it is never stored in the clear and never logged.
 | A session ends | 10 minutes after its last call, or 2 hours after approval, used or not |
 | `/mcp` calls per address | burst 20, then 2 a second |
 
-Tools: `wb_read` (items and what changed since the last read, at most 500 items), `wb_diagram`
+Tools: `wb_read` (items of **all layers**, the people's and other agents' as well as its own, and what changed since the last read, at most 500 items; an agent reads everything on the board but edits only what it drew), `wb_diagram`
 (nodes and edges laid out in one atomic batch, 40 nodes and 80 edges at most), `wb_import` (a
 Mermaid flowchart subset or the same nodes and edges), `wb_edit` (up to 100 ops on the agent's own
 items only, all or nothing, with `undo` of the last edit), `wb_export` (the board as one SVG: no
 script, no link), `wb_join`. An agent draws on its own layer through the same checks as a person
 (the `x` batch and its limits) and shows as a named, coloured cursor (`cu`). Every refusal of a
 caller who is not let in is the same text, `not available`.
+
+What bounds an agent: its writes draw on its address's reply and storage budgets (the ones the
+address's connections use), shared across all its calls, so an approved agent cannot write more than
+the address could by hand. A call's body is read for at most 5 seconds. The session is checked
+before a body is parsed. A board that stays busy for half a second answers `not available`. An
+agent that joins again gets the same layer, by its secret's hash; it holds one layer however often
+it calls, and the board's contributor limit and the 4-session cap bound the rest.
 
 ## Limits
 

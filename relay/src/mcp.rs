@@ -4,6 +4,8 @@
 //! switched off and a full queue cannot be told apart.
 
 use crate::db::Db;
+use crate::limits::Budget;
+use crate::room::Room;
 use crate::rooms::Rooms;
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
@@ -11,8 +13,22 @@ use serde_json::{json, Value};
 /// A request body larger than this is refused unread.
 pub const MAX_BODY: usize = 8 * 1024;
 
+/// How long the whole body of one request may take to arrive.
+pub const READ_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The one answer to every refused `wb_join`.
 const NOPE: &str = "not available";
+
+/// The board that holds a live agent session for `secret`, and the secret: None for anything
+/// else, whatever the reason (no header, no board, a board that stayed busy).
+async fn session<'a>(
+    rooms: &Rooms,
+    secret: Option<&'a str>,
+) -> Option<(std::sync::Arc<Room>, &'a str)> {
+    let s = secret?;
+    let r = rooms.by_secret(s).await?;
+    r.agent_has_session(s).then_some((r, s))
+}
 
 /// Whether the request came in over HTTPS. Only the trusted proxy can say so: the last
 /// X-Forwarded-Proto entry. Without a trusted proxy the relay cannot know, so it refuses.
@@ -97,13 +113,14 @@ fn text(id: &Value, t: &str, bad: bool) -> Value {
 
 /// Answer one JSON-RPC message. `None` is a notification: no body goes back.
 /// `secret` is the `Mcp-Session-Id` value and `addr` the real client address.
-pub fn answer(
+pub async fn answer(
     body: &[u8],
     secret: Option<&str>,
     addr: &str,
     rooms: &Rooms,
     db: &Db,
     conn: u64,
+    budget: &mut Budget,
 ) -> Option<Value> {
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
         return Some(err(&Value::Null, -32700, "parse error"));
@@ -127,15 +144,20 @@ pub fn answer(
             let p = req.get("params");
             let name = p.and_then(|p| p.get("name")).and_then(Value::as_str);
             if name == Some("wb_read") {
-                let read = secret
-                    .and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
-                    .and_then(|(r, s)| r.agent_read(s));
+                let read = match session(rooms, secret).await {
+                    Some((r, s)) => r.agent_read(s),
+                    None => None,
+                };
                 return Some(match read {
                     Some(v) => text(id, &v.to_string(), false),
                     None => text(id, NOPE, true),
                 });
             }
             if name == Some("wb_diagram") || name == Some("wb_import") {
+                // The session first: a caller without one learns nothing and costs nothing.
+                let Some((room, secret)) = session(rooms, secret).await else {
+                    return Some(text(id, NOPE, true));
+                };
                 let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
                 let mut converted = None;
                 if name == Some("wb_import") {
@@ -161,34 +183,25 @@ pub fn answer(
                 }
                 let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
                 let nonce = format!("d{nonce}");
-                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
-                else {
-                    return Some(text(id, NOPE, true));
-                };
-                if !room.agent_has_session(secret) {
-                    return Some(text(id, NOPE, true));
-                }
                 let laid = match crate::diagram::layout(args, &nonce) {
                     Ok(l) => l,
                     Err(why) => return Some(text(id, &why, true)),
                 };
-                return Some(match room.agent_draw(secret, conn, laid.frames, db) {
-                    Ok(ids) => text(
-                        id,
-                        &json!({"drawn":ids.len(),"nodes":laid.nodes}).to_string(),
-                        false,
-                    ),
-                    Err(why) => text(id, &why, true),
-                });
+                return Some(
+                    match room.agent_draw(secret, conn, laid.frames, db, budget) {
+                        Ok(ids) => text(
+                            id,
+                            &json!({"drawn":ids.len(),"nodes":laid.nodes}).to_string(),
+                            false,
+                        ),
+                        Err(why) => text(id, &why, true),
+                    },
+                );
             }
             if name == Some("wb_export") {
-                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
-                else {
+                let Some((room, _)) = session(rooms, secret).await else {
                     return Some(text(id, NOPE, true));
                 };
-                if !room.agent_has_session(secret) {
-                    return Some(text(id, NOPE, true));
-                }
                 return Some(text(id, &room.agent_export(), false));
             }
             if name == Some("wb_edit") {
@@ -199,18 +212,16 @@ pub fn answer(
                 }
                 let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
                 let nonce = format!("e{nonce}");
-                let Some((room, secret)) = secret.and_then(|s| rooms.by_secret(s).map(|r| (r, s)))
-                else {
+                let Some((room, secret)) = session(rooms, secret).await else {
                     return Some(text(id, NOPE, true));
                 };
-                if !room.agent_has_session(secret) {
-                    return Some(text(id, NOPE, true));
-                }
                 let ops = args.get("ops").unwrap_or(&Value::Null);
-                return Some(match room.agent_edit(secret, conn, ops, &nonce, db) {
-                    Ok(v) => text(id, &v.to_string(), false),
-                    Err(why) => text(id, &why, true),
-                });
+                return Some(
+                    match room.agent_edit(secret, conn, ops, &nonce, db, budget) {
+                        Ok(v) => text(id, &v.to_string(), false),
+                        Err(why) => text(id, &why, true),
+                    },
+                );
             }
             if name != Some("wb_join") {
                 return Some(err(id, -32602, "unknown tool"));
@@ -222,7 +233,7 @@ pub fn answer(
                     .unwrap_or("")
             };
             let handle = arg("handle");
-            let (Some(secret), Some(room)) = (secret, rooms.by_handle(handle)) else {
+            let (Some(secret), Some(room)) = (secret, rooms.by_handle(handle).await) else {
                 return Some(text(id, NOPE, true));
             };
             match room.agent_request(handle, arg("label"), secret, addr) {
@@ -242,6 +253,34 @@ pub fn answer(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    /// `answer`, run to its end from a test (which has a thread of its own to wait on).
+    fn ans(
+        b: &[u8],
+        s: Option<&str>,
+        addr: &str,
+        rooms: &Rooms,
+        db: &Db,
+        conn: u64,
+    ) -> Option<Value> {
+        use crate::limits::Bucket;
+        use std::sync::{Arc, Mutex};
+        let mut budget = Budget::new(
+            Arc::new(Mutex::new(Bucket::new(1.0e9, 0.0))),
+            Arc::new(Mutex::new(Bucket::new(1.0e9, 0.0))),
+        );
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(answer(
+                b,
+                s,
+                addr,
+                rooms,
+                db,
+                conn,
+                &mut budget,
+            ))
+        })
+    }
 
     fn h(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut m = HeaderMap::new();
@@ -275,7 +314,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn answers_and_refusals() {
         let rooms = Rooms::new(
             std::time::Duration::from_secs(60),
@@ -285,7 +324,7 @@ mod tests {
             .unwrap()
             .join(format!("wb-mcp-ans-{}.db", std::process::id()));
         let db = Db::open(&path.to_string_lossy()).unwrap();
-        let a = |b: &str, s: Option<&str>| answer(b.as_bytes(), s, "1.2.3.4", &rooms, &db, 9);
+        let a = |b: &str, s: Option<&str>| ans(b.as_bytes(), s, "1.2.3.4", &rooms, &db, 9);
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
@@ -313,7 +352,7 @@ mod tests {
         assert_eq!(one["result"]["content"], two["result"]["content"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_live_board_hands_out_a_code_and_the_rest_look_alike() {
         use crate::db::{Db, Role};
         let path = std::fs::canonicalize(std::env::temp_dir())
@@ -336,7 +375,7 @@ mod tests {
         let call = |hd: &str, label: &str, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
                 "name":"wb_join","arguments":{"handle":hd,"label":label}}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+            ans(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         let v = call(&handle, "my agent", Some(secret));
         assert_eq!(v["result"]["isError"], false);
@@ -356,7 +395,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_approved_agent_reads_the_board_and_its_changes() {
         use crate::db::{Db, Role};
         use crate::limits::{Bucket, Budget};
@@ -385,7 +424,7 @@ mod tests {
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+            ans(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         // Before approval the secret reads nothing.
         let no = rpc("wb_read", json!({}), Some(secret));
@@ -517,7 +556,7 @@ mod tests {
 
     /// Step 10: one call per edit tool, each against the agent's own drawing; the board it
     /// leaves is read back after every one.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_agent_edits_what_it_drew_and_nothing_else() {
         use crate::db::{Db, Role};
         use crate::limits::{Bucket, Budget};
@@ -546,7 +585,7 @@ mod tests {
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+            ans(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         let v = rpc(
             "wb_join",
@@ -653,7 +692,7 @@ mod tests {
 
     /// `wb_export` gives one SVG of the live board: shapes and escaped text, nothing that runs
     /// or loads, and only to a session that was let in.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_agent_exports_the_board_as_plain_svg() {
         use crate::db::{Db, Role};
         use crate::limits::{Bucket, Budget};
@@ -682,7 +721,7 @@ mod tests {
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
-            answer(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
+            ans(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap()
         };
         // Not let in: refused, and nothing of the board comes out.
         assert_eq!(
@@ -765,5 +804,234 @@ mod tests {
                 rest = &call[end..];
             }
         }
+    }
+
+    /// A board with one owner on it and one approved agent; the rest of the tests' setup.
+    async fn board_with_agent(
+        tag: &str,
+        secret: &str,
+    ) -> (Rooms, Db, std::sync::Arc<Room>, String, std::path::PathBuf) {
+        use crate::db::Role;
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-{tag}-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, _j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let handle = room.test_enable_agents();
+        let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"wb_join","arguments":{"handle":handle,"label":"me"}}});
+        let v = ans(
+            b.to_string().as_bytes(),
+            Some(secret),
+            "192.0.2.9",
+            &rooms,
+            &db,
+            9,
+        )
+        .unwrap();
+        let t = v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let code = t.rsplit(' ').next().unwrap().to_string();
+        assert!(room.test_approve_agent(&code));
+        (rooms, db, room, code, path)
+    }
+
+    /// F5: plans are built from the board as it stands and applied as a batch; many calls at
+    /// once never leave a half-applied batch or two live shapes with one name.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edits_in_parallel_leave_a_board_that_adds_up() {
+        use crate::limits::Bucket;
+        use std::sync::{Arc, Mutex};
+        let secret = "0123456789abcdef0123456789abcdef";
+        let (rooms, db, room, _code, path) = board_with_agent("par", secret).await;
+        let done: Vec<Vec<String>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..4u64)
+                .map(|t| {
+                    let (room, db) = (&room, &db);
+                    sc.spawn(move || {
+                        let mut got = Vec::new();
+                        for k in 0..5 {
+                            let mut b = Budget::new(
+                                Arc::new(Mutex::new(Bucket::new(1.0e9, 0.0))),
+                                Arc::new(Mutex::new(Bucket::new(1.0e9, 0.0))),
+                            );
+                            let ops = json!([{"op":"add_shape","name":format!("t{t}k{k}"),
+                                "x":0.1,"y":0.1}]);
+                            let nonce = format!("p{t}{k}x");
+                            if let Ok(said) =
+                                room.agent_edit(secret, 20 + t, &ops, &nonce, db, &mut b)
+                            {
+                                for i in said["added"].as_array().unwrap() {
+                                    got.push(i.as_str().unwrap().to_string());
+                                }
+                            }
+                        }
+                        got
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let r = ans(
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"wb_read","arguments":{}}})
+            .to_string()
+            .as_bytes(),
+            Some(secret),
+            "192.0.2.9",
+            &rooms,
+            &db,
+            9,
+        )
+        .unwrap();
+        let v: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let items = v["items"].as_array().unwrap();
+        let live: Vec<&str> = items.iter().filter_map(|i| i["id"].as_str()).collect();
+        let added: Vec<&String> = done.iter().flatten().collect();
+        assert!(!added.is_empty(), "some edit must land");
+        for id in &added {
+            assert!(
+                live.contains(&id.as_str()),
+                "{id} was reported added but is not live"
+            );
+        }
+        let mut names: Vec<&str> = items.iter().filter_map(|i| i["node"].as_str()).collect();
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(n, names.len(), "two live shapes share a name");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// F7: every call joins and leaves, yet the agent keeps one layer across them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeated_calls_keep_one_layer() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let (rooms, db, _room, _code, path) = board_with_agent("lay", secret).await;
+        let rpc = |name: &str, args: Value| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            ans(
+                b.to_string().as_bytes(),
+                Some(secret),
+                "192.0.2.9",
+                &rooms,
+                &db,
+                9,
+            )
+            .unwrap()
+        };
+        for n in ["one", "two", "three", "four"] {
+            let d = rpc("wb_diagram", json!({"nodes":[{"name":n}]}));
+            assert_eq!(d["result"]["isError"], false, "{d}");
+        }
+        let r = rpc("wb_read", json!({}));
+        let v: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let mut layers: Vec<u64> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["layer"].as_u64())
+            .collect();
+        assert!(layers.len() >= 4);
+        layers.sort_unstable();
+        layers.dedup();
+        assert_eq!(layers.len(), 1, "one agent, one layer: {layers:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// F6: everything a join, a draw, an edit and a refused call put out (their answers and
+    /// what the room sends to every connection) is searched for the secret, its hash and the
+    /// handle. The relay's stderr lines are checked by the source scan above.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_join_and_an_edit_put_no_secret_in_anything_sent() {
+        use crate::db::Role;
+        let secret = "0123456789abcdef0123456789abcdef";
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-log-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
+        );
+        let (room, _j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
+            })
+            .await
+            .unwrap();
+        let mut heard = room.tx.subscribe();
+        let handle = room.test_enable_agents();
+        let mut log = String::new();
+        let mut rpc = |name: &str, args: Value, s: Option<&str>| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            let v = ans(b.to_string().as_bytes(), s, "192.0.2.9", &rooms, &db, 9).unwrap();
+            log.push_str(&v.to_string());
+            v
+        };
+        let v = rpc(
+            "wb_join",
+            json!({"handle":handle,"label":"me"}),
+            Some(secret),
+        );
+        let code = v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(room.test_approve_agent(&code));
+        rpc(
+            "wb_diagram",
+            json!({"nodes":[{"name":"a"},{"name":"b"}]}),
+            Some(secret),
+        );
+        rpc(
+            "wb_edit",
+            json!({"ops":[{"op":"delete","id":"nope"}]}),
+            Some(secret),
+        );
+        rpc(
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"z","x":0.1,"y":0.1}]}),
+            Some(secret),
+        );
+        rpc("wb_read", json!({}), Some(secret));
+        rpc(
+            "wb_read",
+            json!({}),
+            Some("ffffffffffffffffffffffffffffffff"),
+        );
+        while let Ok(o) = heard.try_recv() {
+            log.push_str(o.text.as_str());
+        }
+        let hash: String = crate::keys::hash(secret)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(log.len() > 200, "the log has something in it");
+        for (what, needle) in [("secret", secret), ("hash", hash.as_str())] {
+            assert!(!log.contains(needle), "the {what} is in what was sent");
+        }
+        assert!(!log.contains(&handle), "the handle is in what was sent");
+        let _ = std::fs::remove_file(path);
     }
 }

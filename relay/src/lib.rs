@@ -356,7 +356,7 @@ async fn mcp_post(
     State(app): State<Arc<App>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Response {
     if !mcp::is_https(&headers, app.cfg.trust_proxy) {
         return plain(StatusCode::FORBIDDEN, "https only");
@@ -368,7 +368,15 @@ async fn mcp_post(
     if !app.ips.may_mcp(ip) {
         return plain(StatusCode::TOO_MANY_REQUESTS, "slow down");
     }
+    // The body is read here, under a time limit of its own (a slow sender is let go).
+    let body = match tokio::time::timeout(mcp::READ_TIME, axum::body::to_bytes(body, mcp::MAX_BODY))
+        .await
+    {
+        Ok(Ok(b)) => b,
+        _ => return plain(StatusCode::BAD_REQUEST, "not available"),
+    };
     let secret = mcp::session_secret(&headers);
+    let mut budget = app.ips.agent_budget(ip);
     match mcp::answer(
         &body,
         secret,
@@ -376,7 +384,10 @@ async fn mcp_post(
         &app.rooms,
         &app.db,
         app.next_conn.fetch_add(1, Ordering::Relaxed),
-    ) {
+        &mut budget,
+    )
+    .await
+    {
         Some(v) => secure(
             (
                 StatusCode::OK,

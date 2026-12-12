@@ -539,3 +539,80 @@ pub fn plan(items: &[Item], ops: &Value, nonce: &str, last: &Last) -> Result<Pla
         said,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plan sees only the caller's own layer: a rect of "mine", id `a1`. Another agent's
+    /// shape "theirs", id `b1`, is on the board but never handed to `plan`.
+    fn mine() -> Vec<Item> {
+        let v = json!({"id":"a1","c":INK,"w":LINE_W,"pts":[0.1,0.1,0.5,0.3,0.2,0.5],
+            "sh":{"k":"rect","n":"mine","f":false}});
+        vec![Item {
+            id: "a1".into(),
+            json: v.to_string(),
+        }]
+    }
+
+    fn run(ops: Value) -> Result<Plan, String> {
+        plan(&mine(), &ops, "n", &Last::default())
+    }
+
+    #[test]
+    fn an_edit_of_ones_own_item_plans_the_swap() {
+        let p = run(json!([{"op":"move","id":"a1","dx":0.1}])).unwrap();
+        assert_eq!(p.undo, vec!["a1".to_string()]);
+        assert_eq!(p.frames.len(), 1);
+    }
+
+    #[test]
+    fn every_op_that_names_an_item_refuses_another_agents_layer() {
+        for op in [
+            json!({"op":"move","id":"b1","dx":0.1}),
+            json!({"op":"move","ids":["a1","b1"],"dx":0.1}),
+            json!({"op":"resize","id":"b1","w":0.2,"h":0.2}),
+            json!({"op":"repoint","id":"b1","x":0.1,"y":0.1}),
+            json!({"op":"copy","id":"b1","dx":0.1,"name":"c"}),
+            json!({"op":"delete","id":"b1"}),
+            json!({"op":"delete","ids":["b1"]}),
+            json!({"op":"set_text","id":"b1","text":"hi"}),
+        ] {
+            let e = run(json!([op.clone()])).err().unwrap_or_default();
+            assert!(e.contains("not one of your items"), "{op}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_line_refuses_to_join_a_shape_of_another_agent() {
+        for (f, t) in [("mine", "theirs"), ("theirs", "mine"), ("theirs", "theirs")] {
+            let e = run(json!([{"op":"add_line","from":f,"to":t}]))
+                .err()
+                .unwrap_or_default();
+            assert!(e.contains("not a shape of yours"), "{f}->{t}: {e}");
+        }
+    }
+
+    #[test]
+    fn one_refused_op_sinks_the_whole_batch() {
+        let e = run(json!([
+            {"op":"move","id":"a1","dx":0.1},
+            {"op":"delete","id":"b1"}
+        ]))
+        .err()
+        .unwrap_or_default();
+        assert!(e.starts_with("op 2:"), "{e}");
+    }
+
+    #[test]
+    fn undo_cannot_name_a_layer_it_does_not_hold() {
+        let last = Last {
+            added: vec!["b1".into()],
+            removed: vec![],
+        };
+        let e = plan(&mine(), &json!([{"op":"undo"}]), "n", &last)
+            .err()
+            .unwrap_or_default();
+        assert_eq!(e, "nothing changed");
+    }
+}
