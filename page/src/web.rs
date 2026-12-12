@@ -3500,10 +3500,7 @@ fn wire(page: &Page) {
                     page,
                     Some(&ptr)
                         .filter(|p| up && p.kind != Kind::Touch)
-                        .map(|p| Ptr {
-                            buttons: 0,
-                            ..*p
-                        })
+                        .map(|p| Ptr { buttons: 0, ..*p })
                         .as_ref(),
                 );
             });
