@@ -8,21 +8,21 @@ html, body {
 #board { position: absolute; inset: 0; overflow: hidden; }
 #paper, #nav {
   background:
-    linear-gradient(#cfd5dd, #cfd5dd) 33.333% 0 / 1px 100% no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 66.667% 0 / 1px 100% no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 0 33.333% / 100% 1px no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 0 66.667% / 100% 1px no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 33.333% 0 / 1px 100% no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 66.667% 0 / 1px 100% no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 0 33.333% / 100% 1px no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 0 66.667% / 100% 1px no-repeat,
     #fff;
 }
 #paper { position: absolute; box-shadow: 0 2px 16px rgba(0,0,0,.4); }
 body.grid #paper {
   background:
-    linear-gradient(#cfd5dd, #cfd5dd) 33.333% 0 / 1px 100% no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 66.667% 0 / 1px 100% no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 0 33.333% / 100% 1px no-repeat,
-    linear-gradient(#cfd5dd, #cfd5dd) 0 66.667% / 100% 1px no-repeat,
-    linear-gradient(to right, #e4e8ed 1px, transparent 1px) var(--gp, 0 0) / var(--gs, 20px) var(--gs, 20px),
-    linear-gradient(to bottom, #e4e8ed 1px, transparent 1px) var(--gp, 0 0) / var(--gs, 20px) var(--gs, 20px),
+    linear-gradient(#dde2e9, #dde2e9) 33.333% 0 / 1px 100% no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 66.667% 0 / 1px 100% no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 0 33.333% / 100% 1px no-repeat,
+    linear-gradient(#dde2e9, #dde2e9) 0 66.667% / 100% 1px no-repeat,
+    linear-gradient(to right, #eef1f5 1px, transparent 1px) var(--gp, 0 0) / var(--gs, 20px) var(--gs, 20px),
+    linear-gradient(to bottom, #eef1f5 1px, transparent 1px) var(--gp, 0 0) / var(--gs, 20px) var(--gs, 20px),
     #fff;
 }
 .pg {
@@ -50,7 +50,7 @@ html, body { position: fixed; inset: 0; overscroll-behavior: none; touch-action:
 #textEdit {
   position: absolute; z-index: 1; box-sizing: content-box; margin: 0; padding: 0; border: 0;
   outline: 1px dashed #0a66d8; outline-offset: 3px; background: rgba(255,255,255,.75);
-  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   line-height: 1.25; resize: none; overflow: hidden; white-space: pre;
   -webkit-user-select: text; user-select: text; touch-action: manipulation;
 }
@@ -58,7 +58,9 @@ html, body { position: fixed; inset: 0; overscroll-behavior: none; touch-action:
 button {
   font: inherit; color: #fff; background: #3a3f47; border: 2px solid transparent;
   border-radius: 10px; min-width: 44px; min-height: 44px; padding: 0 10px; cursor: pointer;
+  transition: background-color .15s, border-color .15s;
 }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
 button:active { background: #4a5059; }
 button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
 
