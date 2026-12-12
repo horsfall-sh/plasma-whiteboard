@@ -107,7 +107,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release the about panel in `web/index.html` shows; a test keeps the two equal.
 #[cfg(test)]
-const RELEASE: &str = "0.5.10";
+const RELEASE: &str = "0.5.14";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [
@@ -1272,5 +1272,53 @@ mod about_tests {
         ] {
             assert!(toml.contains("license = \"AGPL-3.0-only\""));
         }
+    }
+
+    // A-249: v0.5.10.1 shipped still saying v0.5.10, because RELEASE was not bumped. The newest
+    // CHANGELOG heading (its version, up to the first space) is the release; RELEASE and the
+    // About panel must say exactly that, so a hotfix cannot ship a stale marker. A hotfix heading
+    // such as `v0.5.10.1` therefore needs RELEASE `0.5.10.1`.
+    #[test]
+    fn release_marker_equals_the_newest_changelog_heading() {
+        let log = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../CHANGELOG.md"))
+            .unwrap();
+        let head = log
+            .lines()
+            .find_map(|l| l.strip_prefix("## v"))
+            .expect("a release heading");
+        let newest = head.split_whitespace().next().unwrap();
+        assert_eq!(RELEASE, newest, "RELEASE is stale against CHANGELOG.md");
+    }
+
+    // The Docker context of `make linux` must carry every file the release build embeds
+    // (v0.5.10 shipped without LICENSE in it). Runs the same guard as `make check-tar`.
+    #[test]
+    fn every_embedded_file_is_in_the_linux_docker_context() {
+        use std::process::Command;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let make = std::fs::read_to_string(root.join("Makefile")).unwrap();
+        let list: Vec<&str> = make
+            .lines()
+            .find_map(|l| l.strip_prefix("TAR_PATHS = "))
+            .expect("TAR_PATHS in the Makefile")
+            .split_whitespace()
+            .collect();
+        let run = |paths: &[&str]| {
+            Command::new("sh")
+                .arg("scripts/check-tar-includes.sh")
+                .args(paths)
+                .current_dir(&root)
+                .output()
+                .expect("sh runs")
+        };
+        let ok = run(&list);
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        // The guard bites: without LICENSE in the list it fails.
+        let short: Vec<&str> = list.iter().copied().filter(|p| *p != "LICENSE").collect();
+        assert!(!run(&short).status.success());
     }
 }

@@ -29,8 +29,8 @@ const MAX_REPLY: u64 = 80 * 1024 * 1024;
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to .whiteboard/boards/<name>.wb.json a moment after each one. Call wb_save before you end a task.\n\
-4. wb_export writes an SVG picture into .whiteboard/exports/. wb_load puts a saved board file back on a relay that lost it.";
+3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one. Call wb_save before you end a task.\n\
+4. wb_export writes an SVG picture into <data folder>/exports/. wb_load puts a saved board file back on a relay that lost it.";
 
 // ---------------------------------------------------------------------------------------------
 // The store
@@ -475,7 +475,7 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_boards","description":"List the boards of this project's local whiteboard, and say which one is open.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_open","description":"Open a board you made before (by name). Loads it from its saved file if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
-        json!({"name":"wb_save","description":"Write the open board to .whiteboard/boards now. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"wb_save","description":"Write the open board to its file in the data folder now. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"wb_load","description":"Put the saved file of a board back on the relay (a fresh copy under new keys) and open it. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
@@ -575,7 +575,7 @@ impl Bridge {
         write_private(&self.dirs.board_file(&name), &text).map_err(|e| e.to_string())?;
         self.changed = None;
         self.write_index();
-        Ok(format!(".whiteboard/boards/{name}.wb.json"))
+        Ok(self.dirs.board_file(&name).display().to_string())
     }
 
     fn write_index(&self) {
@@ -799,7 +799,7 @@ impl Bridge {
                         });
                     if made.is_ok() {
                         if let Some(a) = res["result"]["content"].as_array_mut() {
-                            a.push(json!({"type":"text","text":format!("written to .whiteboard/exports/{f}")}));
+                            a.push(json!({"type":"text","text":format!("written to {}", self.dirs.exports.join(&f).display())}));
                         }
                     }
                 }

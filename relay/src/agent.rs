@@ -13,7 +13,7 @@ use crate::keys;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Pending requests kept per board; a new one past this evicts the oldest (red-keep D).
+/// Pending requests kept per board; a new one past this evicts the oldest (review finding D).
 pub const MAX_PENDING: usize = 8;
 /// Pending requests one address may hold at once.
 pub const MAX_PENDING_PER_ADDR: usize = 2;

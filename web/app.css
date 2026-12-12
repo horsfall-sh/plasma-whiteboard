@@ -31,6 +31,8 @@ body.grid #paper {
   touch-action: manipulation;
 }
 .pg:hover { background: rgba(35,38,43,.92); }
+/* A-249: while a dropdown is open the page-turn buttons are out of the way, not a grey tab beside it. */
+body.menu-open .pg { visibility: hidden; pointer-events: none; }
 #pgL { left: 6px; top: 50%; margin-top: -32px; }
 #pgR { right: 6px; top: 50%; margin-top: -32px; }
 #pgU { left: 50%; top: 60px; margin-left: -17px; transform: rotate(90deg); }
@@ -202,10 +204,15 @@ body.edit.bucket #live { cursor: cell; }
 #shelfList .who { flex: 1; min-width: 0; }
 #shelfList .who small { display: block; color: #9aa3ad; }
 
-/* ---- narrow screens: one row of tools that scrolls sideways ---- */
+/* ---- narrow screens: core tools wrap in view, the rest fold behind the ... button (A-249 v0.5.13) ---- */
+#moreBtn { display: none; }
 @media (max-width: 760px) {
-  #bar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior: contain; touch-action: pan-x; scrollbar-width: none; }
-  #bar::-webkit-scrollbar { display: none; }
+  #bar { flex-wrap: wrap; }
+  #moreBtn { display: inline-block; }
+  #bar .more { display: none !important; }
+  #bar.open .more:not(.tools):not([hidden]),
+  body.edit #bar.open .more.tools:not([hidden]) { display: inline-block !important; }
+  body.local #bar.open #pingBtn { display: none !important; }
   #bar button, #bar .sep { flex: none; }
 }
 
@@ -268,7 +275,8 @@ body.local #bar #pingBtn { display: none; }
 .menu button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 8px; font-size: 13px; text-align: left; }
 .menu button svg { flex: none; pointer-events: none; }
 .menu button[aria-checked="true"] { border-color: #fff; }
-#fillBtn, #hopBtn, #autoSelBtn { margin-top: 4px; }
+/* A-249: a real 1px rule between a menu's choices and its modifiers. A margin alone drew only empty space. */
+.menu .msep { flex: none; display: block; height: 1px; border: 0; margin: 4px 6px; background: #9aa0a6; }
 #colorMenu { gap: 8px; padding: 8px; }
 #colorMenu .shade, #colorMenu .hue { position: relative; width: 200px; border-radius: 6px; touch-action: none; cursor: crosshair; }
 #colorMenu .shade { height: 140px; }
