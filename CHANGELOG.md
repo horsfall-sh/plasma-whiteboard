@@ -3,6 +3,7 @@
 ## v0.5.11 (A-249, menu divider)
 
 - The divider between a menu's choices and its modifiers (Shapes | Filled, Line style | Ripple, Grid | Select what I draw) was only a 4 px margin, so it showed as empty space. Each is now a real 1 px grey rule (`hr.msep`). A page-level test fails if the element or its visible styling is missing.
+- The About panel said v0.5.10 on the live v0.5.10.1 board: `RELEASE` (relay/src/lib.rs) and the panel are now 0.5.11, and a relay test fails when `RELEASE` differs from the newest CHANGELOG heading.
 - Cause: the gap came from `margin-top` rules (78f2dd0, 5c3964e, cef200a); the toolbar divider added in 1ef19ac and its tests covered only the bar.
 
 ## v0.5.10.1 (A-268, build fix)

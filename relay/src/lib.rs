@@ -95,7 +95,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release the about panel in `web/index.html` shows; a test keeps the two equal.
 #[cfg(test)]
-const RELEASE: &str = "0.5.10";
+const RELEASE: &str = "0.5.11";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [
@@ -1004,6 +1004,22 @@ mod about_tests {
         ] {
             assert!(toml.contains("license = \"AGPL-3.0-only\""));
         }
+    }
+
+    // A-249: v0.5.10.1 shipped still saying v0.5.10, because RELEASE was not bumped. The newest
+    // CHANGELOG heading (its version, up to the first space) is the release; RELEASE and the
+    // About panel must say exactly that, so a hotfix cannot ship a stale marker. A hotfix heading
+    // such as `v0.5.10.1` therefore needs RELEASE `0.5.10.1`.
+    #[test]
+    fn release_marker_equals_the_newest_changelog_heading() {
+        let log = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../CHANGELOG.md"))
+            .unwrap();
+        let head = log
+            .lines()
+            .find_map(|l| l.strip_prefix("## v"))
+            .expect("a release heading");
+        let newest = head.split_whitespace().next().unwrap();
+        assert_eq!(RELEASE, newest, "RELEASE is stale against CHANGELOG.md");
     }
 
     // The Docker context of `make linux` must carry every file the release build embeds
