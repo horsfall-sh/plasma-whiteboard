@@ -466,27 +466,29 @@ impl Db {
         );
     }
 
-    /// Move every stroke of one sheet to another sheet number (0 is the one in use).
-    pub fn sheet_move(&self, link: &Arc<Link>, from: u32, to: u32) {
-        self.write(
-            link,
-            Cmd::SheetMove {
-                board: link.board,
-                from,
-                to,
-            },
-            None,
-        );
+    /// Move every stroke of one sheet to another sheet number (0 is the one in use), as a
+    /// part of [`Db::sheets`].
+    pub fn sheet_move_cmd(&self, link: &Arc<Link>, from: u32, to: u32) -> Part {
+        Part(Cmd::SheetMove {
+            board: link.board,
+            from,
+            to,
+        })
     }
 
-    /// Throw a crumpled sheet away for good.
-    pub fn sheet_drop(&self, link: &Arc<Link>, sheet: u32) {
+    /// Throw a crumpled sheet away for good, as a part of [`Db::sheets`].
+    pub fn sheet_drop_cmd(&self, link: &Arc<Link>, sheet: u32) -> Part {
+        Part(Cmd::SheetDrop {
+            board: link.board,
+            sheet,
+        })
+    }
+
+    /// Several sheet moves and drops that must all happen or none (one move of the shelf).
+    pub fn sheets(&self, link: &Arc<Link>, parts: Vec<Part>) {
         self.write(
             link,
-            Cmd::SheetDrop {
-                board: link.board,
-                sheet,
-            },
+            Cmd::Many(parts.into_iter().map(|p| p.0).collect()),
             None,
         );
     }
@@ -538,8 +540,15 @@ fn run(conn: Connection, rx: mpsc::Receiver<Job>, full: Arc<AtomicBool>) {
         let began = committed;
         let mut next = Some(first);
         let mut n = 0;
+        // Rooms that lost a write in this batch: what they send after it is not applied, so
+        // storage never holds a later write without the earlier one it depended on.
+        let mut failed: Vec<Arc<Link>> = Vec::new();
         while let Some(job) = next.take() {
-            let ok = if !began {
+            let skip = job
+                .link
+                .as_ref()
+                .is_some_and(|l| l.is_dead() || failed.iter().any(|f| Arc::ptr_eq(f, l)));
+            let ok = if !began || skip {
                 false
             } else {
                 match apply(&conn, job.cmd, &mut after) {
@@ -551,6 +560,9 @@ fn run(conn: Connection, rx: mpsc::Receiver<Job>, full: Arc<AtomicBool>) {
                 }
             };
             if let Some(link) = job.link {
+                if !ok && !failed.iter().any(|f| Arc::ptr_eq(f, &link)) {
+                    failed.push(link.clone());
+                }
                 writes.push((link, job.ack, ok));
             }
             n += 1;
@@ -856,6 +868,65 @@ mod tests {
         assert!(
             again.layers.is_empty(),
             "nothing may autocommit without a transaction"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A write that fails takes the room's later writes with it: they are not applied, in the
+    /// same batch or a later one, so storage never keeps a write that depended on a lost one.
+    #[tokio::test]
+    async fn a_failed_write_stops_the_rooms_later_writes() {
+        let path = temp("failstop");
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let link = Link::new(board, || {});
+        db.add_layer(&link, 1, [3; 32], "#000".into());
+        db.add_layer(&link, 1, [3; 32], "#111".into()); // same key: fails
+        db.add_layer(&link, 2, [3; 32], "#222".into()); // after the failure
+        let _ = db.load(board).await;
+        assert!(link.is_dead());
+        db.add_layer(&link, 3, [3; 32], "#333".into()); // a later batch, dead room
+        let other = Link::new(board, || {});
+        db.add_layer(&other, 4, [3; 32], "#444".into()); // another room is not held back
+        let loaded2 = db.load(board).await.unwrap();
+        let ns: Vec<u32> = loaded2.layers.iter().map(|l| l.0).collect();
+        assert!(!ns.contains(&2) && !ns.contains(&3), "layers kept: {ns:?}");
+        assert!(ns.contains(&4));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A shelf move is one write: the move in and the drop of the oldest sheet land together.
+    #[tokio::test]
+    async fn a_shelf_move_is_one_write() {
+        let path = temp("sheets");
+        let db = Db::open(&path).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let link = Link::new(board, || {});
+        db.add_layer(&link, 1, [3; 32], "#000".into());
+        for (seq, id) in [(1u64, "a"), (2, "b")] {
+            db.add_stroke(
+                &link,
+                seq,
+                id.into(),
+                1,
+                "#000".into(),
+                1.0,
+                "[0,0,0.5]".into(),
+                None,
+                None,
+                Box::new(|| {}),
+            );
+        }
+        db.sheets(&link, vec![db.sheet_move_cmd(&link, 0, 3)]);
+        db.sheets(
+            &link,
+            vec![db.sheet_move_cmd(&link, 3, 4), db.sheet_drop_cmd(&link, 4)],
+        );
+        let again = db.load(board).await.unwrap();
+        assert!(!link.is_dead());
+        assert!(
+            again.strokes.is_empty(),
+            "moved to 4, then dropped, in one write"
         );
         let _ = std::fs::remove_file(&path);
     }

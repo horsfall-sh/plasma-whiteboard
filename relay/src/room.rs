@@ -1283,7 +1283,7 @@ impl Room {
                     }
                 }
             }
-            In::Batch { a } => self.batch(&mut st, peer, a, db, &budget.store),
+            In::Batch { a } => self.batch(&mut st, peer, a, db, &budget.store, &budget.out),
             In::Undo { id } => {
                 if !valid_id(&id) {
                     return;
@@ -1331,7 +1331,8 @@ impl Room {
                 let k = st.next_sheet;
                 st.next_sheet += 1;
                 let sheet = std::mem::take(&mut st.strokes);
-                db.sheet_move(&self.link, 0, k);
+                // The move and the drop of the oldest sheet are one write: all or none.
+                let mut parts = vec![db.sheet_move_cmd(&self.link, 0, k)];
                 st.shelf.push(Sheet {
                     k,
                     strokes: sheet,
@@ -1345,9 +1346,10 @@ impl Room {
                         let left = st.bytes.saturating_sub(s.json.len());
                         self.resize(&mut st, left);
                     }
-                    db.sheet_drop(&self.link, old.k);
+                    parts.push(db.sheet_drop_cmd(&self.link, old.k));
                     dropped = old.k.to_string();
                 }
+                db.sheets(&self.link, parts);
                 self.all(format!(
                     r#"{{"t":"cr","k":{k},"by":{},"drop":{dropped},"shelf":{}}}"#,
                     peer.layer,
@@ -1368,18 +1370,21 @@ impl Room {
                 // Storage: first move the sheet in use out of the way, then bring k in.
                 let nk = st.next_sheet;
                 st.next_sheet += 1;
+                // One write: if the second move failed alone, sheet 0 would hold both.
+                let mut parts = Vec::new();
                 if cur.is_empty() {
                     // Only undone rows can be left on sheet 0; they go for good.
-                    db.sheet_drop(&self.link, 0);
+                    parts.push(db.sheet_drop_cmd(&self.link, 0));
                 } else {
-                    db.sheet_move(&self.link, 0, nk);
+                    parts.push(db.sheet_move_cmd(&self.link, 0, nk));
                     st.shelf.push(Sheet {
                         k: nk,
                         strokes: cur,
                         view: None,
                     });
                 }
-                db.sheet_move(&self.link, k, 0);
+                parts.push(db.sheet_move_cmd(&self.link, k, 0));
+                db.sheets(&self.link, parts);
                 let head = format!(
                     r#"{{"t":"un","k":{k},"by":{},"shelf":{},"layers":[{}],"a":["#,
                     peer.layer,
@@ -1493,6 +1498,7 @@ impl Room {
         a: Vec<serde_json::Value>,
         db: &Db,
         store: &Mutex<Bucket>,
+        out_budget: &Mutex<Bucket>,
     ) {
         let conn = peer.conn;
         let mut gone: Vec<String> = Vec::new();
@@ -1620,12 +1626,17 @@ impl Room {
             for n in &new {
                 self.only(conn, refusal(&n.0, why));
             }
+            // The copies come from the sender's own request, so they are charged to its reply
+            // budget; a sender that has spent it gets the refusals only and must reload.
             for id in &gone {
                 if let Some(s) = st
                     .strokes
                     .iter()
                     .find(|s| &s.id == id && s.layer == peer.layer && s.state == LIVE)
                 {
+                    if !out_budget.lock().unwrap().take_n(s.json.len() as f64) {
+                        break;
+                    }
                     self.only(conn, format!(r#"{{"t":"e",{}"#, &s.json[1..]));
                 }
             }
