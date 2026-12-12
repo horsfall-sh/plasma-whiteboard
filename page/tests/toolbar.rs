@@ -661,3 +661,73 @@ fn the_eraser_outline_is_hidden_by_default_and_never_takes_a_pointer() {
         assert!(rule.contains(want), "{want}");
     }
 }
+
+/// A-249 (reopened): the divider between a menu's choices and its modifiers was only a
+/// `margin-top`, so James saw empty space and no line. Each such menu now holds a real
+/// separator element between the last choice and the modifier, and the CSS draws it: a
+/// non-zero height, a visible colour, and nothing that hides it. (HTML/CSS level: there is no
+/// headless browser in the build.)
+#[test]
+fn the_menu_divider_is_a_drawn_line_not_a_gap() {
+    for (id, before_sep, after_sep) in [
+        ("shapeMenu", "data-shape=\"line\"", "id=\"fillBtn\""),
+        ("dashMenu", "data-dash=\"dot\"", "id=\"hopBtn\""),
+        ("gridMenu", "id=\"saveSvgBtn\"", "id=\"autoSelBtn\""),
+    ] {
+        let m = menu(id);
+        let (a, s, b) = (
+            m.find(before_sep)
+                .unwrap_or_else(|| panic!("{id}: {before_sep}")),
+            m.find("class=\"msep\"")
+                .unwrap_or_else(|| panic!("{id} has no divider element")),
+            m.find(after_sep)
+                .unwrap_or_else(|| panic!("{id}: {after_sep}")),
+        );
+        assert!(
+            a < s && s < b,
+            "{id}: the divider sits between choices and modifier"
+        );
+        assert!(
+            m.contains("role=\"separator\""),
+            "{id}: marked as a separator"
+        );
+    }
+    let start = CSS.find(".menu .msep {").expect("a rule for the divider");
+    let rule = &CSS[start..start + CSS[start..].find('}').unwrap()];
+    let px = |prop: &str| -> f32 {
+        let v = rule
+            .split(';')
+            .find_map(|d| {
+                d.trim()
+                    .strip_prefix(prop)
+                    .and_then(|r| r.trim().strip_prefix(':'))
+            })
+            .unwrap_or_else(|| panic!("{prop} is not set"));
+        v.trim().trim_end_matches("px").parse().unwrap()
+    };
+    assert!(
+        px("height") >= 1.0,
+        "a divider with no height draws nothing"
+    );
+    let bg = rule
+        .split(';')
+        .find_map(|d| {
+            d.trim()
+                .strip_prefix("background")
+                .and_then(|r| r.trim().strip_prefix(':'))
+        })
+        .expect("a visible background")
+        .trim();
+    assert!(
+        bg.starts_with('#') && bg != "#000" && !bg.eq_ignore_ascii_case("transparent"),
+        "background {bg}"
+    );
+    assert!(
+        !rule.contains("display: none") && !rule.contains("opacity: 0"),
+        "hidden"
+    );
+    assert!(
+        !CSS.contains("#fillBtn, #hopBtn, #autoSelBtn { margin-top"),
+        "the gap-only rule is gone"
+    );
+}

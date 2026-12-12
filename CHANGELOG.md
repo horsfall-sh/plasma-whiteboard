@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.11 (A-249, menu divider)
+
+- The divider between a menu's choices and its modifiers (Shapes | Filled, Line style | Ripple, Grid | Select what I draw) was only a 4 px margin, so it showed as empty space. Each is now a real 1 px grey rule (`hr.msep`). A page-level test fails if the element or its visible styling is missing.
+- Cause: the gap came from `margin-top` rules (78f2dd0, 5c3964e, cef200a); the toolbar divider added in 1ef19ac and its tests covered only the bar.
+
 ## v0.5.10.1 (A-268, build fix)
 
 - `make linux` failed to compile: the relay embeds `LICENSE` but the Docker context did not carry it.
