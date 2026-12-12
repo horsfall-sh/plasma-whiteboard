@@ -23,10 +23,9 @@ pub const HOLDS: [(&str, &str); 3] = [
 /// Every menu of the toolbar, with the button it opens under: the ones a click opens and the
 /// ones a hold opens. One list, so that whatever opens a menu, the same things close it (a
 /// press on the board, Escape, another menu opening).
-pub const MENUS: [(&str, &str); 10] = [
+pub const MENUS: [(&str, &str); 9] = [
     ("shapeBtn", "shapeMenu"),
     ("styleBtn", "styleMenu"),
-    ("widthBtn", "widthMenu"),
     ("headBtn", "headMenu"),
     ("routeBtn", "routeMenu"),
     ("dashBtn", "dashMenu"),

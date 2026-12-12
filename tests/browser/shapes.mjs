@@ -81,8 +81,8 @@ async function drag(page, x0, y0, x1, y1) {
 
 // the bar's children in the order they come in, a separator as |
 const order = (page) => page.evaluate(() => [...document.getElementById('bar').children].map(e => e.classList.contains('sep') ? '|' : e.id).join(' '));
-const SECTION = ['#shapeBtn', '#dashBtn', '#widthBtn', '#headBtn', '#selectBtn'];
-// each of the five sits 4 px right of the one before, on one row and at one height: the gap
+const SECTION = ['#shapeBtn', '#dashBtn', '#headBtn', '#selectBtn'];
+// each of the four sits 4 px right of the one before, on one row and at one height: the gap
 // between two buttons, with no separator in it
 const inARow = async (page) => {
   const b = [];
@@ -98,7 +98,8 @@ const menu = (page, btn, id) => page.evaluate(([btn, id]) => {
 }, [btn, id]);
 const open = (page) => page.evaluate(() => [...document.querySelectorAll('.menu')].filter(m => !m.hidden).map(m => m.id).join(' '));
 // what a menu marks as picked
-const picked = (page, id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} [role=menuitemradio][aria-checked=true]`)].map(b => b.dataset.shape || b.dataset.dash || b.dataset.w || b.dataset.head).join(' '), id);
+const picked = (page, id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} [role=menuitemradio][aria-checked=true]`)].map(b => b.dataset.shape || b.dataset.dash || b.dataset.w || b.dataset.head).filter(Boolean).join(' '), id);
+const pickedW = (page) => page.evaluate(() => [...document.querySelectorAll('#dashMenu [data-lw][aria-checked=true]')].map(b => b.dataset.lw).join(' '));
 const pick = async (page, btn, item) => { await page.click(btn); await page.click(item); await sleep(100); };
 
 const stored = (page) => page.evaluate(() => localStorage.getItem('wb.local') || '');
@@ -114,13 +115,13 @@ try {
 
   // where the line options are
   const o = await order(p);
-  ok('line style, thickness and arrowheads come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn dashBtn widthBtn headBtn selectBtn bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
+  ok('line style (with the weight) and arrowheads come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn dashBtn headBtn selectBtn bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
   let row = await inARow(p);
   ok('with the pen they sit side by side after it, 4 px apart, with no separator before Select', row.good, `(${row.at})`);
   const penRow = row.at;
 
   // each opens its own menu, under itself
-  for (const [btn, id, what] of [['dashBtn', 'dashMenu', 'line style'], ['widthBtn', 'widthMenu', 'thickness'], ['headBtn', 'headMenu', 'arrowheads']]) {
+  for (const [btn, id, what] of [['dashBtn', 'dashMenu', 'line style'], ['headBtn', 'headMenu', 'arrowheads']]) {
     await p.click('#' + btn); await sleep(100);
     const m = await menu(p, btn, id); const all = await open(p);
     await p.click('#' + btn); await sleep(100);
@@ -131,8 +132,8 @@ try {
   // dotted, large and green, then the square
   await pick(p, '#dashBtn', '#dashMenu [data-dash=dot]');
   ok('a pick shuts the line style menu and is marked in it', (await open(p)) === '' && (await picked(p, 'dashMenu')) === 'dot', `(open: ${await open(p)}; marked: ${await picked(p, 'dashMenu')})`);
-  await pick(p, '#widthBtn', '#widthMenu [data-w="0.009"]');
-  ok('and so with the thickness', (await open(p)) === '' && (await picked(p, 'widthMenu')) === '0.009', `(open: ${await open(p)}; marked: ${await picked(p, 'widthMenu')})`);
+  await pick(p, '#dashBtn', '#dashMenu [data-lw="0.009"]');
+  ok('and so with the weight', (await open(p)) === '' && (await pickedW(p)) === '0.009', `(open: ${await open(p)}; marked: ${await pickedW(p)})`);
   // one colour button: a tap opens the dropdown, New colour shows the picker, a press on the hue strip picks (and shuts the menus); a second round presses the shade area's bright, saturated corner
   { await p.click('#colorBtn'); await sleep(150); await p.click('#newColour'); await sleep(150);
     const hb = await (await p.$('#hueStrip')).boundingBox();
@@ -144,7 +145,7 @@ try {
     await p.keyboard.press('Escape'); await sleep(100);
     GREEN = await p.evaluate(() => { const m = getComputedStyle(document.getElementById('colorDot')).backgroundColor.match(/\d+/g).map(Number); return '#' + m.slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join(''); }); }
   await pick(p, '#shapeBtn', '#shapeMenu [data-shape=rect]');
-  ok('the square is picked after them, and the style it found is still marked', (await p.getAttribute('#shapeBtn', 'aria-pressed')) === 'true' && (await picked(p, 'shapeMenu')) === 'rect' && (await picked(p, 'dashMenu')) === 'dot' && (await picked(p, 'widthMenu')) === '0.009');
+  ok('the square is picked after them, and the style it found is still marked', (await p.getAttribute('#shapeBtn', 'aria-pressed')) === 'true' && (await picked(p, 'shapeMenu')) === 'rect' && (await picked(p, 'dashMenu')) === 'dot' && (await pickedW(p)) === '0.009');
   row = await inARow(p);
   ok('with the shape tool the options are where they were', row.good && row.at === penRow, `(${row.at})`);
 
@@ -165,7 +166,7 @@ try {
   // solid and small, picked with the square still in hand: the options change the next shape
   // and leave the tool alone
   await pick(p, '#dashBtn', '#dashMenu [data-dash=solid]');
-  await pick(p, '#widthBtn', '#widthMenu [data-w="0.002"]');
+  await pick(p, '#dashBtn', '#dashMenu [data-lw="0.002"]');
   ok('picking a line style or a thickness leaves the square in hand', (await p.getAttribute('#shapeBtn', 'aria-pressed')) === 'true' && (await picked(p, 'shapeMenu')) === 'rect');
   const B = { x0: 560, y0: 200, x1: 720, y1: 360 };
   await drag(p, B.x0, B.y0, B.x1, B.y1);
@@ -181,7 +182,7 @@ try {
 
   // a dashed line with a head at both ends, and one with none
   await pick(p, '#dashBtn', '#dashMenu [data-dash=dash]');
-  await pick(p, '#widthBtn', '#widthMenu [data-w="0.004"]');
+  await pick(p, '#dashBtn', '#dashMenu [data-lw="0.004"]');
   await pick(p, '#headBtn', '#headMenu [data-head=both]');
   ok('a pick shuts the arrowhead menu and is marked in it', (await open(p)) === '' && (await picked(p, 'headMenu')) === 'both', `(open: ${await open(p)}; marked: ${await picked(p, 'headMenu')})`);
   await pick(p, '#shapeBtn', '#shapeMenu [data-shape=line]');

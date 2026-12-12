@@ -2428,16 +2428,6 @@ impl Page {
                 }
             }
         }
-        if let Ok(all) = doc().query_selector_all("#widthMenu [data-w]") {
-            for i in 0..all.length() {
-                if let Some(b) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                    let on = b
-                        .get_attribute("data-w")
-                        .is_some_and(|w: String| js_number(&w) == self.width);
-                    checked(&b, on);
-                }
-            }
-        }
     }
 
     fn not_connected(&mut self) -> bool {
@@ -3433,7 +3423,6 @@ impl App {
         }
         match b.id().as_str() {
             "shapeBtn" => return self.page.toggle_menu("shapeMenu"),
-            "widthBtn" => return self.page.toggle_menu("widthMenu"),
             "headBtn" => return self.page.toggle_menu("headMenu"),
             "routeBtn" => return self.page.toggle_menu("routeMenu"),
             "gridBtn" => return self.page.toggle_menu("gridMenu"),
@@ -4763,21 +4752,6 @@ fn wire(page: &Page) {
             a.page.open_menu(None);
             a.page.place_paper();
             a.page.mark_tools();
-        });
-    });
-    listen_id("widthMenu", "click", |e| {
-        let Some(b) = closest(&e, "button[data-w]") else {
-            return;
-        };
-        let Some(w) = b.get_attribute("data-w").filter(|w| !w.is_empty()) else {
-            return;
-        };
-        with(|a| {
-            a.page.width = js_number(&w);
-            let App { inp, page, .. } = a;
-            inp.restyle_sel(page, "width", &w);
-            page.open_menu(None);
-            page.mark_tools();
         });
     });
     listen_id("headMenu", "click", |e| {
