@@ -386,7 +386,7 @@ const MAX_WAYPOINTS: usize = 16;
 
 /// Check a point list and clamp it to the board. None: refuse the message.
 fn clean_pts(mut v: Vec<f32>) -> Option<Vec<f32>> {
-    if v.len() % 3 != 0 || v.len() > MAX_POINTS * 3 {
+    if !v.len().is_multiple_of(3) || v.len() > MAX_POINTS * 3 {
         return None;
     }
     for (i, x) in v.iter_mut().enumerate() {

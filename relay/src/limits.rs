@@ -57,10 +57,12 @@ impl<V> Default for Tracked<V> {
 }
 
 impl<V> Tracked<V> {
+    #[cfg(test)]
     fn len(&self) -> usize {
         self.map.len()
     }
 
+    #[cfg(test)]
     fn contains_key(&self, k: &IpKey) -> bool {
         self.map.contains_key(k)
     }
