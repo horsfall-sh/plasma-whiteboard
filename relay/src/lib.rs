@@ -14,6 +14,7 @@ pub mod local;
 pub mod look;
 pub mod mcp;
 pub mod memory;
+pub mod render;
 pub mod room;
 pub mod rooms;
 pub mod store;
