@@ -338,6 +338,9 @@ pub struct Room {
     /// Board setting, on by default, memory only: a fill or opacity change from an agent also
     /// stores a label colour that reads on it (`look::contrast`).
     auto_contrast: AtomicBool,
+    /// Whether `crosses_page_line` is reported by the lint (off by default: a canvas that is
+    /// never printed has no use for it).
+    lint_page_lines: AtomicBool,
     /// Local mode: any editor may undo, restyle or move any item, whoever drew it. The author
     /// (layer) of an edited item becomes the editor: the layer is attribution, not a lock.
     open_edit: AtomicBool,
@@ -1013,6 +1016,10 @@ impl Room {
             .settings
             .iter()
             .any(|(k, v)| k == "auto_contrast" && v == "0");
+        let lint_page_lines = loaded
+            .settings
+            .iter()
+            .any(|(k, v)| k == "lint_page_lines" && v == "1");
         let mut ids = HashSet::new();
         let mut strokes = Vec::new();
         let mut shelf: Vec<Sheet> = Vec::new();
@@ -1098,6 +1105,7 @@ impl Room {
             agents: Mutex::new(crate::agent::Agents::new()),
             last_edit: Mutex::new(HashMap::new()),
             auto_contrast: AtomicBool::new(auto_contrast),
+            lint_page_lines: AtomicBool::new(lint_page_lines),
             open_edit: AtomicBool::new(false),
             st: Mutex::new(State {
                 next_seq,
@@ -1177,7 +1185,7 @@ impl Room {
                 .take(AGENT_READ_MAX)
                 .collect()
         };
-        crate::lint::lint(&items, 50)
+        crate::lint::lint_with(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
     }
 
     pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
@@ -1226,7 +1234,12 @@ impl Room {
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
             "truncated": truncated,
-            "board": {"auto_contrast": self.auto_contrast()},
+            "board": {
+                "auto_contrast": self.auto_contrast(),
+                "lint_page_lines": self.lint_page_lines.load(Ordering::Relaxed),
+                "page": {"x": [crate::edit::PAGE_X.0, crate::edit::PAGE_X.1],
+                         "y": [crate::edit::PAGE_Y.0, crate::edit::PAGE_Y.1]},
+            },
             "lint": self.lint_board(),
         }))
     }
@@ -1273,19 +1286,36 @@ impl Room {
         db: &Db,
         budget: &mut Budget,
     ) -> Result<serde_json::Value, String> {
-        // Board settings first: `{"op":"set_board","auto_contrast":bool}` changes the setting
-        // for the rest of the batch and is not an item edit.
+        // Board settings first: `{"op":"set_board","auto_contrast":bool,"lint_page_lines":bool}`
+        // changes the settings for the rest of the batch and is not an item edit.
         let mut ops = ops.clone();
         let mut set = false;
         if let Some(a) = ops.as_array_mut() {
             let mut keep = Vec::new();
             for o in a.drain(..) {
                 if o.get("op").and_then(serde_json::Value::as_str) == Some("set_board") {
-                    let v = o
-                        .get("auto_contrast")
-                        .and_then(serde_json::Value::as_bool)
-                        .ok_or("set_board: auto_contrast true or false")?;
-                    self.set_auto_contrast(v, db);
+                    let ac = o.get("auto_contrast").map(serde_json::Value::as_bool);
+                    let lp = o.get("lint_page_lines").map(serde_json::Value::as_bool);
+                    if matches!(ac, Some(None))
+                        || matches!(lp, Some(None))
+                        || (ac.is_none() && lp.is_none())
+                    {
+                        return Err(
+                            "set_board: auto_contrast and/or lint_page_lines, true or false".into(),
+                        );
+                    }
+                    if let Some(Some(v)) = ac {
+                        self.set_auto_contrast(v, db);
+                    }
+                    if let Some(Some(v)) = lp {
+                        if self.lint_page_lines.swap(v, Ordering::Relaxed) != v {
+                            db.set_setting(
+                                &self.link,
+                                "lint_page_lines",
+                                if v { "1" } else { "0" },
+                            );
+                        }
+                    }
                     set = true;
                 } else {
                     keep.push(o);
@@ -1294,7 +1324,9 @@ impl Room {
             *a = keep;
         }
         if set && ops.as_array().is_some_and(|a| a.is_empty()) {
-            return Ok(serde_json::json!({"board":{"auto_contrast":self.auto_contrast()}}));
+            return Ok(serde_json::json!({"board":{
+                "auto_contrast":self.auto_contrast(),
+                "lint_page_lines":self.lint_page_lines.load(Ordering::Relaxed)}}));
         }
         let ops = &ops;
         let auto = self.auto_contrast();
@@ -1333,14 +1365,11 @@ impl Room {
         drop(m);
         let mut said = p.said;
         // what is wrong with what this call added or changed, so the agent can fix it now
-        let mine: Vec<String> = said["added"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mine: Vec<String> = ["added", "changed"]
+            .iter()
+            .flat_map(|k| said[*k].as_array().cloned().unwrap_or_default())
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
         let faults: Vec<serde_json::Value> = self
             .lint_board()
             .into_iter()

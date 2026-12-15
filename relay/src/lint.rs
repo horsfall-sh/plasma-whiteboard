@@ -7,7 +7,8 @@
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
-//! - `crosses_page_line`: a shape straddles a line between two pages of the board.
+//! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
+//!   the board has `set_board {lint_page_lines: true}`).
 
 use serde_json::{json, Value};
 use wb_page::label::seg_meets_rect;
@@ -16,8 +17,14 @@ use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
 
-/// The faults in `items` (stored item JSON), at most `max`.
+/// The faults in `items` (stored item JSON), at most `max`, every kind.
 pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
+    lint_with(items, max, true)
+}
+
+/// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
+/// printed has no use for it, so a board reports it only when asked).
+pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
     let scene = Scene::build(its.iter(), |_| false);
     let mut m = |s: &str| s.chars().count() as f64 * 55.0;
@@ -74,7 +81,7 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
                     [0.0, 1.0].iter().any(|&x| cuts(b[0], b[2], x)),
                     [0.0, ASPECT].iter().any(|&y| cuts(b[1], b[3], y)),
                 );
-                if vx || hy {
+                if page_lines && (vx || hy) {
                     out.push(json!({"lint":"crosses_page_line","id":id}));
                 }
             }
