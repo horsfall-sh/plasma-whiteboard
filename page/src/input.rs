@@ -1590,6 +1590,11 @@ impl Input {
                         .and_then(|f| crate::colour::label_colour(f, n.st.o.unwrap_or(1.0)))
                         .map(|(c, _)| c);
             }
+            // an arrow's label is written in its stroke colour, darkened until it reads on the
+            // board (4.5:1); a stroke that already reads leaves the label on the stroke
+            if self.auto_contrast && liney && key == "stroke" {
+                n.st.tc = crate::colour::arrow_label_colour(&n.c).filter(|c| *c != n.c);
+            }
             if n.c != it.c || n.w != it.w || n.st != it.st || n.sh != it.sh {
                 n.id = h.new_id();
                 n.q = None;
@@ -7775,6 +7780,46 @@ mod tests {
                 i.undo(&mut h);
                 let back = line_ends(&h);
                 assert_eq!((back[0].0, back[1].0), (1, 3), "{back:?}");
+            }
+        }
+    }
+
+    /// Item 13: with auto-contrast on, an arrow's label colour is its stroke darkened to 4.5:1.
+    #[test]
+    fn auto_contrast_darkens_an_arrows_label_colour_from_its_stroke() {
+        for auto in [true, false] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            i.auto_contrast = auto;
+            a_selected_straight_line(&mut h, &mut i, 0.4);
+            assert!(i.restyle_sel(&mut h, "stroke", "#fbbf24"));
+            let ln = h
+                .board
+                .strokes
+                .iter()
+                .rev()
+                .find(|s| matches!(s.sh, Some(Shape::Line { .. })))
+                .unwrap()
+                .clone();
+            assert_eq!(ln.c, "#fbbf24");
+            if auto {
+                let tc = ln.st.tc.clone().expect("a darkened label colour");
+                assert_eq!(
+                    Some(tc.clone()),
+                    crate::colour::arrow_label_colour("#fbbf24")
+                );
+                assert_ne!(tc, "#fbbf24");
+                // a stroke that already reads leaves the label on the stroke
+                assert!(i.restyle_sel(&mut h, "stroke", "#1f2937"));
+                let ln = h
+                    .board
+                    .strokes
+                    .iter()
+                    .rev()
+                    .find(|s| s.sh.is_some())
+                    .unwrap();
+                assert_eq!(ln.st.tc, None);
+            } else {
+                assert_eq!(ln.st.tc, None, "auto-contrast off: nothing is stored");
             }
         }
     }

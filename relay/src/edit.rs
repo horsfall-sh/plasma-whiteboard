@@ -1936,4 +1936,63 @@ mod tests {
             q.frames
         );
     }
+
+    #[test]
+    fn label_max_width_is_a_line_style_and_reads_back() {
+        let mut b = two_level();
+        let line = b.line(0)["id"].clone();
+        b.go(json!([{"op":"set_style","id":line,"label_max_width":0.5}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(l["sh"]["lw"], 0.5, "{l}");
+        // reading the board back says it in the agent's words
+        let said = look::describe("line", INK, LINE_W, Some(&l["sh"]));
+        assert_eq!(said["label_max_width"], 0.5);
+        // a shape has no label width, and a wild one is refused
+        let id = b.id("a");
+        let q = b.go(json!([{"op":"set_style","id":id,"label_max_width":0.5}]));
+        assert!(
+            q.is_ok_and(|p| p.frames.iter().all(|f| f["sh"].get("lw").is_none())),
+            "a shape takes none"
+        );
+        assert!(b
+            .go(json!([{"op":"set_style","id":line,"label_max_width":9}]))
+            .is_err());
+    }
+
+    #[test]
+    fn auto_contrast_darkens_an_arrows_label_colour_from_its_stroke_and_the_setting_turns_it_off() {
+        let line = |auto: bool, stroke: &str| {
+            let ops = json!([
+                {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+                {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+                {"op":"add_line","from":"a","to":"b","label":"yes","style":{"stroke":stroke}}]);
+            let p = plan(&mine(), &ops, "n", &Last::default(), auto).unwrap();
+            p.frames
+                .iter()
+                .find(|f| f["sh"]["k"] == "line")
+                .unwrap()
+                .clone()
+        };
+        // a pale amber stroke does not read on white: the label gets a darker one of its hue
+        let l = line(true, "#fbbf24");
+        let tc = l["sh"]["tc"].as_str().expect("a label colour");
+        assert_ne!(tc, "#fbbf24");
+        assert_eq!(
+            Some(tc.to_string()),
+            wb_page::colour::arrow_label_colour("#fbbf24")
+        );
+        // a stroke that already reads keeps the label on it (no colour stored)
+        assert!(line(true, "#1f2937")["sh"].get("tc").is_none());
+        // with auto-contrast off nothing is stored
+        assert!(line(false, "#fbbf24")["sh"].get("tc").is_none());
+        // a text_color given with the stroke wins
+        let ops = json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_line","from":"a","to":"b","label":"yes","style":{"stroke":"#fbbf24","text_color":"#000000"}}]);
+        let p = plan(&mine(), &ops, "n", &Last::default(), true).unwrap();
+        let l = p.frames.iter().find(|f| f["sh"]["k"] == "line").unwrap();
+        assert_eq!(l["sh"]["tc"], "#000000");
+    }
 }

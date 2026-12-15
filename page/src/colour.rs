@@ -296,6 +296,23 @@ pub fn label_colour(fill: &str, opacity: f64) -> Option<(String, f64)> {
     })
 }
 
+/// The colour an arrow's label is written in, given the arrow's `stroke`: the stroke itself
+/// when it reads on the board's white (WCAG 4.5:1), otherwise the same hue darkened, a step at a
+/// time, until it does. `None` for anything that is not `#rrggbb`.
+pub fn arrow_label_colour(stroke: &str) -> Option<String> {
+    let (r, g, b) = rgb(stroke)?;
+    let white = 1.0;
+    let mut f = 1.0f64;
+    loop {
+        let c = |v: u8| (f64::from(v) * f).round() as u8;
+        let hex = format!("#{:02x}{:02x}{:02x}", c(r), c(g), c(b));
+        if ratio(luminance(&hex)?, white) >= 4.5 || f <= 0.0 {
+            return Some(hex);
+        }
+        f = (f - 0.02).max(0.0);
+    }
+}
+
 #[cfg(test)]
 mod contrast_tests {
     use super::*;
@@ -319,5 +336,32 @@ mod contrast_tests {
         // the inverse moves with the fill: lighter fills get darker text
         assert!(grey("#ffffff", 1.0) <= grey("#dbeafe", 1.0));
         assert!(label_colour("nope", 1.0).is_none());
+    }
+
+    #[test]
+    fn an_arrow_label_keeps_a_stroke_that_reads_and_darkens_one_that_does_not() {
+        let ratio_on_white = |c: &str| ratio(luminance(c).unwrap(), 1.0);
+        // already dark enough: the label keeps the stroke's own colour
+        assert_eq!(arrow_label_colour("#1f2937").as_deref(), Some("#1f2937"));
+        // a pale or bright stroke is darkened, same hue, until it reaches 4.5:1
+        for c in ["#f59e0b", "#fbbf24", "#22c55e", "#60a5fa", "#cccccc"] {
+            let d = arrow_label_colour(c).unwrap();
+            assert!(ratio_on_white(c) < 4.5, "{c} is a poor test colour");
+            assert!(
+                ratio_on_white(&d) >= 4.5,
+                "{c} -> {d}: {}",
+                ratio_on_white(&d)
+            );
+            // it is the same hue, only darker: no channel got lighter
+            let (a, b) = (rgb(c).unwrap(), rgb(&d).unwrap());
+            assert!(b.0 <= a.0 && b.1 <= a.1 && b.2 <= a.2, "{c} -> {d}");
+            // and not darkened further than it had to be
+            assert!(
+                ratio_on_white(&d) < 4.9,
+                "{c} -> {d}: {}",
+                ratio_on_white(&d)
+            );
+        }
+        assert_eq!(arrow_label_colour("red"), None);
     }
 }

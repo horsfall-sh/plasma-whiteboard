@@ -2854,6 +2854,12 @@ mod tests {
                 &two,
                 false,
             ),
+            // pinned ends (p) and a label width (lw), item 1, 2 and 6 of A-270
+            (
+                r##"{"k":"line","h":"end","a":{"n":"a","s":1,"t":0.25,"p":2},"b":{"n":"d","s":3,"t":0.5,"p":1},"l":"yes","lw":0.4,"rt":"elbow"}"##,
+                &two,
+                false,
+            ),
             (r##"{"k":"text","b":true,"i":true,"rf":"t1"}"##, &one, true),
             (r##"{"k":"ink","g":["a"],"rf":"i1"}"##, &two, false),
         ] {
@@ -2877,6 +2883,9 @@ mod tests {
         for sh in [
             r##"{"k":"rect","n":"a","f":false,"l":""}"##,
             r##"{"k":"rect","n":"a","f":false,"fs":5}"##,
+            r##"{"k":"rect","n":"a","f":false,"lw":0.4}"##,
+            r##"{"k":"line","h":"end","lw":9}"##,
+            r##"{"k":"line","h":"end","a":{"n":"a","s":1,"t":0.5,"p":3},"b":{"n":"d","s":3,"t":0.5}}"##,
             r##"{"k":"rect","n":"a","f":false,"tc":"red"}"##,
             r##"{"k":"rect","n":"a","f":false,"ta":"x"}"##,
             r##"{"k":"rect","n":"a","f":false,"rr":0.9}"##,

@@ -171,6 +171,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "opacity",
     "route",
     "avoid",
+    "label_max_width",
     "shadow",
     "gradient",
 ];
@@ -528,6 +529,16 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "av", (!on).then(|| json!(false)));
             }
+            "label_max_width" if line => {
+                // how wide an arrow's label may grow before it wraps, a share of the board
+                // width (0.05 to 3); null goes back to the page's own rule
+                let lw = if clear {
+                    None
+                } else {
+                    Some(json!(unit(val, key, 0.05, 3.0)?))
+                };
+                set_or_clear(sh_of(v), "lw", lw);
+            }
             "shadow" if boxy => {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "sd", on.then(|| json!(true)));
@@ -549,14 +560,31 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
 /// Auto-contrast text: after a style that set a fill or an opacity, store the label colour
 /// that reads on the result as the item's `tc`. Evaluated once, here, like any text colour; a
 /// `text_color` in the same style wins, and one set later wins until the next fill change.
-/// No fill clears the stored colour, as the label then sits on the plain board.
+/// No fill clears the stored colour, as the label then sits on the plain board. An arrow's
+/// label is written in its stroke colour: after a `stroke`, `tc` is that colour darkened until
+/// it reads on the board (WCAG 4.5:1), or cleared when the stroke already does.
 pub fn contrast(v: &mut Value, st: &Map<String, Value>) {
-    if st.contains_key("text_color")
-        || !(st.contains_key("fill") || st.contains_key("opacity") || st.contains_key("gradient"))
-    {
+    if st.contains_key("text_color") {
         return;
     }
     let k = v.pointer("/sh/k").and_then(Value::as_str).unwrap_or("");
+    if k == "line" {
+        if st.contains_key("stroke") {
+            let c = v
+                .get("c")
+                .and_then(Value::as_str)
+                .unwrap_or(INK)
+                .to_string();
+            let tc = wb_page::colour::arrow_label_colour(&c)
+                .filter(|d| *d != c)
+                .map(|d| json!(d));
+            set_or_clear(sh_of(v), "tc", tc);
+        }
+        return;
+    }
+    if !(st.contains_key("fill") || st.contains_key("opacity") || st.contains_key("gradient")) {
+        return;
+    }
     if !crate::room::is_box_kind(k) {
         return;
     }
@@ -634,6 +662,9 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         }
         if let Some(x) = get("o") {
             m.insert("opacity".into(), x.clone());
+        }
+        if let Some(x) = get("lw") {
+            m.insert("label_max_width".into(), x.clone());
         }
         if let Some(g) = get("gr").and_then(Value::as_object) {
             m.insert(

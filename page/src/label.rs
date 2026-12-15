@@ -434,6 +434,40 @@ fn along(pts: &[(f64, f64)], f: f64) -> Option<((f64, f64), (f64, f64))> {
     None
 }
 
+/// The widest an arrow's label may be (board px), and where along the route (as a fraction of
+/// its length) the middle of the run it was widened for lies. `lw` (a share of the board width)
+/// sets the width outright; otherwise it is the usual column, or the longest horizontal run
+/// less the label's halo, when that is wider (never past 0.6 of the board).
+fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
+    let usual = EDGE_WIDTH * bw;
+    let total: f64 = route
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum();
+    // the longest run that is level, and how far along the route its middle is
+    let mut best: Option<(f64, f64)> = None;
+    let mut before = 0.0;
+    for w in route.windows(2) {
+        let l = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        if l > 0.0 && (w[1].1 - w[0].1).abs() <= 0.02 * l && best.is_none_or(|b| l > b.0) {
+            best = Some((l, before + l / 2.0));
+        }
+        before += l;
+    }
+    let mid = |b: (f64, f64)| (total > 0.0).then_some(b.1 / total);
+    match (st.lw, best) {
+        (Some(lw), b) => {
+            let cap = lw * bw;
+            (cap, b.filter(|b| cap > usual && b.0 > usual).and_then(mid))
+        }
+        (None, Some(b)) => {
+            let cap = (b.0 - 2.0 * (HALO + GAP)).clamp(usual, 0.6 * bw);
+            (cap, (cap > usual).then(|| mid(b)).flatten())
+        }
+        (None, None) => (usual, None),
+    }
+}
+
 /// The label of an arrow whose route (ends and bend nodes, board px) is `route`. It starts at
 /// the middle of the line, off to its upper side; if that overlaps a shape, a frame's border or
 /// another line (`obs`), other places along the line and the other side are tried, and the one
@@ -451,11 +485,15 @@ pub fn on_line(
     let base = st.fs.unwrap_or(EDGE_SIZE) * bw;
     let floor = (FLOOR * bw).min(base);
     let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
+    // How wide the label may grow before it wraps: `lw` when the style gives it, else the usual
+    // narrow column, widened on a long horizontal run up to the length of that run. A widened
+    // label is first tried at the middle of the run it was widened for.
+    let (cap, run_mid) = widest(route, st, bw);
     let (size, lines) = fit(
         text,
         base,
         floor,
-        EDGE_WIDTH * bw,
+        cap,
         6.0 * base * geom::LINE_HEIGHT,
         boldm,
     );
@@ -466,7 +504,10 @@ pub fn on_line(
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
     let mut best: Option<(Vec<String>, f64, f64)> = None;
-    'search: for f in [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8] {
+    let tries = run_mid
+        .into_iter()
+        .chain([0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]);
+    'search: for f in tries {
         let Some(((mx, my), (dx, dy))) = along(route, f) else {
             continue;
         };
@@ -704,6 +745,41 @@ mod tests {
         )
         .unwrap();
         assert!(b.bounds[1] > 40.0, "{:?}", b.bounds);
+    }
+
+    #[test]
+    fn a_long_level_run_lets_the_label_widen_before_it_wraps_and_label_max_width_sets_it() {
+        let text = "validates the token then forwards the request";
+        let wide = |route: &[(f64, f64)], lw: Option<f64>| {
+            let s = Style { lw, ..st(text) };
+            on_line(route, &s, "#000000", 1000.0, &mut m, &Obstacles::default()).unwrap()
+        };
+        let short = wide(&[(0.0, 0.0), (180.0, 0.0)], None);
+        let long = wide(&[(0.0, 0.0), (900.0, 0.0)], None);
+        assert!(
+            short.lines.len() > 1,
+            "the usual column wraps it: {:?}",
+            short.lines
+        );
+        assert!(long.lines.len() < short.lines.len(), "{:?}", long.lines);
+        // the widened label is centred on its run
+        let mid = (long.bounds[0] + long.bounds[2]) / 2.0;
+        assert!((mid - 450.0).abs() < 1.0, "{mid}");
+        // a steep line is not widened, whatever its length
+        let steep = wide(&[(0.0, 0.0), (0.0, 900.0)], None);
+        assert_eq!(steep.lines.len(), short.lines.len());
+        // label_max_width: a narrow cap wraps more, a wide one wraps less, on any line
+        let narrow = wide(&[(0.0, 0.0), (900.0, 0.0)], Some(0.08));
+        assert!(narrow.lines.len() > long.lines.len(), "{:?}", narrow.lines);
+        let broad = wide(&[(0.0, 0.0), (0.0, 900.0)], Some(0.6));
+        assert!(broad.lines.len() < steep.lines.len(), "{:?}", broad.lines);
+        // and it never grows past the segment it sits on
+        let tight = wide(&[(0.0, 0.0), (120.0, 0.0)], None);
+        assert!(
+            tight.bounds[2] - tight.bounds[0] <= 160.0 + 1e-6,
+            "{:?}",
+            tight.bounds
+        );
     }
 
     #[test]
