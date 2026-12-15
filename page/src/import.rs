@@ -391,11 +391,13 @@ fn simple(
                     n: pa.node.clone(),
                     s: sa,
                     t: 0.5,
+                    pin: 0,
                 }),
                 b: Some(Anchor {
                     n: pb.node.clone(),
                     s: sb,
                     t: 0.5,
+                    pin: 0,
                 }),
                 bends,
             }),

@@ -164,6 +164,9 @@ pub struct Anchor {
     pub n: String,
     pub s: u8,
     pub t: f64,
+    /// Whether the person or agent chose this anchor (`p` on the wire): 0 not (the router may
+    /// pick another side when the shape moves), 1 the side is held, 2 the side and `t` are held.
+    pub pin: u8,
 }
 
 impl Anchor {
@@ -174,19 +177,28 @@ impl Anchor {
             .as_f64()
             .filter(|t| t.is_finite())?
             .clamp(0.0, 1.0);
+        let pin = match v.get("p").and_then(Value::as_u64) {
+            Some(p @ (1 | 2)) => p as u8,
+            _ => 0,
+        };
         Some(Anchor {
             n: v.get("n")?.as_str()?.to_string(),
             s,
             t,
+            pin,
         })
     }
 
     fn to_json(&self) -> J {
-        J::obj([
+        let mut f = vec![
             ("n", J::str(&self.n)),
             ("s", J::Num(self.s as f64)),
             ("t", J::Num(self.t)),
-        ])
+        ];
+        if self.pin > 0 {
+            f.push(("p", J::Num(self.pin as f64)));
+        }
+        J::obj(f)
     }
 
     /// The same place on the shape, by value (sub-anchors are kept to 1/SUBS steps, so this
@@ -299,6 +311,9 @@ pub struct Style {
     pub fs: Option<f64>,
     /// Label alignment (`ta`); absent: centred (a frame's title: left).
     pub ta: Option<Align>,
+    /// The widest an arrow's label grows before it wraps, board units (`lw`); absent: the
+    /// default, widened on a long horizontal run.
+    pub lw: Option<f64>,
     /// Corner radius of a box, a share of its shorter side (`rr`).
     pub rr: Option<f64>,
     /// Opacity of the whole item (`o`); absent: opaque.
@@ -406,6 +421,7 @@ impl Style {
                 .get("ta")
                 .and_then(Value::as_str)
                 .and_then(Align::from_key),
+            lw: num("lw").filter(|x| *x > 0.0),
             rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
             o: num("o").map(|x| x.clamp(0.05, 1.0)),
             rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
@@ -442,6 +458,9 @@ impl Style {
         }
         if let Some(a) = self.ta {
             f.push(("ta", J::str(a.key())));
+        }
+        if let (false, Some(x)) = (boxy, self.lw) {
+            f.push(("lw", J::Num(x)));
         }
         if let (true, Some(x)) = (boxy, self.rr) {
             f.push(("rr", J::Num(x)));
@@ -851,15 +870,52 @@ impl Scene {
                 }
             }
         }
+        let mut lanes: Vec<(usize, f64)> = Vec::new();
         for it in items {
             if it.sh.as_ref().is_some_and(Shape::is_line) && !hidden(it) {
                 if let Some(seg) = sc.resolve(it) {
+                    if it.st.rt.is_some() && !seg.bends.is_empty() {
+                        lanes.push((sc.segs.len(), crate::lanes::lane_gap(it.w, it.st.fs)));
+                    }
                     sc.index.insert(it.id.clone(), sc.segs.len());
                     sc.segs.push(seg);
                 }
             }
         }
+        sc.separate_lanes(&lanes);
         sc
+    }
+
+    /// Routed lines that run side by side in one channel are moved apart (the least gap is
+    /// twice the stroke width plus a line of label text), so no two share a run.
+    fn separate_lanes(&mut self, lanes: &[(usize, f64)]) {
+        if lanes.len() < 2 {
+            return;
+        }
+        let mut paths: Vec<Vec<(f64, f64)>> = lanes
+            .iter()
+            .map(|&(i, _)| {
+                let s = &self.segs[i];
+                let mut p = vec![(s.p[0], s.p[1])];
+                p.extend(s.bends.iter().copied());
+                p.push((s.p[2], s.p[3]));
+                p
+            })
+            .collect();
+        let gaps: Vec<f64> = lanes.iter().map(|l| l.1).collect();
+        let boxes: Vec<[f64; 4]> = self
+            .nodes
+            .values()
+            .filter(|nd| nd.kind != BoxKind::Frame)
+            .map(|nd| nd.bb)
+            .collect();
+        let before = paths.clone();
+        crate::lanes::separate(&mut paths, &gaps, &boxes);
+        for ((&(i, _), p), q) in lanes.iter().zip(&paths).zip(&before) {
+            if p != q {
+                self.segs[i].bends = p[1..p.len() - 1].to_vec();
+            }
+        }
     }
 
     /// A line's ends: attached ends at their anchor, free ends where they were drawn. `None`

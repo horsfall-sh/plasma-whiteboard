@@ -290,11 +290,63 @@ pub fn route(
     own: &[[f64; 4]],
     avoid: bool,
 ) -> Vec<(f64, f64)> {
-    let tries: &[&[[f64; 4]]] = if avoid { &[obstacles, &[]] } else { &[&[]] };
-    tries
-        .iter()
-        .find_map(|o| search(a, b, o, own, PAD))
+    if avoid {
+        // Avoidance is a hard constraint: a tighter margin is tried before the line is allowed
+        // to pass through a shape, and a path is only taken if it really clears every box.
+        for pad in [PAD, PAD * 0.5, PAD * 0.2] {
+            if let Some(v) = search(a, b, obstacles, own, pad) {
+                if clear_of(a.at, &v, b.at, obstacles) {
+                    return v;
+                }
+            }
+        }
+    }
+    search(a, b, &[], own, PAD)
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
+}
+
+/// Whether the path `a`, `nodes`, `b` keeps out of every box (shrunk a hair, so a run along an
+/// edge is not a hit).
+pub fn clear_of(a: (f64, f64), nodes: &[(f64, f64)], b: (f64, f64), boxes: &[[f64; 4]]) -> bool {
+    let mut p = vec![a];
+    p.extend_from_slice(nodes);
+    p.push(b);
+    let shrunk: Vec<[f64; 4]> = boxes
+        .iter()
+        .map(|r| [r[0] + 1e-4, r[1] + 1e-4, r[2] - 1e-4, r[3] - 1e-4])
+        .collect();
+    p.windows(2)
+        .all(|w| !shrunk.iter().any(|r| hits_any(r, w[0], w[1])))
+}
+
+/// Whether the segment `p`-`q` (any direction) passes through the inside of `r`.
+fn hits_any(r: &[f64; 4], p: (f64, f64), q: (f64, f64)) -> bool {
+    if (p.0 - q.0).abs() < 1e-9 || (p.1 - q.1).abs() < 1e-9 {
+        return hits(r, p, q);
+    }
+    // a slanted piece: clip the segment to the box (Liang-Barsky)
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (pp, qq) in [
+        (-dx, p.0 - r[0]),
+        (dx, r[2] - p.0),
+        (-dy, p.1 - r[1]),
+        (dy, r[3] - p.1),
+    ] {
+        if pp.abs() < 1e-12 {
+            if qq < 0.0 {
+                return false;
+            }
+        } else {
+            let u = qq / pp;
+            if pp < 0.0 {
+                t0 = t0.max(u);
+            } else {
+                t1 = t1.min(u);
+            }
+        }
+    }
+    t1 - t0 > 1e-9
 }
 
 /// A smooth curve through `a`, the nodes and `b`, as cubic segments `(c1, c2, end)` from `a`
@@ -404,6 +456,24 @@ mod tests {
         let on = route(RouteKind::Elbow, a, b, &[mid], &[], true);
         assert!(off.is_empty(), "straight down: {off:?}");
         assert!(!on.is_empty() && clear(a.at, &on, b.at, &[mid]), "{on:?}");
+    }
+
+    #[test]
+    fn avoid_is_a_hard_constraint_even_through_a_gap_narrower_than_the_margin() {
+        let a = end((0.1, 0.5), (1.0, 0.0));
+        let b = end((0.9, 0.5), (-1.0, 0.0));
+        // a wall with a gap only a little wider than the line needs
+        let wall = [[0.45, 0.0, 0.55, 0.7], [0.45, 0.73, 0.55, 1.0]];
+        for kind in [RouteKind::Elbow, RouteKind::Curve] {
+            let v = route(kind, a, b, &wall, &[], true);
+            assert!(
+                clear_of(a.at, &v, b.at, &wall),
+                "{kind:?} through the wall: {v:?}"
+            );
+        }
+        // with avoid off the same line may run straight through
+        let v = route(RouteKind::Elbow, a, b, &wall, &[], false);
+        assert!(!clear_of(a.at, &v, b.at, &wall));
     }
 
     #[test]

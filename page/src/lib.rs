@@ -19,6 +19,7 @@ pub mod input;
 pub mod json;
 pub mod label;
 pub mod lag;
+pub mod lanes;
 pub mod local;
 pub mod model;
 pub mod names;

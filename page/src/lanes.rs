@@ -1,0 +1,485 @@
+//! Arrow lanes: which side of a shape each arrow uses, where along that side it meets it, and
+//! how far apart parallel routes run. Page and relay share it, so an arrow moved in the browser
+//! and one moved over MCP are laid out the same way.
+//!
+//! - [`replan`] re-picks the sides of every arrow whose shape moved or was resized (an end the
+//!   person or agent pinned keeps its side, and with `pin` 2 its `t`), then spreads the arrows
+//!   that share a side along it, ordered by where their other end lies so they do not cross.
+//! - [`separate`] moves the middle run of parallel orthogonal routes apart so they never share a
+//!   channel.
+
+use crate::shape::{anchor_point, BoxKind, Node};
+use std::collections::HashMap;
+
+/// One end of an arrow as stored: the shape, the side, `t` along it and how far it is pinned
+/// (0 free, 1 side held, 2 side and `t` held).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LEnd {
+    pub n: String,
+    pub s: u8,
+    pub t: f64,
+    pub pin: u8,
+}
+
+/// An arrow with both ends on shapes. `p` is where its ends were stored (`x1, y1, x2, y2`),
+/// which tells whether a shape has moved since. `force` re-picks the free sides whatever.
+#[derive(Clone, Debug)]
+pub struct Ln {
+    pub id: String,
+    pub a: LEnd,
+    pub b: LEnd,
+    pub p: [f64; 4],
+    pub force: bool,
+}
+
+/// What [`replan`] decided for one arrow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done {
+    pub id: String,
+    pub a: (u8, f64),
+    pub b: (u8, f64),
+    /// Whether either end differs from what was stored (or the arrow was forced).
+    pub changed: bool,
+}
+
+/// Which sides to leave `a` by and enter `b` by, from where the two lie. Level shapes (their
+/// heights overlap) meet across; otherwise the line leaves the face toward the other shape and
+/// enters the face toward this one. A triangle's sides run right edge, base, left edge.
+pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
+    let (ba, bb) = (&a.bb, &b.bb);
+    let (dx, dy) = (
+        (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
+        (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
+    );
+    let level = ba[1] < bb[3] && bb[1] < ba[3];
+    let (s, t) = if level {
+        if dx >= 0.0 {
+            (1, 3)
+        } else {
+            (3, 1)
+        }
+    } else if dy >= 0.0 {
+        (2, 0)
+    } else {
+        (0, 2)
+    };
+    let tri = |k: BoxKind, s: u8| {
+        if k == BoxKind::Tri {
+            match s {
+                1 => 0,
+                3 => 2,
+                _ => 1,
+            }
+        } else {
+            s
+        }
+    };
+    (tri(a.kind, s), tri(b.kind, t))
+}
+
+/// The coordinate that orders arrow ends along `side`: x for top and bottom, else y.
+fn along(side: u8, p: (f64, f64)) -> f64 {
+    if side == 1 || side == 3 {
+        p.1
+    } else {
+        p.0
+    }
+}
+
+/// Re-pick sides and spread the arrows on a shared side. `lines` are the arrows with both ends
+/// on a shape in `nodes`; an arrow whose ends are not where its stored sides put them (a shape
+/// moved or was resized) or that is forced gets its free sides picked again. Ends on one side of
+/// a shape are spread at 1/(n+1), 2/(n+1) ... in the order that keeps them from crossing,
+/// but only where something moved, so a board nobody touched is laid out as it was.
+pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
+    struct W {
+        s: [u8; 2],
+        t: [f64; 2],
+        pin: [u8; 2],
+        node: [Node; 2],
+        name: [String; 2],
+        touched: bool,
+    }
+    let mut ws: Vec<Option<W>> = Vec::new();
+    for l in lines {
+        let (Some(na), Some(nb)) = (nodes.get(&l.a.n), nodes.get(&l.b.n)) else {
+            ws.push(None);
+            continue;
+        };
+        let pa = anchor_point(na.kind, &na.bb, l.a.s, l.a.t);
+        let pb = anchor_point(nb.kind, &nb.bb, l.b.s, l.b.t);
+        let off = |q: (f64, f64), x: f64, y: f64| (q.0 - x).hypot(q.1 - y) > 1e-3;
+        let touched = l.force || off(pa, l.p[0], l.p[1]) || off(pb, l.p[2], l.p[3]);
+        let mut w = W {
+            s: [l.a.s, l.b.s],
+            t: [l.a.t, l.b.t],
+            pin: [l.a.pin, l.b.pin],
+            node: [*na, *nb],
+            name: [l.a.n.clone(), l.b.n.clone()],
+            touched,
+        };
+        if touched {
+            let (sa, sb) = auto_sides(na, nb);
+            for (k, auto) in [(0, sa), (1, sb)] {
+                if w.pin[k] == 0 {
+                    w.s[k] = auto;
+                }
+                if w.pin[k] < 2 {
+                    w.t[k] = 0.5;
+                }
+            }
+        }
+        ws.push(Some(w));
+    }
+    // ends on one side of one shape
+    let mut groups: Vec<((String, u8), Vec<(usize, usize)>)> = Vec::new();
+    for (i, w) in ws.iter().enumerate() {
+        let Some(w) = w else { continue };
+        for k in 0..2 {
+            let key = (w.name[k].clone(), w.s[k]);
+            match groups.iter_mut().find(|g| g.0 == key) {
+                Some(g) => g.1.push((i, k)),
+                None => groups.push((key, vec![(i, k)])),
+            }
+        }
+    }
+    for (_, g) in &groups {
+        let live = |&(i, _): &(usize, usize)| ws[i].as_ref().is_some_and(|w| w.touched);
+        if g.len() < 2 || !g.iter().any(live) {
+            continue;
+        }
+        // where the other end lies across this side
+        let key = |&(i, k): &(usize, usize)| {
+            let w = ws[i].as_ref().expect("grouped");
+            let o = 1 - k;
+            let at = anchor_point(w.node[o].kind, &w.node[o].bb, w.s[o], 0.5);
+            along(w.s[k], at)
+        };
+        let side = ws[g[0].0].as_ref().expect("grouped").s[g[0].1];
+        let pinned = |&(i, k): &(usize, usize)| ws[i].as_ref().is_some_and(|w| w.pin[k] == 2);
+        let n = g.len() as f64 + 1.0;
+        let mut slots: Vec<f64> = (1..g.len() + 1).map(|k| k as f64 / n).collect();
+        for e in g.iter().filter(|e| pinned(e)) {
+            let t = ws[e.0].as_ref().expect("grouped").t[e.1];
+            if let Some(at) = slots
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
+                .map(|x| x.0)
+            {
+                slots.remove(at);
+            }
+        }
+        let mut free: Vec<(usize, usize)> = g.iter().copied().filter(|e| !pinned(e)).collect();
+        free.sort_by(|a, b| key(a).total_cmp(&key(b)).then(a.cmp(b)));
+        // sides 2 and 3 run against the axes
+        if matches!(side % 4, 2 | 3) {
+            free.reverse();
+        }
+        for (e, t) in free.iter().zip(slots) {
+            ws[e.0].as_mut().expect("grouped").t[e.1] = t;
+        }
+    }
+    lines
+        .iter()
+        .zip(ws)
+        .filter_map(|(l, w)| {
+            let w = w?;
+            let same = |a: &LEnd, s: u8, t: f64| a.s == s && (a.t - t).abs() < 1e-6;
+            Some(Done {
+                id: l.id.clone(),
+                a: (w.s[0], w.t[0]),
+                b: (w.s[1], w.t[1]),
+                changed: w.touched && !(same(&l.a, w.s[0], w.t[0]) && same(&l.b, w.s[1], w.t[1])),
+            })
+        })
+        .collect()
+}
+
+/// The least gap between two parallel runs of arrows: twice the stroke width plus the height of
+/// one line of label text.
+pub fn lane_gap(stroke_w: f64, label_size: Option<f64>) -> f64 {
+    2.0 * stroke_w + label_size.unwrap_or(crate::label::EDGE_SIZE) * crate::geom::LINE_HEIGHT
+}
+
+/// Move the middle runs of orthogonal routes apart. `paths` are whole routes (end, nodes,
+/// end), `gaps` the least gap each wants. Runs that are parallel, closer than the gap and
+/// overlapping are spread about their common middle, ordered so the routes do not cross. A run
+/// is moved only where that keeps it clear of `obstacles` and on the same side of the pieces
+/// before and after it.
+pub fn separate(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 4]]) {
+    // (path, first point of the run, vertical?)
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        if p.len() < 4 {
+            continue;
+        }
+        for k in 1..p.len() - 2 {
+            let (a, b) = (p[k], p[k + 1]);
+            if (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() > 1e-6 {
+                runs.push((i, k, true));
+            } else if (a.1 - b.1).abs() < 1e-6 && (a.0 - b.0).abs() > 1e-6 {
+                runs.push((i, k, false));
+            }
+        }
+    }
+    let coord = |paths: &[Vec<(f64, f64)>], r: &(usize, usize, bool)| {
+        let q = paths[r.0][r.1];
+        if r.2 {
+            q.0
+        } else {
+            q.1
+        }
+    };
+    let span = |paths: &[Vec<(f64, f64)>], r: &(usize, usize, bool)| {
+        let (a, b) = (paths[r.0][r.1], paths[r.0][r.1 + 1]);
+        if r.2 {
+            (a.1.min(b.1), a.1.max(b.1))
+        } else {
+            (a.0.min(b.0), a.0.max(b.0))
+        }
+    };
+    let mut group: Vec<usize> = (0..runs.len()).collect();
+    fn root(g: &mut [usize], i: usize) -> usize {
+        let mut r = i;
+        while g[r] != r {
+            r = g[r];
+        }
+        g[i] = r;
+        r
+    }
+    for i in 0..runs.len() {
+        for j in i + 1..runs.len() {
+            if runs[i].2 != runs[j].2 || runs[i].0 == runs[j].0 {
+                continue;
+            }
+            let gap = gaps[runs[i].0].max(gaps[runs[j].0]);
+            let (ci, cj) = (coord(paths, &runs[i]), coord(paths, &runs[j]));
+            let (si, sj) = (span(paths, &runs[i]), span(paths, &runs[j]));
+            let overlap = si.1.min(sj.1) - si.0.max(sj.0);
+            if (ci - cj).abs() < gap - 1e-6 && overlap > 1e-4 {
+                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
+                group[ri] = rj;
+            }
+        }
+    }
+    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..runs.len() {
+        let r = root(&mut group, i);
+        clusters.entry(r).or_default().push(i);
+    }
+    let mut order: Vec<Vec<usize>> = clusters.into_values().filter(|c| c.len() > 1).collect();
+    order.sort();
+    for mut c in order {
+        let vertical = runs[c[0]].2;
+        // the order along the cross axis that keeps the routes from crossing
+        let sgn = |a: f64, b: f64| if b >= a { 1.0 } else { -1.0 };
+        let key = |paths: &[Vec<(f64, f64)>], r: &(usize, usize, bool)| {
+            let p = &paths[r.0];
+            let (s, e) = (p[0], p[p.len() - 1]);
+            let (sx, sy) = (sgn(s.0, e.0), sgn(s.1, e.1));
+            if vertical {
+                -sx * sy * s.1
+            } else {
+                -sx * sy * s.0
+            }
+        };
+        c.sort_by(|&a, &b| {
+            key(paths, &runs[a])
+                .total_cmp(&key(paths, &runs[b]))
+                .then(a.cmp(&b))
+        });
+        let m = c.len() as f64;
+        let gap = c.iter().map(|&i| gaps[runs[i].0]).fold(0.0, f64::max);
+        let mid = c.iter().map(|&i| coord(paths, &runs[i])).sum::<f64>() / m;
+        for (n, &i) in c.iter().enumerate() {
+            let (pi, k, v) = runs[i];
+            let was = coord(paths, &runs[i]);
+            let mut to = mid + (n as f64 - (m - 1.0) / 2.0) * gap;
+            // stay on the side of the pieces before and after the run that it was on
+            let around: Vec<f64> = [k - 1, k + 2]
+                .iter()
+                .map(|&q| if v { paths[pi][q].0 } else { paths[pi][q].1 })
+                .collect();
+            for o in around {
+                if was > o + 1e-6 {
+                    to = to.max(o + 0.004);
+                } else if was < o - 1e-6 {
+                    to = to.min(o - 0.004);
+                }
+            }
+            if (to - was).abs() < 1e-6 {
+                continue;
+            }
+            let mut moved = paths[pi].clone();
+            for q in [k, k + 1] {
+                if v {
+                    moved[q].0 = to;
+                } else {
+                    moved[q].1 = to;
+                }
+            }
+            let mid_pts = &moved[1..moved.len() - 1];
+            if crate::route::clear_of(moved[0], mid_pts, moved[moved.len() - 1], obstacles) {
+                paths[pi] = moved;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(bb: [f64; 4]) -> Node {
+        Node {
+            kind: BoxKind::Rect,
+            bb,
+        }
+    }
+
+    fn nodes(v: &[(&str, [f64; 4])]) -> HashMap<String, Node> {
+        v.iter().map(|(n, b)| (n.to_string(), node(*b))).collect()
+    }
+
+    fn ln(id: &str, a: &str, b: &str, n: &HashMap<String, Node>, sa: u8, sb: u8) -> Ln {
+        let pa = anchor_point(BoxKind::Rect, &n[a].bb, sa, 0.5);
+        let pb = anchor_point(BoxKind::Rect, &n[b].bb, sb, 0.5);
+        Ln {
+            id: id.into(),
+            a: LEnd {
+                n: a.into(),
+                s: sa,
+                t: 0.5,
+                pin: 0,
+            },
+            b: LEnd {
+                n: b.into(),
+                s: sb,
+                t: 0.5,
+                pin: 0,
+            },
+            p: [pa.0, pa.1, pb.0, pb.1],
+            force: false,
+        }
+    }
+
+    #[test]
+    fn an_untouched_board_is_left_exactly_as_it_was() {
+        let n = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.5, 0.1, 0.6, 0.2])]);
+        let l = [ln("x", "a", "b", &n, 2, 0)];
+        let d = replan(&n, &l);
+        assert_eq!(d[0].a, (2, 0.5));
+        assert!(!d[0].changed);
+    }
+
+    #[test]
+    fn a_moved_shape_gets_new_sides_unless_the_end_is_pinned() {
+        let before = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.5, 0.1, 0.6, 0.2])]);
+        let mut l = [ln("x", "a", "b", &before, 1, 3)];
+        // b moves far below a
+        let after = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.1, 0.5, 0.2, 0.6])]);
+        let d = replan(&after, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (2, 0), "{d:?}");
+        assert!(d[0].changed);
+        l[0].a.pin = 1;
+        let d = replan(&after, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (1, 0), "a's side is held: {d:?}");
+        l[0].b.pin = 2;
+        l[0].b.t = 0.25;
+        let d = replan(&after, &l);
+        assert_eq!(d[0].b, (3, 0.25), "b's side and t are held: {d:?}");
+    }
+
+    #[test]
+    fn arrows_on_one_side_spread_in_the_order_of_their_far_ends() {
+        let n = nodes(&[
+            ("hub", [0.4, 0.0, 0.5, 0.5]),
+            ("hi", [0.0, 0.0, 0.1, 0.05]),
+            ("mid", [0.0, 0.22, 0.1, 0.27]),
+            ("lo", [0.0, 0.45, 0.1, 0.5]),
+        ]);
+        let mut ls = vec![];
+        for (id, from) in [("l1", "lo"), ("l2", "hi"), ("l3", "mid")] {
+            let mut l = ln(id, from, "hub", &n, 1, 3);
+            l.force = true;
+            ls.push(l);
+        }
+        let d = replan(&n, &ls);
+        let t = |id: &str| d.iter().find(|x| x.id == id).unwrap().b;
+        assert_eq!(t("l2").0, 3);
+        // top-to-bottom sources land top-to-bottom on the left side (t runs bottom to top)
+        assert!(t("l1").1 < t("l3").1 && t("l3").1 < t("l2").1, "{d:?}");
+        let ts: Vec<f64> = ["l1", "l3", "l2"].iter().map(|i| t(i).1).collect();
+        assert!(ts.windows(2).all(|w| w[1] - w[0] > 0.2), "spread: {ts:?}");
+    }
+
+    #[test]
+    fn a_pinned_t_keeps_its_place_and_the_others_take_the_free_slots() {
+        let n = nodes(&[
+            ("hub", [0.4, 0.0, 0.5, 0.5]),
+            ("u", [0.0, 0.0, 0.1, 0.05]),
+            ("v", [0.0, 0.45, 0.1, 0.5]),
+        ]);
+        let mut a = ln("a", "u", "hub", &n, 1, 3);
+        let mut b = ln("b", "v", "hub", &n, 1, 3);
+        a.force = true;
+        b.force = true;
+        b.b.pin = 2;
+        b.b.t = 0.9;
+        let d = replan(&n, &[a, b]);
+        assert_eq!(d[1].b, (3, 0.9));
+        assert!((d[0].b.1 - 0.9).abs() > 0.2, "{d:?}");
+    }
+
+    #[test]
+    fn parallel_runs_in_one_channel_are_pulled_apart_and_do_not_cross() {
+        // two Z routes that share the vertical run at x 0.5
+        let mut p = vec![
+            vec![(0.2, 0.1), (0.5, 0.1), (0.5, 0.4), (0.8, 0.4)],
+            vec![(0.2, 0.2), (0.5, 0.2), (0.5, 0.5), (0.8, 0.5)],
+        ];
+        separate(&mut p, &[0.025, 0.025], &[]);
+        let (x0, x1) = (p[0][1].0, p[1][1].0);
+        assert!((x0 - x1).abs() >= 0.025 - 1e-9, "{x0} {x1}");
+        // both go down and left to right: the one that starts lower takes the left channel
+        assert!(x1 < x0, "no crossing: {x0} {x1}");
+        // the pieces stay square
+        for q in &p {
+            assert!(q
+                .windows(2)
+                .all(|w| (w[0].0 - w[1].0).abs() < 1e-9 || (w[0].1 - w[1].1).abs() < 1e-9));
+        }
+    }
+
+    #[test]
+    fn runs_that_do_not_overlap_or_are_already_apart_stay_put() {
+        let mut p = vec![
+            vec![(0.2, 0.1), (0.5, 0.1), (0.5, 0.2), (0.8, 0.2)],
+            vec![(0.2, 0.3), (0.5, 0.3), (0.5, 0.4), (0.8, 0.4)],
+        ];
+        let q = p.clone();
+        separate(&mut p, &[0.025, 0.025], &[]);
+        assert_eq!(p, q);
+        let mut p = vec![
+            vec![(0.2, 0.1), (0.4, 0.1), (0.4, 0.4), (0.8, 0.4)],
+            vec![(0.2, 0.2), (0.6, 0.2), (0.6, 0.5), (0.8, 0.5)],
+        ];
+        let q = p.clone();
+        separate(&mut p, &[0.025, 0.025], &[]);
+        assert_eq!(p, q);
+    }
+
+    #[test]
+    fn a_run_is_not_moved_into_a_shape() {
+        let mut p = vec![
+            vec![(0.2, 0.1), (0.5, 0.1), (0.5, 0.4), (0.8, 0.4)],
+            vec![(0.2, 0.2), (0.5, 0.2), (0.5, 0.5), (0.8, 0.5)],
+        ];
+        // a box hugging the channel on both sides
+        let wall = [[0.47, 0.0, 0.49, 0.6], [0.51, 0.0, 0.53, 0.6]];
+        let q = p.clone();
+        separate(&mut p, &[0.025, 0.025], &wall);
+        assert_eq!(p, q);
+    }
+}

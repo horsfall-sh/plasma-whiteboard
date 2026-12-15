@@ -1874,6 +1874,8 @@ impl Input {
                         n,
                         s,
                         t: shape::round_t(t),
+                        // a person put this end on this anchor: the router leaves it there
+                        pin: 2,
                     }),
                 }
             }
@@ -3395,7 +3397,7 @@ impl Input {
                 self.outline = Some(End {
                     x: ax,
                     y: ay,
-                    at: Some(Anchor { n, s, t }),
+                    at: Some(Anchor { n, s, t, pin: 2 }),
                 });
                 self.show_sel(
                     h,
@@ -7215,7 +7217,7 @@ mod tests {
         assert_eq!((eb.n.as_str(), eb.s, eb.t), (b.as_str(), 0, 0.0));
         // a corner goes over the wire as t 0, which the relay has always taken
         let f = h.sent[2].frame();
-        assert_eq!(f.matches(r#""t":0}"#).count(), 2, "{f}");
+        assert_eq!(f.matches(r#""t":0,"p":2}"#).count(), 2, "{f}");
         // another browser draws both ends on those corners
         let f = f.replacen(r#""t":"s""#, r#""t":"e","q":3,"l":1"#, 1);
         let Some(crate::proto::In::End(it)) = crate::proto::In::parse(&f) else {
@@ -7706,6 +7708,7 @@ mod tests {
             n: top.expect("box 1"),
             s: 2,
             t: 0.5,
+            pin: 0,
         });
         for kind in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
             let p = [ax, ay, x + 0.1, y + 0.3];
