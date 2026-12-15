@@ -1201,6 +1201,50 @@ impl Room {
         wb_page::svg::export(&items, Some("#ffffff"))
     }
 
+    /// The source for `wb_render` (local bridge): the whole board's SVG and, when `ids` are given,
+    /// the box of just those items (x, y, w, h in the SVG's px, a small margin included).
+    pub fn agent_render_src(
+        &self,
+        ids: &[String],
+    ) -> Result<(String, Option<[f64; 4]>), String> {
+        let items: Vec<wb_page::proto::Item> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
+                .filter_map(|v| wb_page::proto::Item::from_value(&v))
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        let svg = wb_page::svg::export(&items, Some("#ffffff"));
+        if ids.is_empty() {
+            return Ok((svg, None));
+        }
+        let part: Vec<wb_page::proto::Item> = items
+            .iter()
+            .filter(|i| ids.contains(&i.id))
+            .cloned()
+            .collect();
+        if part.is_empty() {
+            return Err("none of those ids is on the board".into());
+        }
+        let head = wb_page::svg::export(&part, None);
+        let vb = head
+            .split("viewBox=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .map(|r| {
+                r.split_whitespace()
+                    .filter_map(|n| n.parse::<f64>().ok())
+                    .collect::<Vec<f64>>()
+            })
+            .filter(|v| v.len() == 4)
+            .ok_or("could not measure those items")?;
+        let m = vb[2].max(vb[3]) * 0.04;
+        Ok((svg, Some([vb[0] - m, vb[1] - m, vb[2] + 2.0 * m, vb[3] + 2.0 * m])))
+    }
+
     /// Layout faults on the board as it stands (see [`crate::lint`]), at most 50.
     pub fn lint_board(&self) -> Vec<serde_json::Value> {
         let items: Vec<serde_json::Value> = {

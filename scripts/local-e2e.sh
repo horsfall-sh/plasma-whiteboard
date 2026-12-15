@@ -61,6 +61,11 @@ out=$( { echo "$INIT"; call 2 wb_open '{"name":"demo"}'; call 3 wb_export '{}'; 
 n=$(ls "$D/exports" 2>/dev/null | grep -c '\.svg$')
 [ "$n" -ge 1 ] && ok "B6 an export is in exports/" || bad "B6 an export is in exports/"
 
+# B6b: render returns a PNG as image content and saves exports/NAME.png.
+out=$( { echo "$INIT"; call 2 wb_open '{"name":"demo"}'; call 3 wb_render '{"file":"look"}'; } | "$BIN" local-mcp --data "$D" )
+check "B6b render answers an image" "$out" '"mimeType":"image/png"'
+[ "$(head -c 4 "$D/exports/look.png" 2>/dev/null | tail -c 3)" = "PNG" ] && ok "B6b exports/look.png is a PNG" || bad "B6b exports/look.png is a PNG"
+
 # B7: two bridges at once on one board, each its own name.
 mkfifo "$T/in1" 2>/dev/null
 "$BIN" local-mcp --data "$D" --board demo < "$T/in1" > "$T/out1" &

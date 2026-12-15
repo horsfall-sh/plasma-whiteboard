@@ -2449,6 +2449,7 @@ mod bridge_tests {
             "wb_diagram",
             "wb_read",
             "wb_export",
+            "wb_render",
         ] {
             assert!(names.contains(&n), "{n} missing from {names:?}");
         }
@@ -2746,6 +2747,74 @@ mod bridge_tests {
         );
         let (_, bad) = tool(&mut b, "wb_export", json!({"file":"../x"})).await;
         assert!(bad, "a stable name cannot climb out of exports/");
+        s.stop().await;
+    }
+
+    /// The whole MCP answer of `wb_render`: image content first (base64 PNG), then one text line.
+    async fn render(b: &mut Bridge, args: Value) -> Value {
+        b.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wb_render","arguments":args}}))
+            .await
+            .unwrap()
+    }
+
+    fn png_size(r: &Value) -> (u32, u32, Vec<u8>) {
+        use base64::Engine;
+        assert_eq!(r["result"]["content"][0]["type"], "image", "{r}");
+        assert_eq!(r["result"]["content"][0]["mimeType"], "image/png");
+        let b = base64::engine::general_purpose::STANDARD
+            .decode(r["result"]["content"][0]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        // IHDR: width and height, big endian, at 16..24
+        let w = u32::from_be_bytes(b[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(b[20..24].try_into().unwrap());
+        (w, h, b)
+    }
+
+    #[tokio::test]
+    async fn wb_render_returns_a_png_as_image_content_and_saves_it() {
+        let root = store_dir("render");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("render"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let r = render(&mut b, json!({})).await;
+        assert_eq!(r["result"]["isError"], true, "no board open: {r}");
+        tool(&mut b, "wb_create", json!({"name":"rr"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        let r = render(&mut b, json!({"file":"look"})).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let (w, h, bytes) = png_size(&r);
+        assert!(w.max(h) <= 1600 && w > 0 && h > 0);
+        let line = r["result"]["content"][1]["text"].as_str().unwrap();
+        assert_eq!(r["result"]["content"][1]["type"], "text");
+        assert!(
+            line.contains(&format!("{w}x{h}")) && line.contains("look.png"),
+            "{line}"
+        );
+        assert_eq!(std::fs::read(root.join("exports/look.png")).unwrap(), bytes);
+        // max_px caps the long side; a region is a smaller picture; ids give the box of those items
+        let (cw, ch, _) = png_size(&render(&mut b, json!({"max_px":300})).await);
+        assert_eq!(cw.max(ch), 300);
+        let (rw, rh, _) = png_size(
+            &render(&mut b, json!({"region":{"x":0.0,"y":0.0,"w":0.25,"h":0.1},"file":"part"})).await,
+        );
+        assert_eq!((rw, rh), (250, 100));
+        let read = tool(&mut b, "wb_read", json!({})).await.0;
+        let read: Value = serde_json::from_str(&read).unwrap();
+        let id = read["items"][0]["id"].as_str().unwrap().to_string();
+        let (iw, ih, _) = png_size(&render(&mut b, json!({"ids":[id]})).await);
+        assert!(iw * ih < w * h, "an id box ({iw}x{ih}) is smaller than the board ({w}x{h})");
+        // refusals
+        for a in [
+            json!({"region":{"x":0,"y":0,"w":0,"h":1}}),
+            json!({"region":{"x":0,"y":0,"w":1,"h":1},"ids":["x"]}),
+            json!({"ids":["no-such-id"]}),
+            json!({"file":"../x"}),
+            json!({"board":"other"}),
+            json!({"scale":-1}),
+        ] {
+            assert_eq!(render(&mut b, a.clone()).await["result"]["isError"], true, "{a}");
+        }
         s.stop().await;
     }
 

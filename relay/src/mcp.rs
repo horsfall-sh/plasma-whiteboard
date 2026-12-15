@@ -207,6 +207,22 @@ pub async fn answer(
                     },
                 );
             }
+            if name == Some("wb_render_src") {
+                // Not listed: the local bridge's source for wb_render (the SVG and a box).
+                let Some((room, _)) = session(rooms, secret).await else {
+                    return Some(text(id, NOPE, true));
+                };
+                let ids: Vec<String> = p
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(|a| a.get("ids"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|i| i.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                return Some(match room.agent_render_src(&ids) {
+                    Ok((svg, view)) => text(id, &json!({"svg":svg,"view":view}).to_string(), false),
+                    Err(why) => text(id, &why, true),
+                });
+            }
             if name == Some("wb_export") {
                 let Some((room, _)) = session(rooms, secret).await else {
                     return Some(text(id, NOPE, true));

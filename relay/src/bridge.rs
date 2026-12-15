@@ -30,7 +30,7 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
 3. Changes are written to <data folder>/boards/<name>.wb.json a moment after each one (tool output gives the absolute path). Call wb_save before you end a task.\n\
-4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_load puts a saved board file back on a relay that lost it.\n\
+4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
@@ -47,7 +47,7 @@ How to get a clean diagram with these tools:\n\
 5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
 6. Draw an optional feature that touches many flows as an overlay, not as wiring: mark each affected flow's label with a symbol, show the overlay's parts as unconnected boxes with the same symbol and one legend line, and draw the full detail on a separate board.\n\
 7. Make labels readable: arrow labels at size S and bold, text one shade darker than the line, legend text the same size as the labels, short legend lines.\n\
-8. Check what the person will see: export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
+8. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
 9. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
 
 // ---------------------------------------------------------------------------------------------
@@ -529,6 +529,7 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_open","description":"Open a board you made before (by name). Always returns the link of the LIVE board; loads it from its saved file only if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_save","description":"Write the open board to its file under the data folder's boards/ now and return the absolute path. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"wb_render","description":"Look at the open board: render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (default 1600, at most 4000), so a big board never returns a huge image. The PNG is also written to exports/NAME.png: file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
         json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
@@ -857,11 +858,152 @@ impl Bridge {
                     }
                 }))
             }
+            Some("wb_render") => self.render(id, req).await,
             Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
                 self.forward(id, req, t).await
             }
             _ => rpc_err(id, -32602, "unknown tool"),
         }
+    }
+
+    /// `wb_render`: the board's SVG from the relay, rasterised here (off the async threads), the
+    /// PNG saved under exports/ and handed back as MCP image content.
+    async fn render(&mut self, id: &Value, req: &Value) -> Value {
+        use base64::Engine;
+        let Some(c) = &self.cur else {
+            return said(
+                id,
+                "no board is open: call wb_boards, then wb_create or wb_open",
+                true,
+            );
+        };
+        let (name, secret) = (c.name.clone(), c.secret.clone());
+        let a = req.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+        let bad = |t: &str| said(id, t, true);
+        if let Some(b) = a.get("board").and_then(Value::as_str) {
+            if !b.is_empty() && b != name {
+                return bad(&format!("the open board is {name}: call wb_open {b} first"));
+            }
+        }
+        let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+        let region = match a.get("region").filter(|r| !r.is_null()) {
+            None => None,
+            Some(r) => match (num(r, "x"), num(r, "y"), num(r, "w"), num(r, "h")) {
+                (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                    let k = wb_page::svg::BW;
+                    Some([x * k, y * k, w * k, h * k])
+                }
+                _ => return bad("region: give numbers x, y and a positive w, h (board units)"),
+            },
+        };
+        let ids: Vec<String> = match a.get("ids").filter(|v| !v.is_null()) {
+            None => Vec::new(),
+            Some(v) => match v.as_array() {
+                Some(l) if l.len() <= 200 && l.iter().all(Value::is_string) => {
+                    l.iter().filter_map(|i| i.as_str().map(String::from)).collect()
+                }
+                _ => return bad("ids: a list of up to 200 item ids"),
+            },
+        };
+        if region.is_some() && !ids.is_empty() {
+            return bad("give region or ids, not both");
+        }
+        let scale = match a.get("scale").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => match v.as_f64() {
+                Some(s) if s.is_finite() && s > 0.0 => Some(s),
+                _ => return bad("scale: a number above 0"),
+            },
+        };
+        let max_px = match a.get("max_px").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => match v.as_u64() {
+                Some(p) if p >= 16 => Some(p.min(crate::render::MAX_PX_LIMIT as u64) as u32),
+                _ => return bad("max_px: a whole number, 16 or more"),
+            },
+        };
+        let stable = a.get("file").and_then(Value::as_str);
+        if let Some(f) = stable {
+            if !local::valid_board_name(f) {
+                return bad("file: 1 to 40 letters, digits, - or _ (no folder, no .png)");
+            }
+        }
+        let src = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"wb_render_src","arguments":{"ids":ids}}});
+        let mut res = match self.mcp(&secret, &src).await {
+            Ok(v) => v,
+            Err(e) => return bad(&format!("the local relay did not answer ({e})")),
+        };
+        if is_refusal(&res) {
+            if let Some(c) = &self.cur {
+                let (edit, secret) = (c.edit.clone(), c.secret.clone());
+                if self.admit(&edit, &secret).await.is_ok() {
+                    if let Ok(v) = self.mcp(&secret, &src).await {
+                        res = v;
+                    }
+                }
+            }
+        }
+        let body = res["result"]["content"][0]["text"].as_str().unwrap_or("");
+        if res["result"]["isError"] == true || res.get("error").is_some() {
+            return bad(if body.is_empty() { "the relay could not give the board" } else { body });
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+            return bad("the relay's answer could not be read");
+        };
+        let svg = parsed["svg"].as_str().unwrap_or("").to_string();
+        let view = match parsed.get("view").and_then(Value::as_array) {
+            Some(v) if v.len() == 4 => {
+                let n: Vec<f64> = v.iter().filter_map(Value::as_f64).collect();
+                (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+            }
+            _ => None,
+        };
+        let view = region.or(view);
+        let out = tokio::task::spawn_blocking(move || crate::render::png(&svg, view, scale, max_px))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        let (png, w, h) = match out {
+            Ok(x) => x,
+            Err(e) => return bad(&format!("render failed: {e}")),
+        };
+        let written = match stable {
+            Some(f) => {
+                let to = self.dirs.exports.join(format!("{f}.png"));
+                let tmp = to.with_extension(format!("tmp-{}", keys::random_key()));
+                std::fs::write(&tmp, &png)
+                    .and_then(|()| std::fs::rename(&tmp, &to))
+                    .map(|()| to)
+            }
+            None => {
+                self.exports += 1;
+                let to = self
+                    .dirs
+                    .exports
+                    .join(format!("{name}-{}-{}.png", now_secs(), self.exports));
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&to)
+                    .and_then(|mut o| {
+                        use std::io::Write;
+                        o.write_all(&png)
+                    })
+                    .map(|()| to)
+            }
+        };
+        let note = match written {
+            Ok(p) => format!("rendered {w}x{h} px PNG, saved to {}", p.display()),
+            Err(e) => format!("rendered {w}x{h} px PNG, could not write the file: {e}"),
+        };
+        ok(
+            id,
+            json!({"content":[
+                {"type":"image","data":base64::engine::general_purpose::STANDARD.encode(&png),"mimeType":"image/png"},
+                {"type":"text","text":note}
+            ],"isError":false}),
+        )
     }
 
     async fn forward(&mut self, id: &Value, req: &Value, tool: &str) -> Value {
