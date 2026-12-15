@@ -27,10 +27,28 @@ const MAX_REPLY: u64 = 80 * 1024 * 1024;
 
 /// The text `initialize` hands every client: how to work here.
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
-1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser.\n\
+1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to .whiteboard/boards/<name>.wb.json a moment after each one. Call wb_save before you end a task.\n\
-4. wb_export writes an SVG picture into .whiteboard/exports/. wb_load puts a saved board file back on a relay that lost it.";
+3. Changes are written to <data folder>/boards/<name>.wb.json a moment after each one (tool output gives the absolute path). Call wb_save before you end a task.\n\
+4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_load puts a saved board file back on a relay that lost it.\n\
+\n\
+Facts to know before you lay anything out:\n\
+- The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
+- Names and groups are 1 to 40 letters, digits, - or _. A group is only a tag and draws nothing: draw tier frames yourself (frame shapes). wb_diagram node text is up to 80 characters and 4 lines; wb_edit labels up to 200; delete up to 50 ids per op; up to 100 ops per wb_edit call.\n\
+- move is RELATIVE (dx, dy); `move_by` is the same op. undo must be the first op of a call.\n\
+- repoint takes a shape name, or {n, s, t} per end: s the side (0 top, 1 right, 2 bottom, 3 left), t 0-1 along that side. Give both ends as {n, s, t} to choose sides; with the same names it re-picks the sides after shapes moved.\n\
+- A failed call says `op N (name): reason` and changes nothing. The edit result lists `added`, `changed` and `removed`. The crosses_page_line lint is off unless set_board {lint_page_lines: true}.\n\
+\n\
+How to get a clean diagram with these tools:\n\
+1. Start from the page bounds above and leave the top free for frame titles.\n\
+2. Lay out columns by tier. Put each outside party in the column next to the tier it talks to, so an arrow crosses only the frames it connects.\n\
+3. Give a hub with many connections room: make it tall, stack its peers beside it with each peer level with a different t on the hub's facing side, then repoint each arrow with both ends given as {n, s, t}. This turns looping, merged lines into separate straight ones.\n\
+4. Do all the moves first, then repoint every arrow in one batch (a later move re-picks sides and undoes a repoint).\n\
+5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
+6. Draw an optional feature that touches many flows as an overlay, not as wiring: mark each affected flow's label with a symbol, show the overlay's parts as unconnected boxes with the same symbol and one legend line, and draw the full detail on a separate board.\n\
+7. Make labels readable: arrow labels at size S and bold, text one shade darker than the line, legend text the same size as the labels, short legend lines.\n\
+8. Check what the person will see: export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
+9. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
 
 // ---------------------------------------------------------------------------------------------
 // The store
@@ -96,6 +114,8 @@ impl Dirs {
     /// everything but itself. An existing `.gitignore` is the user's and is left alone.
     pub fn prepare(root: &Path) -> io::Result<Dirs> {
         make_dir(root, 0o755)?;
+        // Absolute, so every path the tools print can be opened from any folder.
+        let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let ignore = root.join(".gitignore");
         // Never overwrite one that is there (a symbolic link, even a dangling one, counts).
         if std::fs::symlink_metadata(&ignore).is_err() {
@@ -361,7 +381,7 @@ impl Relay {
         .await
         .map_err(|e| format!("down: {e}"))?;
         if st != 200 {
-            return Err(format!("status {st}"));
+            return Err(status_text(st, &b));
         }
         serde_json::from_slice(&b).map_err(|_| "bad answer".to_string())
     }
@@ -378,9 +398,20 @@ impl Relay {
         .await
         .map_err(|e| format!("down: {e}"))?;
         if st != 200 {
-            return Err(format!("status {st}"));
+            return Err(status_text(st, &b));
         }
         serde_json::from_slice(&b).map_err(|_| "bad answer".to_string())
+    }
+}
+
+/// "status 400" and, when the relay said why in a short plain answer, the reason.
+fn status_text(st: u16, body: &[u8]) -> String {
+    let why = String::from_utf8_lossy(body);
+    let why = why.trim();
+    if why.is_empty() || why.len() > 300 || why.starts_with('{') {
+        format!("status {st}")
+    } else {
+        format!("status {st}: {why}")
     }
 }
 
@@ -496,9 +527,9 @@ fn local_tools() -> Vec<Value> {
     vec![
         json!({"name":"wb_boards","description":"List the boards of this project's local whiteboard, and say which one is open.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
-        json!({"name":"wb_open","description":"Open a board you made before (by name). Loads it from its saved file if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
-        json!({"name":"wb_save","description":"Write the open board to .whiteboard/boards now. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"wb_load","description":"Put the saved file of a board back on the relay (a fresh copy under new keys) and open it. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
+        json!({"name":"wb_open","description":"Open a board you made before (by name). Always returns the link of the LIVE board; loads it from its saved file only if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
+        json!({"name":"wb_save","description":"Write the open board to its file under the data folder's boards/ now and return the absolute path. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
 
@@ -562,7 +593,14 @@ impl Bridge {
     }
 
     async fn sign_in(&mut self, name: &str, edit: String) -> Result<String, String> {
-        let secret = self.dirs.agent_secret(name).map_err(|e| e.to_string())?;
+        // One secret per copy of a board (the board's key is part of it): two copies of one
+        // name on a relay must never share a secret, or the relay cannot tell which one a
+        // call is for and names resolve against the wrong copy.
+        let base = self.dirs.agent_secret(name).map_err(|e| e.to_string())?;
+        let secret: String = keys::hash(&format!("wb-agent|{base}|{edit}"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         self.admit(&edit, &secret).await?;
         let link = self.link(&edit);
         self.cur = Some(Cur {
@@ -597,7 +635,7 @@ impl Bridge {
         write_private(&self.dirs.board_file(&name), &text).map_err(|e| e.to_string())?;
         self.changed = None;
         self.write_index();
-        Ok(format!(".whiteboard/boards/{name}.wb.json"))
+        Ok(self.dirs.board_file(&name).display().to_string())
     }
 
     fn write_index(&self) {
@@ -645,6 +683,17 @@ impl Bridge {
         Ok(link)
     }
 
+    /// The edit key of the board `name` if the relay still holds it (its key file names a board
+    /// the relay answers for).
+    async fn live_edit(&mut self, name: &str) -> Option<String> {
+        let edit = std::fs::read_to_string(self.dirs.key_file(name)).ok()?;
+        let edit = edit.trim().to_string();
+        self.local("/local/dump", &json!({"edit":edit}))
+            .await
+            .ok()
+            .map(|_| edit)
+    }
+
     async fn open(&mut self, name: &str) -> Result<String, String> {
         if !local::valid_board_name(name) {
             return Err("a board name is 1 to 40 letters, digits, - or _".into());
@@ -655,22 +704,21 @@ impl Bridge {
             }
         }
         // The relay's own copy first (it survives a restart); the file if it lost it.
-        if let Ok(edit) = std::fs::read_to_string(self.dirs.key_file(name)) {
-            let edit = edit.trim().to_string();
-            if self
-                .local("/local/dump", &json!({"edit":edit}))
-                .await
-                .is_ok()
-            {
-                return self.sign_in(name, edit).await;
-            }
+        if let Some(edit) = self.live_edit(name).await {
+            return self.sign_in(name, edit).await;
         }
-        self.load(name).await
+        self.load(name).await.map(|(l, _)| l)
     }
 
-    async fn load(&mut self, name: &str) -> Result<String, String> {
+    /// Put a board's file back on the relay. A board the relay still holds is NOT put back
+    /// again (that would make a second copy under a new link): its live link is returned.
+    /// Gives the link and whether it was the board already live.
+    async fn load(&mut self, name: &str) -> Result<(String, bool), String> {
         if !local::valid_board_name(name) {
             return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        if let Some(edit) = self.live_edit(name).await {
+            return self.sign_in(name, edit).await.map(|l| (l, true));
         }
         let file = self.dirs.board_file(name);
         let meta = std::fs::symlink_metadata(&file)
@@ -681,7 +729,7 @@ impl Bridge {
         let text =
             std::fs::read(&file).map_err(|_| format!("no board named {name}: use wb_create"))?;
         let doc: Value = serde_json::from_slice(&text).map_err(|_| "not a board file")?;
-        self.put(name, &doc).await
+        self.put(name, &doc).await.map(|l| (l, false))
     }
 
     /// Answer one line of the protocol. None: a notification, nothing goes back.
@@ -801,7 +849,13 @@ impl Bridge {
                     _ => String::new(),
                 };
                 let r = self.load(&n).await;
-                done(r.map(|l| format!("loaded and open: {l}")))
+                done(r.map(|(l, live)| {
+                    if live {
+                        format!("the board is already on the relay, so it was not loaded again; this is its live link, open: {l}")
+                    } else {
+                        format!("loaded and open: {l}")
+                    }
+                }))
             }
             Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
                 self.forward(id, req, t).await
@@ -837,20 +891,70 @@ impl Bridge {
         match tool {
             "wb_diagram" | "wb_import" | "wb_edit" => self.changed = Some(Instant::now()),
             "wb_export" => {
-                if let Some(svg) = res["result"]["content"][0]["text"].as_str() {
-                    self.exports += 1;
-                    let f = format!("{name}-{}-{}.svg", now_secs(), self.exports);
-                    let made = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(self.dirs.exports.join(&f))
-                        .and_then(|mut o| {
-                            use std::io::Write;
-                            o.write_all(svg.as_bytes())
-                        });
-                    if made.is_ok() {
-                        if let Some(a) = res["result"]["content"].as_array_mut() {
-                            a.push(json!({"type":"text","text":format!("written to .whiteboard/exports/{f}")}));
+                if let Some(svg) = res["result"]["content"][0]["text"]
+                    .as_str()
+                    .map(String::from)
+                {
+                    let args = req.pointer("/params/arguments");
+                    let inline = args
+                        .and_then(|a| a.get("inline"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let stable = args.and_then(|a| a.get("file")).and_then(Value::as_str);
+                    let written = match stable {
+                        Some(f) if !local::valid_board_name(f) => {
+                            return said(
+                                id,
+                                "file: 1 to 40 letters, digits, - or _ (no folder, no .svg)",
+                                true,
+                            )
+                        }
+                        // a stable name: the same file every time, replaced whole
+                        Some(f) => {
+                            let to = self.dirs.exports.join(format!("{f}.svg"));
+                            let tmp = to.with_extension(format!("tmp-{}", keys::random_key()));
+                            std::fs::write(&tmp, svg.as_bytes())
+                                .and_then(|()| std::fs::rename(&tmp, &to))
+                                .map(|()| to)
+                        }
+                        None => {
+                            self.exports += 1;
+                            let to = self.dirs.exports.join(format!(
+                                "{name}-{}-{}.svg",
+                                now_secs(),
+                                self.exports
+                            ));
+                            std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&to)
+                                .and_then(|mut o| {
+                                    use std::io::Write;
+                                    o.write_all(svg.as_bytes())
+                                })
+                                .map(|()| to)
+                        }
+                    };
+                    match written {
+                        Ok(path) => {
+                            let note = format!(
+                                "exported {} bytes of SVG to {}",
+                                svg.len(),
+                                path.display()
+                            );
+                            if inline {
+                                if let Some(a) = res["result"]["content"].as_array_mut() {
+                                    a.push(json!({"type":"text","text":note}));
+                                }
+                            } else {
+                                res["result"]["content"] = json!([{"type":"text","text":note}]);
+                            }
+                        }
+                        Err(e) => {
+                            // no file: the picture itself is still the answer
+                            if let Some(a) = res["result"]["content"].as_array_mut() {
+                                a.push(json!({"type":"text","text":format!("could not write the file: {e}")}));
+                            }
                         }
                     }
                 }

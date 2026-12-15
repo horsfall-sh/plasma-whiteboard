@@ -28,6 +28,42 @@ whiteboard".
 `wb_create`, `wb_open`, `wb_boards`, `wb_save` and `wb_load`, plus the usual drawing and
 export tools. Changes are saved a moment after you stop; `wb_save` saves at once.
 
+## Facts for an agent that draws
+
+- Page: x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). A shape
+  placed past it is refused with an error that names the shape and the bounds. `wb_read` gives `board.page`.
+- Limits: names and groups 1 to 40 letters, digits, `-` or `_`; `wb_diagram` node text 80 characters and 4
+  lines, edge label 80; `wb_edit` labels and `add_text` 200; `delete` up to 50 ids; up to 100 ops per
+  `wb_edit` call (a request may be up to 512 KiB); 40 nodes and 80 edges per `wb_diagram`. A group draws
+  nothing: draw tier frames as `frame` shapes.
+- A refused `wb_edit` changes nothing and says `op N (name): reason`. The result lists `added` (new),
+  `changed` (edited) and `removed`.
+- `move` is relative (`dx`, `dy`); `move_by` is the same op. `undo` is the first op of a call.
+- `repoint {id, from, to}`: each end is a shape name or `{n, s, t}` (side 0 top, 1 right, 2 bottom, 3 left;
+  `t` 0-1 along it). A shape added earlier in the same call can be named. Repoint after the moves: a later
+  move re-picks sides.
+- `wb_open` always returns the live board's link. `wb_load` of a board the relay still holds returns that
+  live link and makes no copy.
+- `wb_export` returns the file's absolute path and size; `inline: true` adds the SVG text; `file: NAME`
+  writes and replaces `exports/NAME.svg`.
+- The `crosses_page_line` lint is off; `set_board {lint_page_lines: true}` turns it on for a board.
+
+### How to get a clean diagram
+
+1. Start from the page bounds; leave the top free for frame titles.
+2. Lay out columns by tier; put each outside party beside the tier it talks to, so an arrow crosses only
+   the frames it connects.
+3. Give a hub with many connections room: make it tall, stack its peers beside it, each level with a
+   different `t` on the hub's facing side, then repoint every arrow with both ends as `{n, s, t}`.
+4. Do all the moves first, then repoint every arrow in one batch.
+5. Prune before styling: remove lines or fold low-value flows into box text.
+6. Draw an optional feature that touches many flows as an overlay: mark the affected labels with a symbol,
+   show its parts as unconnected boxes with the symbol and one legend line, and put the detail on a second
+   board.
+7. Readable labels: size S, bold, a shade darker than the line, legend at the same size, short legend lines.
+8. Look at what the person will see: export, and view the exact link you gave. Lint alone is not enough.
+9. Before sharing a link, confirm it is the live board.
+
 ## Where things are kept
 
 `.whiteboard/` in your project:
@@ -35,7 +71,7 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 | Folder | Holds |
 |---|---|
 | `boards/<name>.wb.json` | the board, in this project's own format. Reload it with `wb_load`. |
-| `exports/` | SVG exports |
+| `exports/` | SVG exports (the tools print the absolute path) |
 | `assets/` | reserved |
 | `secrets/` | keys, mode 0700, never shared |
 
