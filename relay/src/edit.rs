@@ -19,6 +19,50 @@ const INK: &str = look::INK;
 const LINE_W: f64 = look::LINE_W;
 const FAR: f64 = 4.0;
 
+/// The page an agent may draw on, as the board keeps it: x from `PAGE_X.0` to `PAGE_X.1`, y from
+/// `PAGE_Y.0` to `PAGE_Y.1` (the centre page is x 0 to 1, y 0 to 0.5625).
+pub const PAGE_X: (f64, f64) = (-1.0, 2.0);
+pub const PAGE_Y: (f64, f64) = (-0.5625, 1.125);
+
+/// The words that name the page bounds, for an error and for the tool descriptions.
+pub fn page_words() -> String {
+    format!("x {}..{}, y {}..{}", PAGE_X.0, PAGE_X.1, PAGE_Y.0, PAGE_Y.1)
+}
+
+/// Refuse a frame that lies past the page. The board would clamp it silently and flatten a shape
+/// to no size, so say which item and where the page ends. `frames` are `s` frames.
+pub fn check_bounds(frames: &[Value]) -> Result<(), String> {
+    const EPS: f64 = 1e-6;
+    for f in frames {
+        let p = pts(f);
+        let who = f
+            .pointer("/sh/n")
+            .and_then(Value::as_str)
+            .or_else(|| f.pointer("/sh/rf").and_then(Value::as_str))
+            .or_else(|| f.get("id").and_then(Value::as_str))
+            .unwrap_or("item");
+        let mut x = (f64::MAX, f64::MIN);
+        let mut y = (f64::MAX, f64::MIN);
+        for q in p.chunks(3) {
+            if let [px, py, _] = q {
+                x = (x.0.min(*px), x.1.max(*px));
+                y = (y.0.min(*py), y.1.max(*py));
+            }
+        }
+        if x.0 < PAGE_X.0 - EPS
+            || x.1 > PAGE_X.1 + EPS
+            || y.0 < PAGE_Y.0 - EPS
+            || y.1 > PAGE_Y.1 + EPS
+        {
+            return Err(format!(
+                "{who}: x {:.3}..{:.3}, y {:.3}..{:.3} is past the page ({}); nothing was changed. Move it inside the page",
+                x.0, x.1, y.0, y.1, page_words()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One live item of the agent's own layer: its id and stored JSON.
 pub struct Item {
     pub id: String,
@@ -166,6 +210,9 @@ struct Ctx {
     orders: Vec<(Vec<usize>, String)>,
     /// The board's auto-contrast setting: a fill or opacity change stores a label colour.
     auto: bool,
+    /// Arrow ends whose position along their side a `repoint` of this call fixed:
+    /// (arrow item, end `a` or `b`, t).
+    pins: Vec<(usize, char, f64)>,
 }
 
 impl Ctx {
@@ -296,6 +343,49 @@ fn heads_of(o: &Value) -> Result<Option<&str>, String> {
     }
 }
 
+/// One end of a `repoint`: `key` is a shape name or `{n, s, t}`. Gives the shape name, the side
+/// and the position along it, when they were asked for.
+#[allow(clippy::type_complexity)]
+fn end_spec(
+    o: &Value,
+    key: &str,
+    current: Option<String>,
+) -> Result<(String, Option<u8>, Option<f64>), String> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok((current.ok_or(format!("{key}: needed"))?, None, None)),
+        Some(Value::String(n)) => Ok((n.clone(), None, None)),
+        Some(Value::Object(m)) => {
+            if let Some(k) = m.keys().find(|k| !matches!(k.as_str(), "n" | "s" | "t")) {
+                return Err(format!("{key}: {k} is not a key of an end; use n, s, t"));
+            }
+            let n = match m.get("n") {
+                None | Some(Value::Null) => current.ok_or(format!("{key}.n: needed"))?,
+                Some(Value::String(n)) => n.clone(),
+                _ => return Err(format!("{key}.n: a shape name")),
+            };
+            let s = match m.get("s") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .filter(|s| *s <= 3)
+                        .ok_or(format!("{key}.s: 0 top, 1 right, 2 bottom, 3 left"))?
+                        as u8,
+                ),
+            };
+            let t = match m.get("t") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_f64()
+                        .filter(|t| (0.0..=1.0).contains(t))
+                        .ok_or(format!("{key}.t: a number from 0 to 1 along the side"))?,
+                ),
+            };
+            Ok((n, s, t))
+        }
+        _ => Err(format!("{key}: a shape name or {{n, s, t}}")),
+    }
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
@@ -366,7 +456,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             }
             c.orders.push((is, to.to_string()));
         }
-        "move" => {
+        "move" | "move_by" => {
             let (dx, dy) = (num(o, "dx")?.unwrap_or(0.0), num(o, "dy")?.unwrap_or(0.0));
             for id in ids_of(o)? {
                 let i = c.find(&id)?;
@@ -416,24 +506,24 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                     .and_then(Value::as_str)
                     .map(String::from)
             };
-            let from = o
-                .get("from")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .or_else(|| cur(&c.es[i].v, "a"))
-                .ok_or("from: needed")?;
-            let to = o
-                .get("to")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .or_else(|| cur(&c.es[i].v, "b"))
-                .ok_or("to: needed")?;
+            // each end: a shape name, or {n, s?, t?} (n a shape name, s the side 0 top, 1 right,
+            // 2 bottom, 3 left, t 0-1 along that side); names resolve in op order, so a shape
+            // added earlier in the same call can be named
+            let (from, fs, ft) = end_spec(o, "from", cur(&c.es[i].v, "a"))?;
+            let (to, ts, tt) = end_spec(o, "to", cur(&c.es[i].v, "b"))?;
             let (a, b) = (c.shape(&from)?, c.shape(&to)?);
             let (va, vb) = (c.es[a].v.clone(), c.es[b].v.clone());
             let (sa, sb) = auto_sides(&va, &vb);
+            let (sa, sb) = (fs.unwrap_or(sa), ts.unwrap_or(sb));
             let sh = &mut c.edit(i)["sh"];
-            sh["a"] = json!({"n":node(&va),"s":sa,"t":0.5});
-            sh["b"] = json!({"n":node(&vb),"s":sb,"t":0.5});
+            sh["a"] = json!({"n":node(&va),"s":sa,"t":ft.unwrap_or(0.5)});
+            sh["b"] = json!({"n":node(&vb),"s":sb,"t":tt.unwrap_or(0.5)});
+            if let Some(t) = ft {
+                c.pins.push((i, 'a', t));
+            }
+            if let Some(t) = tt {
+                c.pins.push((i, 'b', t));
+            }
         }
         "copy" => {
             let i = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
@@ -500,9 +590,10 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 _ => return Err("set_text: only shapes, arrows and text items".into()),
             }
         }
+        "undo" => return Err("undo: only as the FIRST op of a call".into()),
         _ => {
             return Err(format!(
-                "op: unknown {op:?}; add_shape add_text add_line set_style set_text move resize repoint copy delete undo"
+                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize repoint copy delete order set_board undo (undo only as the first op)"
             ))
         }
     }
@@ -552,7 +643,15 @@ fn reroute(c: &mut Ctx) {
             look::along_side(e.b.1, pa),
         ));
     }
-    let ts = look::spread(&sp);
+    let mut ts = look::spread(&sp);
+    // a position a `repoint` of this call asked for beats the automatic spread
+    for (k, e) in ends.iter().enumerate() {
+        for (i, end, t) in &c.pins {
+            if *i == e.i {
+                ts[2 * k + usize::from(*end == 'b')] = *t;
+            }
+        }
+    }
     for (k, e) in ends.iter().enumerate() {
         let i = e.i;
         let (a, b) = (&e.a, &e.b);
@@ -791,6 +890,7 @@ pub fn plan(
         routes: Vec::new(),
         orders: Vec::new(),
         auto,
+        pins: Vec::new(),
     };
     // the stack, as the board draws it: an edited item sits at its `z`, not at its new seq
     let key = |e: &E| {
@@ -800,7 +900,7 @@ pub fn plan(
             .unwrap_or(u64::MAX)
     };
     c.es.sort_by_key(key);
-    let undoing = ops.len() == 1 && ops[0].get("op").and_then(Value::as_str) == Some("undo");
+    let undoing = ops[0].get("op").and_then(Value::as_str) == Some("undo");
     if undoing {
         if last.added.is_empty() && last.removed.is_empty() {
             return Err("undo: nothing of yours to undo".into());
@@ -827,16 +927,21 @@ pub fn plan(
                 c.push(v);
             }
         }
-    } else {
-        for (n, o) in ops.iter().enumerate() {
-            one(&mut c, o).map_err(|e| format!("op {}: {e}", n + 1))?;
-        }
+    }
+    // an `undo` first, then any further ops of the same call on what is left
+    for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
+        let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
+        one(&mut c, o).map_err(|e| format!("op {} ({name}): {e}", n + 1))?;
+    }
+    if ops.len() > usize::from(undoing) {
         reroute(&mut c);
         apply_orders(&mut c);
     }
     let mut undo = Vec::new();
     let mut frames = Vec::new();
     let mut now = Last::default();
+    // how many leading frames are changed items (the rest are new): see `said` below
+    let mut is_new: Vec<bool> = Vec::new();
     for e in &c.es {
         let make = |e: &E| {
             let v = &e.v;
@@ -878,11 +983,13 @@ pub fn plan(
                 f["id"] = json!(id);
                 now.added.push(id);
                 frames.push(f);
+                is_new.push(false);
             }
             (None, false, _) => {
                 now.added
                     .push(e.v["id"].as_str().unwrap_or_default().to_string());
                 frames.push(make(e));
+                is_new.push(true);
             }
             _ => {}
         }
@@ -893,17 +1000,23 @@ pub fn plan(
     if frames.len() + undo.len() > crate::room::MAX_BATCH {
         return Err("too many changes in one call; send fewer".into());
     }
-    // The agent is told stable ids: the reference of what it made or changed.
-    let refs: Vec<String> = frames
-        .iter()
-        .map(|f| reported(&json!({"id":f["id"],"sh":f["sh"]})).to_string())
-        .collect();
+    check_bounds(&frames)?;
+    // The agent is told stable ids: the reference of what it made, and of what it changed.
+    let refs_of = |new: bool| -> Vec<String> {
+        frames
+            .iter()
+            .zip(&is_new)
+            .filter(|(_, n)| **n == new)
+            .map(|(f, _)| reported(&json!({"id":f["id"],"sh":f["sh"]})).to_string())
+            .collect()
+    };
+    let (added, changed) = (refs_of(true), refs_of(false));
     let gone: Vec<&str> =
         c.es.iter()
             .filter(|e| e.dead && e.orig.is_some())
             .map(|e| reported(&e.v))
             .collect();
-    let said = json!({"added":refs,"removed":gone});
+    let said = json!({"added":added,"changed":changed,"removed":gone});
     Ok(Plan {
         undo,
         frames,
@@ -1120,7 +1233,7 @@ mod tests {
         ]))
         .err()
         .unwrap_or_default();
-        assert!(e.starts_with("op 2:"), "{e}");
+        assert!(e.starts_with("op 2 (delete):"), "{e}");
     }
 
     #[test]
@@ -1220,5 +1333,189 @@ mod tests {
             "{:?}",
             p.frames
         );
+    }
+
+    // ---- batch 1 field fixes ----
+
+    fn frames_named(p: &Plan, n: &str) -> Value {
+        p.frames
+            .iter()
+            .find(|f| f.pointer("/sh/n").and_then(Value::as_str) == Some(n))
+            .cloned()
+            .unwrap_or_else(|| panic!("no frame {n}"))
+    }
+
+    #[test]
+    fn a_shape_past_the_page_is_refused_naming_it_and_the_bounds_never_flattened() {
+        let e = run(json!([{"op":"add_shape","name":"wide","x":1.9,"y":0.2,"w":0.3,"h":0.1}]))
+            .err()
+            .unwrap();
+        assert!(e.starts_with("wide:"), "{e}");
+        assert!(
+            e.contains("x -1..2") && e.contains("y -0.5625..1.125"),
+            "{e}"
+        );
+        // a move off the page is refused the same way, and one inside is fine
+        let e = run(json!([{"op":"move","id":"a1","dx":5.0}]))
+            .err()
+            .unwrap();
+        assert!(
+            e.contains("past the page") || e.contains("between -4 and 4"),
+            "{e}"
+        );
+        let e = run(json!([{"op":"move","id":"a1","dy":-2.0}]))
+            .err()
+            .unwrap();
+        assert!(e.contains("past the page"), "{e}");
+        assert!(run(
+            json!([{"op":"add_shape","name":"ok","x":-1.0,"y":-0.5625,"w":3.0,"h":1.6875}])
+        )
+        .is_ok());
+        // what is accepted never has no size
+        for f in run(json!([{"op":"add_shape","name":"ok2","x":1.8,"y":1.0,"w":0.2,"h":0.125}]))
+            .unwrap()
+            .frames
+        {
+            let p = pts(&f);
+            assert!(p[3] > p[0] && p[4] > p[1]);
+        }
+    }
+
+    #[test]
+    fn a_refused_op_names_its_number_and_its_name() {
+        let e = run(json!([
+            {"op":"add_shape","name":"n1","x":0.4,"y":0.4},
+            {"op":"set_text","id":"nope","text":"x"}
+        ]))
+        .err()
+        .unwrap();
+        assert!(e.starts_with("op 2 (set_text): nope:"), "{e}");
+        let e = run(json!([{"op":"frobnicate"}])).err().unwrap();
+        assert!(
+            e.contains("op 1 (frobnicate)") && e.contains("move_by"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_result_splits_added_from_changed() {
+        let p = run(json!([
+            {"op":"move","id":"a1","dx":0.1},
+            {"op":"add_shape","name":"fresh","x":0.5,"y":0.5}
+        ]))
+        .unwrap();
+        let added: Vec<&str> = p.said["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let changed: Vec<&str> = p.said["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(added.len(), 1, "{}", p.said);
+        assert_eq!(changed, vec!["a1"], "{}", p.said);
+        assert!(!added.contains(&"a1"));
+    }
+
+    #[test]
+    fn move_by_is_the_relative_move_under_a_plainer_name() {
+        let a = run(json!([{"op":"move","id":"a1","dx":0.1,"dy":0.05}])).unwrap();
+        let b = run(json!([{"op":"move_by","id":"a1","dx":0.1,"dy":0.05}])).unwrap();
+        assert_eq!(a.frames[0]["pts"], b.frames[0]["pts"]);
+    }
+
+    #[test]
+    fn undo_is_taken_as_the_first_op_and_refused_with_a_reason_elsewhere() {
+        let last = Last {
+            added: vec![],
+            removed: vec![mine()[0].json.clone()],
+        };
+        // first: it runs, then the rest runs on the result
+        let p = plan(
+            &[],
+            &json!([{"op":"undo"},{"op":"add_shape","name":"after","x":0.5,"y":0.5}]),
+            "n",
+            &last,
+            true,
+        )
+        .unwrap();
+        let names: Vec<&str> = p
+            .frames
+            .iter()
+            .filter_map(|f| f.pointer("/sh/n").and_then(Value::as_str))
+            .collect();
+        assert!(
+            names.contains(&"mine") && names.contains(&"after"),
+            "{names:?}"
+        );
+        let e = run(json!([{"op":"move","id":"a1","dx":0.1},{"op":"undo"}]))
+            .err()
+            .unwrap();
+        assert!(e.contains("op 2 (undo)") && e.contains("FIRST"), "{e}");
+    }
+
+    #[test]
+    fn repoint_takes_a_side_and_position_and_names_a_shape_made_in_the_same_call() {
+        let p = run(json!([
+            {"op":"add_shape","name":"left","x":0.0,"y":0.4,"w":0.2,"h":0.3},
+            {"op":"add_shape","name":"right","x":0.6,"y":0.4,"w":0.2,"h":0.3},
+            {"op":"add_shape","name":"other","x":0.3,"y":0.8,"w":0.2,"h":0.1},
+            {"op":"add_line","from":"left","to":"right"},
+        ]))
+        .unwrap();
+        // a second call: the arrow exists now; point it to the shape made in THIS call
+        let items: Vec<Item> = p
+            .frames
+            .iter()
+            .map(|f| Item {
+                id: f["id"].as_str().unwrap().into(),
+                json: f.to_string(),
+            })
+            .collect();
+        let line_id = p
+            .frames
+            .iter()
+            .find(|f| f.pointer("/sh/k") == Some(&json!("line")))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let q = plan(
+            &items,
+            &json!([
+                {"op":"add_shape","name":"fresh","x":0.6,"y":0.1,"w":0.2,"h":0.1},
+                {"op":"repoint","id":line_id,"from":{"n":"left","s":2,"t":0.25},"to":{"n":"fresh","s":3,"t":0.75}}
+            ]),
+            "m",
+            &Last::default(),
+            true,
+        )
+        .unwrap();
+        let l = q
+            .frames
+            .iter()
+            .find(|f| f.pointer("/sh/k") == Some(&json!("line")))
+            .unwrap();
+        assert_eq!(l["sh"]["b"]["n"], "fresh", "{l}");
+        assert_eq!(l["sh"]["b"]["s"], 3);
+        assert_eq!(l["sh"]["a"]["s"], 2);
+        assert_eq!(l["sh"]["a"]["t"], 0.25);
+        assert_eq!(l["sh"]["b"]["t"], 0.75);
+        let _ = frames_named(&q, "fresh");
+        // a bad end says which key
+        let e = plan(
+            &items,
+            &json!([{"op":"repoint","id":line_id,"to":{"n":"left","s":9}}]),
+            "m",
+            &Last::default(),
+            true,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("to.s"), "{e}");
     }
 }
