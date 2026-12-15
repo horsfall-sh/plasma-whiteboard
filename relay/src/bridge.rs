@@ -36,14 +36,14 @@ Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
 - Names and groups are 1 to 40 letters, digits, - or _. A group is only a tag and draws nothing: draw tier frames yourself (frame shapes). wb_diagram node text is up to 80 characters and 4 lines; wb_edit labels up to 200; delete up to 50 ids per op; up to 100 ops per wb_edit call.\n\
 - move is RELATIVE (dx, dy); `move_by` is the same op. undo must be the first op of a call.\n\
-- repoint takes a shape name, or {n, s, t} per end: s the side (0 top, 1 right, 2 bottom, 3 left), t 0-1 along that side. Give both ends as {n, s, t} to choose sides; with the same names it re-picks the sides after shapes moved.\n\
+- repoint and add_line take a shape name, or {n, s, t} per end: s the side (0 top, 1 right, 2 bottom, 3 left), t 0-1 along that side. An end you give s or t for is pinned and keeps them through moves and resizes; a plain name is free, and arrows re-pick free sides on their own when a shape moves. reroute {ids | all, unpin?} re-picks and re-routes on demand. The label_max_width style lets a label widen along a long level run.\n\
 - A failed call says `op N (name): reason` and changes nothing. The edit result lists `added`, `changed` and `removed`. The crosses_page_line lint is off unless set_board {lint_page_lines: true}.\n\
 \n\
 How to get a clean diagram with these tools:\n\
 1. Start from the page bounds above and leave the top free for frame titles.\n\
 2. Lay out columns by tier. Put each outside party in the column next to the tier it talks to, so an arrow crosses only the frames it connects.\n\
 3. Give a hub with many connections room: make it tall, stack its peers beside it with each peer level with a different t on the hub's facing side, then repoint each arrow with both ends given as {n, s, t}. This turns looping, merged lines into separate straight ones.\n\
-4. Do all the moves first, then repoint every arrow in one batch (a later move re-picks sides and undoes a repoint).\n\
+4. Move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
 5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
 6. Draw an optional feature that touches many flows as an overlay, not as wiring: mark each affected flow's label with a symbol, show the overlay's parts as unconnected boxes with the same symbol and one legend line, and draw the full detail on a separate board.\n\
 7. Make labels readable: arrow labels at size S and bold, text one shade darker than the line, legend text the same size as the labels, short legend lines.\n\

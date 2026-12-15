@@ -40,8 +40,15 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
   `changed` (edited) and `removed`.
 - `move` is relative (`dx`, `dy`); `move_by` is the same op. `undo` is the first op of a call.
 - `repoint {id, from, to}`: each end is a shape name or `{n, s, t}` (side 0 top, 1 right, 2 bottom, 3 left;
-  `t` 0-1 along it). A shape added earlier in the same call can be named. Repoint after the moves: a later
-  move re-picks sides.
+  `t` 0-1 along it). A shape added earlier in the same call can be named. An end given `s` or `t` is pinned
+  and survives later moves and resizes; a plain name is free and re-picks its side when a shape moves.
+  `add_line` takes the same per-end form. `reroute {ids | all, unpin?}` re-picks sides and re-routes.
+  Arrows sharing a side fan out in the order of their far ends; parallel elbow runs keep a gap.
+- Style `label_max_width` (0.05-3, share of board width) lets an arrow label widen along a long level
+  run before it wraps. `avoid` (default on) keeps elbow and curve routes off shapes. With auto-contrast
+  on, an arrow label is its stroke colour darkened to 4.5:1.
+- The saved `.wb.json` also lists each arrow's resolved `{id, from, to}` as `{n, s, t, pinned}`
+  (`pinned` 0 free, 1 side, 2 side and position); it is derived and ignored on load.
 - `wb_open` always returns the live board's link. `wb_load` of a board the relay still holds returns that
   live link and makes no copy.
 - `wb_export` returns the file's absolute path and size; `inline: true` adds the SVG text; `file: NAME`
@@ -54,8 +61,8 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 2. Lay out columns by tier; put each outside party beside the tier it talks to, so an arrow crosses only
    the frames it connects.
 3. Give a hub with many connections room: make it tall, stack its peers beside it, each level with a
-   different `t` on the hub's facing side, then repoint every arrow with both ends as `{n, s, t}`.
-4. Do all the moves first, then repoint every arrow in one batch.
+   different `t` on the hub's facing side, then give each arrow both ends as `{n, s, t}` (pinned).
+4. Move shapes freely; free ends follow, pinned ends stay. `reroute` re-picks all after a big rearrangement.
 5. Prune before styling: remove lines or fold low-value flows into box text.
 6. Draw an optional feature that touches many flows as an overlay: mark the affected labels with a symbol,
    show its parts as unconnected boxes with the symbol and one legend line, and put the detail on a second

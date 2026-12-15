@@ -84,6 +84,10 @@ under a new `id`, sent together in one `x`.
   side `s` 0 to 3 of shape `n`, and `t` 0 to 1 along that side, so it stays on the same spot of the
   shape however the shape moves or resizes. The two ends never name the same shape. An end whose
   shape is gone, or on a hidden layer, falls back to its drawn point.
+  An attached end may carry `"p"`: 1 pins its side, 2 pins side and `t`; absent means free, and a
+  free end's side is re-picked when a shape moves. A line may carry `"lw"` (0.05 to 3): the widest
+  its label may grow, as a share of the board width. Both are optional. The board file adds a derived
+  top-level `"arrows"` list, `{id, from, to}` with `{n, s, t, pinned}` per end, ignored on load.
 - **Label and look (shapes and arrows):** the text of a shape or an arrow is part of it, so it
   moves, resizes and restyles with it. A shape's label is centred in the area inside its outline
   (an ellipse about 0.7 of its width, a cylinder below its top cap, a triangle its lower part), a

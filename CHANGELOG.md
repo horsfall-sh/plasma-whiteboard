@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (A-270, batch 2: line quality)
+
+- Arrow ends re-pick their sides when a shape moves or resizes, unless pinned (a side or `t` given on
+  `repoint`/`add_line`, or an end dragged in the page). New `reroute {ids | all, unpin?}` op.
+- Arrows sharing a side fan out in the order of their far ends; parallel elbow runs keep a gap.
+- `avoid` is a hard constraint for elbow and curve routes.
+- Style `label_max_width`; arrow label colour darkened from the stroke under auto-contrast.
+- Wire: optional `p` on a line end (1 side pinned, 2 side and `t`), optional `lw` on a line. The saved
+  board file adds a derived `arrows` list. Old boards load unchanged.
+
 ## v0.5.10 (A-268, licence change)
 
 - **Licence: AGPL-3.0-only.** From this release the whiteboard is under the GNU Affero General Public

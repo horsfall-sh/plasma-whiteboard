@@ -59,6 +59,16 @@ pub fn to_json(l: &Loaded) -> Value {
             "pts": r.pts, "txt": r.txt, "sh": r.sh, "state": r.state, "sheet": r.sheet,
         })).collect::<Vec<_>>(),
     });
+    // each live arrow's resolved ends, for anything that reads the file without the page's
+    // router; written only when there are arrows, and ignored on load (the strokes hold it all)
+    let arrows: Vec<Value> = strokes
+        .iter()
+        .filter(|r| r.state == 0)
+        .filter_map(|r| arrow_ends(r))
+        .collect();
+    if !arrows.is_empty() {
+        doc["arrows"] = Value::Array(arrows);
+    }
     // board settings are written only when there are some, so an old file reads back unchanged
     if !l.settings.is_empty() {
         doc["settings"] = l
@@ -69,6 +79,26 @@ pub fn to_json(l: &Loaded) -> Value {
             .into();
     }
     doc
+}
+
+/// One arrow's ends as the router resolved them: `{id, from: {n, s, t, pinned}, to: {...}}`.
+/// `pinned` is 0 (free), 1 (side fixed) or 2 (side and position fixed). None for anything that
+/// is not an arrow with two attached ends.
+fn arrow_ends(r: &StrokeRow) -> Option<Value> {
+    let sh: Value = serde_json::from_str(r.sh.as_deref()?).ok()?;
+    if sh.get("k")? != "line" {
+        return None;
+    }
+    let end = |k: &str| -> Option<Value> {
+        let e = sh.get(k)?;
+        Some(json!({
+            "n": e.get("n")?,
+            "s": e.get("s")?,
+            "t": e.get("t")?,
+            "pinned": e.get("p").and_then(Value::as_u64).unwrap_or(0),
+        }))
+    };
+    Some(json!({"id": r.id, "from": end("a")?, "to": end("b")?}))
 }
 
 /// Read a document written by [`to_json`]. Err: what is wrong with it.
@@ -235,6 +265,41 @@ mod tests {
         let back = from_json(&j).unwrap();
         assert_eq!(to_json(&back), j);
         assert_eq!(to_json(&back).to_string(), j.to_string());
+    }
+
+    #[test]
+    fn the_file_lists_each_arrows_resolved_sides_and_an_old_file_still_loads() {
+        let mut l = sample();
+        l.strokes.push(StrokeRow {
+            seq: 3,
+            id: "ar".into(),
+            layer: 1,
+            color: "#000000".into(),
+            width: 0.004,
+            pts: "[0.1,0.1,0.5,0.5,0.5,0.5]".into(),
+            txt: None,
+            sh: Some(
+                r#"{"k":"line","h":"end","a":{"n":"x","s":1,"t":0.25,"p":2},"b":{"n":"y","s":3,"t":0.5}}"#
+                    .into(),
+            ),
+            state: 0,
+            sheet: 0,
+        });
+        let j = to_json(&l);
+        assert_eq!(
+            j["arrows"],
+            json!([{"id":"ar",
+                "from":{"n":"x","s":1,"t":0.25,"pinned":2},
+                "to":{"n":"y","s":3,"t":0.5,"pinned":0}}])
+        );
+        // it is derived: loading ignores it, and the board writes it again the same
+        let back = from_json(&j).unwrap();
+        assert_eq!(to_json(&back), j);
+        // a file with no arrows has no list, and one from before it existed loads as it did
+        assert!(to_json(&sample()).get("arrows").is_none());
+        let mut old = j.clone();
+        old.as_object_mut().unwrap().remove("arrows");
+        assert!(from_json(&old).is_ok());
     }
 
     #[test]
