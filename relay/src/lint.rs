@@ -7,6 +7,12 @@
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
+//! - `parallel_segments`: two arrows that run side by side closer than a lane gap for a good
+//!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
+//!   `run` its length and `gap` the distance, in board px at 1000 px wide).
+//! - `shared_anchor`: two arrows on the same attachment point of a shape (`shape`, `side`).
+//! - `crossings`: one entry, no `id`, when arrows cross each other: how many (`count`) and
+//!   the first pairs (`pairs`). Crossings are not always faults; this is for counting.
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
@@ -47,7 +53,10 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     .iter()
                     .map(|w| match w.strip_prefix("line ") {
                         Some(l) => format!("line {}", names.get(l).map_or(l, String::as_str)),
-                        None => w.clone(),
+                        None => match w.strip_prefix("label ") {
+                            Some(l) => format!("label {}", names.get(l).map_or(l, String::as_str)),
+                            None => w.clone(),
+                        },
                     })
                     .collect();
                 out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":with}));
@@ -91,6 +100,106 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         }
     }
     out.truncate(max);
+    out.extend(line_lints(&its, &scene, &names));
+    out
+}
+
+/// A segment's direction and length.
+fn dir(a: (f64, f64), b: (f64, f64)) -> ((f64, f64), f64) {
+    let l = (b.0 - a.0).hypot(b.1 - a.1);
+    (if l > 0.0 { ((b.0 - a.0) / l, (b.1 - a.1) / l) } else { (0.0, 0.0) }, l)
+}
+
+/// The length two parallel-ish segments run side by side, and the distance between them, when it
+/// is under `near`: they must point the same way (or opposite) within about a degree.
+fn side_by_side(p: &[(f64, f64)], q: &[(f64, f64)], near: f64) -> Option<(f64, f64)> {
+    let (d1, l1) = dir(p[0], p[1]);
+    let (d2, l2) = dir(q[0], q[1]);
+    if l1 <= 0.0 || l2 <= 0.0 || (d1.0 * d2.1 - d1.1 * d2.0).abs() > 0.02 {
+        return None;
+    }
+    // distance of q's start from p's line, and the overlap along p's direction
+    let off = ((q[0].0 - p[0].0) * -d1.1 + (q[0].1 - p[0].1) * d1.0).abs();
+    let along = |pt: (f64, f64)| (pt.0 - p[0].0) * d1.0 + (pt.1 - p[0].1) * d1.1;
+    let (a, b) = (along(q[0]), along(q[1]));
+    let run = a.max(b).min(l1) - a.min(b).max(0.0);
+    (off <= near && run > 0.0).then_some((run, off))
+}
+
+/// Where segments `p` and `q` cross strictly inside both (a shared end is not a crossing).
+fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
+    let (r, s) = ((p[1].0 - p[0].0, p[1].1 - p[0].1), (q[1].0 - q[0].0, q[1].1 - q[0].1));
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den.abs() < 1e-9 {
+        return false;
+    }
+    let w = (q[0].0 - p[0].0, q[0].1 - p[0].1);
+    let (t, u) = ((w.0 * s.1 - w.1 * s.0) / den, (w.0 * r.1 - w.1 * r.0) / den);
+    let e = 0.002;
+    t > e && t < 1.0 - e && u > e && u < 1.0 - e
+}
+
+/// The lints that compare arrows with each other.
+fn line_lints(
+    its: &[Item],
+    scene: &Scene,
+    names: &std::collections::HashMap<String, String>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let lines: Vec<(&Item, Vec<(f64, f64)>)> = its
+        .iter()
+        .filter(|i| matches!(i.sh, Some(Shape::Line { .. })))
+        .filter_map(|i| scene.seg(&i.id).map(|s| (i, s.route(BW))))
+        .collect();
+    let name = |i: &Item| names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
+    let near = 0.006 * BW;
+    let min_run = 0.03 * BW;
+    let mut count = 0;
+    let mut pairs = Vec::new();
+    for (x, (a, ra)) in lines.iter().enumerate() {
+        for (b, rb) in lines.iter().skip(x + 1) {
+            // the same attachment point: one fault, instead of two runs on top of each other
+            let mut shared = false;
+            if let (Some(Shape::Line { a: a1, b: b1, .. }), Some(Shape::Line { a: a2, b: b2, .. })) =
+                (&a.sh, &b.sh)
+            {
+                for e1 in [a1, b1].into_iter().flatten() {
+                    for e2 in [a2, b2].into_iter().flatten() {
+                        if e1.n == e2.n && e1.s == e2.s && (e1.t - e2.t).abs() < 0.02 {
+                            shared = true;
+                            out.push(json!({"lint":"shared_anchor","id":name(a),"with":name(b),
+                                "shape":e1.n,"side":e1.s}));
+                        }
+                    }
+                }
+            }
+            let mut best: Option<(f64, f64)> = None;
+            for p in ra.windows(2) {
+                for q in rb.windows(2) {
+                    if !shared {
+                        if let Some((run, gap)) = side_by_side(p, q, near) {
+                            if run >= min_run && best.is_none_or(|b| run > b.0) {
+                                best = Some((run, gap));
+                            }
+                        }
+                    }
+                    if crosses(p, q) {
+                        count += 1;
+                        if pairs.len() < 10 && !pairs.contains(&(name(a), name(b))) {
+                            pairs.push((name(a), name(b)));
+                        }
+                    }
+                }
+            }
+            if let Some((run, gap)) = best {
+                out.push(json!({"lint":"parallel_segments","id":name(a),"with":name(b),
+                    "run":run.round(),"gap":(gap * 10.0).round() / 10.0}));
+            }
+        }
+    }
+    if count > 0 {
+        out.push(json!({"lint":"crossings","count":count,"pairs":pairs}));
+    }
     out
 }
 
@@ -145,5 +254,43 @@ mod tests {
         for want in ["text_overflow", "arrow_crosses_shape", "crosses_page_line"] {
             assert!(k.iter().any(|x| x == want), "{want} in {k:?}");
         }
+    }
+
+    /// Item 14: merged runs, shared attachment points, crossings and labels on other labels.
+    #[test]
+    fn parallel_runs_shared_anchors_crossings_and_label_on_label_are_found() {
+        // two arrows on one shape's right side at the same point, going to two shapes
+        let items = vec![
+            shape("a", "a", "rect", [0.1, 0.30, 0.25, 0.40], None),
+            shape("b", "b", "rect", [0.6, 0.30, 0.75, 0.38], None),
+            shape("c", "c", "rect", [0.6, 0.44, 0.75, 0.52], None),
+            arrow("l1", "a", "b", [0.25, 0.35, 0.6, 0.34], ""),
+            arrow("l2", "a", "c", [0.25, 0.35, 0.6, 0.48], ""),
+        ];
+        let f = lint(&items, 50);
+        let shared = f.iter().find(|x| x["lint"] == "shared_anchor").expect("shared anchor");
+        assert_eq!(shared["shape"], "a");
+        // two free arrows side by side, 4 px apart, 200 px long: one line that splits
+        let free = |id: &str, y: f64| {
+            json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":0.003,
+                "pts":[0.1,y,0.5,0.4,y,0.5],"sh":{"k":"line","h":"end"}})
+        };
+        let f = lint(&[free("p", 0.30), free("q", 0.304)], 50);
+        let par = f.iter().find(|x| x["lint"] == "parallel_segments").expect("parallel");
+        assert!(par["run"].as_f64().unwrap() > 250.0 && par["gap"].as_f64().unwrap() < 5.0, "{par}");
+        // far apart is fine; a short overlap is fine
+        assert!(lint(&[free("p", 0.30), free("q", 0.34)], 50).is_empty());
+        // a crossing is counted once, with the pair
+        let x = json!({"id":"x","l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.2,0.1,0.5,0.3,0.5,0.5],"sh":{"k":"line","h":"end"}});
+        let y = json!({"id":"y","l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.2,0.5,0.5,0.3,0.1,0.5],"sh":{"k":"line","h":"end"}});
+        let f = lint(&[x, y], 50);
+        let c = f.iter().find(|x| x["lint"] == "crossings").expect("crossings");
+        assert_eq!(c["count"], 1);
+        assert_eq!(c["pairs"][0], json!(["x", "y"]));
+        // two labels on one corridor are told apart: the second keeps off the first
+        let a = json!({"id":"m","l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.1,0.3,0.5,0.5,0.3,0.5],"sh":{"k":"line","h":"end","l":"calls"}});
+        let b = json!({"id":"n","l":1,"q":3,"c":"#1f2937","w":0.003,"pts":[0.1,0.3,0.5,0.5,0.3,0.5],"sh":{"k":"line","h":"end","l":"calls"}});
+        let f = lint(&[a, b], 50);
+        assert!(!f.iter().any(|x| x["lint"] == "label_overlap" && x["with"].to_string().contains("label")), "{f:?}");
     }
 }
