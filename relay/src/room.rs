@@ -595,8 +595,8 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             "gr", "rf", "z",
         ],
         "line" => &[
-            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "rt", "av",
-            "o", "rf", "z",
+            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "lx", "ly",
+            "lt", "rt", "av", "o", "rf", "z",
         ],
         "text" => &["k", "b", "i", "g", "rf", "z"],
         "ink" => &["k", "g", "rf", "z"],
@@ -820,6 +820,15 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
     }
     if let Some(x) = num("lw", 0.05, 3.0)? {
         out += &format!(r#","lw":{x}"#);
+    }
+    // lx, ly: a hand nudge of an arrow's label from its place; lt: where along the route it starts
+    for (key, lo, hi) in [("lx", -1.5, 1.5), ("ly", -1.5, 1.5), ("lt", 0.0, 1.0)] {
+        if m.contains_key(key) && boxy {
+            return None;
+        }
+        if let Some(x) = num(key, lo, hi)? {
+            out += &format!(r#","{key}":{x}"#);
+        }
     }
     if m.contains_key("rr") && !boxy {
         return None;
@@ -1388,9 +1397,10 @@ impl Room {
             .flat_map(|k| said[*k].as_array().cloned().unwrap_or_default())
             .filter_map(|v| v.as_str().map(String::from))
             .collect();
-        let faults: Vec<serde_json::Value> = self
-            .lint_board()
-            .into_iter()
+        let board_lint = self.lint_board();
+        let faults: Vec<serde_json::Value> = board_lint
+            .iter()
+            .cloned()
             .filter(|f| {
                 f["id"]
                     .as_str()
@@ -1399,6 +1409,14 @@ impl Room {
             .collect();
         if !faults.is_empty() {
             said["lint"] = serde_json::Value::Array(faults);
+        }
+        // how many arrows cross each other now (not always a fault, but worth knowing)
+        if let Some(n) = board_lint
+            .iter()
+            .find(|f| f["lint"] == "crossings")
+            .and_then(|f| f["count"].as_u64())
+        {
+            said["crossings"] = serde_json::json!(n);
         }
         Ok(said)
     }

@@ -344,6 +344,9 @@ pub struct Obstacles {
     pub solid: Vec<([f64; 4], String)>,
     pub frames: Vec<([f64; 4], String)>,
     pub lines: Vec<(Vec<(f64, f64)>, String)>,
+    /// The labels of the arrows placed before this one (their text boxes, board px, with the
+    /// id of the arrow): a label keeps off those too.
+    pub labels: Vec<([f64; 4], String)>,
 }
 
 fn rects_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -399,6 +402,11 @@ impl Obstacles {
         for (l, id) in &self.lines {
             if l.windows(2).any(|w| seg_meets_rect(w[0], w[1], r)) {
                 n.push(format!("line {id}"));
+            }
+        }
+        for (b, id) in &self.labels {
+            if rects_meet(r, b) {
+                n.push(format!("label {id}"));
             }
         }
         n
@@ -503,10 +511,23 @@ pub fn on_line(
         lines.len() as f64 * lh,
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
+    // the arrow's own route is an obstacle too: a bend of an elbow can pass the label's spot
+    let manual = st.lx.is_some() || st.ly.is_some();
+    let mut obs = obs.clone();
+    if !manual {
+        obs.lines.push((route.to_vec(), "own".to_string()));
+    }
+    // where the label starts: `lt` along the route when the style says so, else the run it was
+    // widened for, else the middle; the rest of the places follow, nearest the start first
+    let first = st.lt.or(run_mid);
+    let mut tries: Vec<f64> = first.into_iter().collect();
+    tries.extend([0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0.05, 0.95]);
+    if manual {
+        // a label the person or the agent placed by hand keeps to its spot: the first place
+        // and the nudge, no search
+        tries.truncate(1);
+    }
     let mut best: Option<(Vec<String>, f64, f64)> = None;
-    let tries = run_mid
-        .into_iter()
-        .chain([0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]);
     'search: for f in tries {
         let Some(((mx, my), (dx, dy))) = along(route, f) else {
             continue;
@@ -522,8 +543,14 @@ pub fn on_line(
             (nx, ny) = (-nx, -ny);
         }
         let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO;
-        for side in [1.0, -1.0] {
-            let (cx, cy) = (mx + side * nx * off, my + side * ny * off);
+        // close to the line on either side first, then a little further out on either side
+        for (side, extra) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 8.0), (-1.0, 8.0)] {
+            let o = off + extra;
+            let (mut cx, mut cy) = (mx + side * nx * o, my + side * ny * o);
+            if manual {
+                cx += st.lx.unwrap_or(0.0) * bw;
+                cy += st.ly.unwrap_or(0.0) * bw;
+            }
             let r = [
                 cx - w / 2.0 - HALO,
                 cy - h / 2.0 - HALO,
@@ -535,7 +562,7 @@ pub fn on_line(
             if best.as_ref().is_none_or(|b| n.len() < b.0.len()) {
                 best = Some((n, cx, cy));
             }
-            if none {
+            if none || manual {
                 break 'search;
             }
         }
@@ -838,6 +865,61 @@ mod tests {
                 .overlaps,
             ["shape big"]
         );
+    }
+
+    /// Item 5: the placer keeps off other arrows' labels and lines, scores the least-bad spot
+    /// when none is clear, and a hand nudge (`lx`, `ly`) or a start (`lt`) is respected.
+    #[test]
+    fn the_placer_keeps_off_other_labels_and_lines_and_respects_a_nudge() {
+        let line = [(0.0, 100.0), (400.0, 100.0)];
+        let ink = "#000000";
+        let free = on_line(&line, &st("sql"), ink, 1000.0, &mut m, &Obstacles::default()).unwrap();
+        // another arrow's label sits where this one would: it goes elsewhere
+        let obs = Obstacles {
+            labels: vec![(free.bounds, "other".into())],
+            ..Obstacles::default()
+        };
+        let p = on_line(&line, &st("sql"), ink, 1000.0, &mut m, &obs).unwrap();
+        assert!(p.overlaps.is_empty(), "{:?}", p.overlaps);
+        assert_ne!(p.bounds, free.bounds);
+        // a line parallel above and below, close by: the label picks a clear spot along the line
+        let obs = Obstacles {
+            lines: vec![
+                (vec![(150.0, 70.0), (250.0, 70.0)], "up".into()),
+                (vec![(150.0, 130.0), (250.0, 130.0)], "down".into()),
+            ],
+            ..Obstacles::default()
+        };
+        let p = on_line(&line, &st("sql"), ink, 1000.0, &mut m, &obs).unwrap();
+        assert!(p.overlaps.is_empty(), "{:?}", p.overlaps);
+        // boxed in on every side along the whole line: the least-bad spot, and it says so
+        let obs = Obstacles {
+            lines: vec![(vec![(-50.0, 50.0), (450.0, 50.0)], "a".into()),
+                        (vec![(-50.0, 150.0), (450.0, 150.0)], "b".into())],
+            solid: vec![
+                ([-50.0, 60.0, 450.0, 92.0], "s".into()),
+                ([-50.0, 108.0, 450.0, 140.0], "t".into()),
+            ],
+            ..Obstacles::default()
+        };
+        let p = on_line(&line, &st("sql"), ink, 1000.0, &mut m, &obs).unwrap();
+        assert!(!p.overlaps.is_empty());
+        // a nudge moves the label from where it starts, and the placer leaves it there
+        let mut s = st("sql");
+        s.lx = Some(0.0);
+        s.ly = Some(0.0);
+        let home = on_line(&line, &s, ink, 1000.0, &mut m, &Obstacles::default()).unwrap();
+        s.lx = Some(0.05);
+        s.ly = Some(-0.02);
+        let nudged = on_line(&line, &s, ink, 1000.0, &mut m, &obs).unwrap();
+        assert!((nudged.bounds[0] - home.bounds[0] - 50.0).abs() < 1e-6);
+        assert!((nudged.bounds[1] - home.bounds[1] + 20.0).abs() < 1e-6);
+        // lt starts the label along the route
+        let mut s = st("sql");
+        s.lt = Some(0.8);
+        let p = on_line(&line, &s, ink, 1000.0, &mut m, &Obstacles::default()).unwrap();
+        let cx = (p.bounds[0] + p.bounds[2]) / 2.0;
+        assert!((cx - 320.0).abs() < 1e-6, "{cx}");
     }
 
     #[test]

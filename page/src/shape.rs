@@ -314,6 +314,13 @@ pub struct Style {
     /// The widest an arrow's label grows before it wraps, board units (`lw`); absent: the
     /// default, widened on a long horizontal run.
     pub lw: Option<f64>,
+    /// A hand placement of an arrow's label (`lx`, `ly`): its nudge from where the line puts it,
+    /// as shares of the board width. Either one set: the label keeps to that spot and the
+    /// placer does not move it.
+    pub lx: Option<f64>,
+    pub ly: Option<f64>,
+    /// Where along an arrow's route its label starts, 0 to 1 (`lt`); absent: the middle.
+    pub lt: Option<f64>,
     /// Corner radius of a box, a share of its shorter side (`rr`).
     pub rr: Option<f64>,
     /// Opacity of the whole item (`o`); absent: opaque.
@@ -422,6 +429,9 @@ impl Style {
                 .and_then(Value::as_str)
                 .and_then(Align::from_key),
             lw: num("lw").filter(|x| *x > 0.0),
+            lx: num("lx").map(|x| x.clamp(-1.5, 1.5)),
+            ly: num("ly").map(|x| x.clamp(-1.5, 1.5)),
+            lt: num("lt").map(|x| x.clamp(0.0, 1.0)),
             rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
             o: num("o").map(|x| x.clamp(0.05, 1.0)),
             rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
@@ -461,6 +471,11 @@ impl Style {
         }
         if let (false, Some(x)) = (boxy, self.lw) {
             f.push(("lw", J::Num(x)));
+        }
+        for (k, v) in [("lx", self.lx), ("ly", self.ly), ("lt", self.lt)] {
+            if let (false, Some(x)) = (boxy, v) {
+                f.push((k, J::Num(x)));
+            }
         }
         if let (true, Some(x)) = (boxy, self.rr) {
             f.push(("rr", J::Num(x)));
@@ -817,6 +832,8 @@ pub struct Seg {
     ends: [Option<Anchor>; 2],
     /// Bend nodes, in order from the start to the end (empty: a straight line).
     pub bends: Vec<(f64, f64)>,
+    /// The line's label style and ink, when it has a label (for placing it among the others).
+    lab: Option<Box<(Style, String)>>,
 }
 
 /// What drawing a line needs to know about the rest of the board: where every shape is, and
@@ -835,9 +852,21 @@ pub struct Scene {
     z: HashMap<String, usize>,
     segs: Vec<Seg>,
     index: HashMap<String, usize>,
+    /// Where each arrow's label goes (its text box, board px, by line order) at the view width
+    /// it was worked out for: the labels are placed one after the other, each off the ones
+    /// before it. Worked out when first asked for.
+    label_boxes: std::cell::RefCell<Option<(u64, Vec<Option<[f64; 4]>>)>>,
 }
 
 impl Seg {
+    /// The route: both ends and the bend nodes, in board px at width `bw`.
+    pub fn route(&self, bw: f64) -> Vec<(f64, f64)> {
+        let mut r = vec![(self.p[0] * bw, self.p[1] * bw)];
+        r.extend(self.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
+        r.push((self.p[2] * bw, self.p[3] * bw));
+        r
+    }
+
     /// The names of the shapes the line is attached to, at its start and its end.
     pub fn attached(&self) -> [Option<&str>; 2] {
         [
@@ -968,6 +997,12 @@ impl Scene {
             h: *h,
             ends: [a.clone(), b.clone()],
             bends,
+            lab: it
+                .st
+                .l
+                .as_ref()
+                .filter(|t| !t.trim().is_empty())
+                .map(|_| Box::new((it.st.clone(), it.c.clone()))),
         })
     }
 
@@ -1049,6 +1084,54 @@ impl Scene {
             o.lines.push((pl, sg.id.clone()));
         }
         o
+    }
+
+    /// The text boxes (board px at width `bw`) of the labels of every arrow, in line order, each
+    /// placed off the labels before it. Text is measured at 0.55 em a character.
+    fn label_cache(&self, bw: f64) -> std::cell::Ref<'_, Vec<Option<[f64; 4]>>> {
+        let key = bw.to_bits();
+        let fresh = self
+            .label_boxes
+            .borrow()
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key);
+        if !fresh {
+            let mut boxes = vec![None; self.segs.len()];
+            let mut earlier: Vec<([f64; 4], String)> = Vec::new();
+            let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+            for (i, sg) in self.segs.iter().enumerate() {
+                let Some(lab) = &sg.lab else { continue };
+                let mut obs = self.obstacles_for(&sg.id, bw);
+                obs.labels = earlier.clone();
+                let route = sg.route(bw);
+                if let Some(p) = crate::label::on_line(&route, &lab.0, &lab.1, bw, &mut m, &obs) {
+                    earlier.push((p.bounds, sg.id.clone()));
+                    boxes[i] = Some(p.bounds);
+                }
+            }
+            *self.label_boxes.borrow_mut() = Some((key, boxes));
+        }
+        std::cell::Ref::map(self.label_boxes.borrow(), |c| &c.as_ref().unwrap().1)
+    }
+
+    /// The text box of arrow `id`'s label (board px at width `bw`), as the scene places it.
+    pub fn label_box(&self, id: &str, bw: f64) -> Option<[f64; 4]> {
+        let i = *self.index.get(id)?;
+        self.label_cache(bw).get(i).copied().flatten()
+    }
+
+    /// Where arrow `id`'s label would sit without a hand placement: its centre in board px.
+    pub fn label_home(&self, id: &str, bw: f64) -> Option<(f64, f64)> {
+        let sg = self.seg(id)?;
+        let lab = sg.lab.as_ref()?;
+        let st = Style {
+            lx: Some(0.0),
+            ly: Some(0.0),
+            ..lab.0.clone()
+        };
+        let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+        let p = crate::label::on_line(&sg.route(bw), &st, &lab.1, bw, &mut m, &Default::default())?;
+        Some(((p.bounds[0] + p.bounds[2]) / 2.0, (p.bounds[1] + p.bounds[3]) / 2.0))
     }
 
     pub fn seg(&self, id: &str) -> Option<&Seg> {
@@ -1614,10 +1697,15 @@ pub fn label_of(
         }
         Shape::Line { .. } => {
             let s = scene.seg(&it.id)?;
-            let mut route = vec![(s.p[0] * bw, s.p[1] * bw)];
-            route.extend(s.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
-            route.push((s.p[2] * bw, s.p[3] * bw));
-            let obs = scene.obstacles_for(&it.id, bw);
+            let route = s.route(bw);
+            let mut obs = scene.obstacles_for(&it.id, bw);
+            // the labels of the arrows before this one are in the way too
+            if let Some(&i) = scene.index.get(&it.id) {
+                let ids = scene.label_cache(bw);
+                obs.labels = (0..i)
+                    .filter_map(|j| ids[j].map(|b| (b, scene.segs[j].id.clone())))
+                    .collect();
+            }
             crate::label::on_line(&route, &it.st, &it.c, bw, measure, &obs)
         }
     }
@@ -1968,6 +2056,38 @@ mod tests {
             .len(),
             4 + 3 + 15
         );
+    }
+
+    /// Item 5: two arrows over one corridor place their labels one after the other, so the
+    /// second keeps off the first; a nudge on the second moves it and nothing else.
+    #[test]
+    fn arrow_labels_keep_off_each_other() {
+        let mk = |id: &str, extra: Value| {
+            let mut sh = json!({"k": "line", "l": "calls"});
+            if let (Some(o), Some(e)) = (sh.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            let mut it = item(id, vec![0.1, 0.3, 0.5, 0.5, 0.3, 0.5], sh.clone());
+            it.st = Style::from_value(Some(&sh));
+            it
+        };
+        let (l1, l2) = (mk("l1", json!({})), mk("l2", json!({})));
+        let sc = Scene::build([&l1, &l2], |_| false);
+        let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+        let p1 = label_of(&l1, &sc, 1000.0, &mut m).unwrap();
+        let p2 = label_of(&l2, &sc, 1000.0, &mut m).unwrap();
+        let meet = |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        assert!(!meet(&p1.bounds, &p2.bounds), "{:?} {:?}", p1.bounds, p2.bounds);
+        // the second one is reported clear, and the scene's box for it is the same spot
+        assert!(p2.overlaps.is_empty() || p2.overlaps.iter().all(|o| o.starts_with("line")), "{:?}", p2.overlaps);
+        assert_eq!(sc.label_box("l1", 1000.0), Some(p1.bounds));
+        // a hand nudge on the first one shifts only it
+        let l1n = mk("l1", json!({"lx": 0.05, "ly": -0.03}));
+        let sc = Scene::build([&l1n, &l2], |_| false);
+        let home = sc.label_home("l1", 1000.0).unwrap();
+        let n1 = label_of(&l1n, &sc, 1000.0, &mut m).unwrap();
+        let c = ((n1.bounds[0] + n1.bounds[2]) / 2.0, (n1.bounds[1] + n1.bounds[3]) / 2.0);
+        assert!((c.0 - home.0 - 50.0).abs() < 1e-6 && (c.1 - home.1 + 30.0).abs() < 1e-6);
     }
 
     #[test]

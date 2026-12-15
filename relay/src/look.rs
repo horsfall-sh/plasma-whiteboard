@@ -172,6 +172,9 @@ pub const STYLE_KEYS: &[&str] = &[
     "route",
     "avoid",
     "label_max_width",
+    "label_dx",
+    "label_dy",
+    "label_t",
     "shadow",
     "gradient",
 ];
@@ -539,6 +542,22 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                 };
                 set_or_clear(sh_of(v), "lw", lw);
             }
+            "label_dx" | "label_dy" | "label_t" if line => {
+                // a hand placement of an arrow's label: a nudge from where the line puts it
+                // (a share of the board width, -1.5 to 1.5) and where along the route it starts
+                // (0 to 1); null puts it back to the placer's own choice
+                let (wire, lo, hi) = match key.as_str() {
+                    "label_dx" => ("lx", -1.5, 1.5),
+                    "label_dy" => ("ly", -1.5, 1.5),
+                    _ => ("lt", 0.0, 1.0),
+                };
+                let x = if clear {
+                    None
+                } else {
+                    Some(json!(unit(val, key, lo, hi)?))
+                };
+                set_or_clear(sh_of(v), wire, x);
+            }
             "shadow" if boxy => {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "sd", on.then(|| json!(true)));
@@ -665,6 +684,11 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         }
         if let Some(x) = get("lw") {
             m.insert("label_max_width".into(), x.clone());
+        }
+        for (wire, said) in [("lx", "label_dx"), ("ly", "label_dy"), ("lt", "label_t")] {
+            if let Some(x) = get(wire) {
+                m.insert(said.into(), x.clone());
+            }
         }
         if let Some(g) = get("gr").and_then(Value::as_object) {
             m.insert(
