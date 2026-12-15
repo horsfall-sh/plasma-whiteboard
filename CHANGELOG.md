@@ -15,8 +15,16 @@
 - New lints: `parallel_segments`, `shared_anchor`, `crossings` (a count; `wb_edit` returns `crossings` too),
   and `label_overlap` against other arrows' labels.
 - Wire: optional `lx`, `ly`, `lt` on a line. Old boards load unchanged.
-- Not in this batch: `wb_render` (a PNG of the board). No rasteriser crate is available offline, so it
-  is left for a batch that may add one; `wb_export` plus a browser still gives the picture.
+
+## Unreleased (A-270, wb_render)
+
+- New local tool `wb_render {board?, region?: {x,y,w,h} | ids?: [..], scale?, max_px?, file?}`: the board's
+  `wb_export` SVG rasterised to a PNG (resvg, system fonts) and returned as MCP image content, so a session
+  can look at what it drew, plus a text line with the pixel size and the saved path. `region` is in board
+  units; `ids` renders the box around those items with a small margin; the long side is capped by `max_px`
+  (default 1600, at most 4000). The PNG is saved to `exports/NAME.png` (`file: NAME` replaces one file).
+- Adds the `resvg` crate to the relay only (text, system-fonts); the wasm page is unchanged. The playbook in
+  the server instructions says: after a big edit, `wb_render` and look.
 
 ## Unreleased (A-270, batch 2: line quality)
 

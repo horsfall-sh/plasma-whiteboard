@@ -62,6 +62,12 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
   live link and makes no copy.
 - `wb_export` returns the file's absolute path and size; `inline: true` adds the SVG text; `file: NAME`
   writes and replaces `exports/NAME.svg`.
+- `wb_render {region?: {x,y,w,h} | ids?, scale?, max_px?, file?}` returns the board as a PNG image the session
+  can look at (MCP image content) and a line with the pixel size and path; the file is `exports/NAME.png`.
+  Use it after a big edit. `region` is in board units (page x -1..2, y -0.5625..1.125), `ids` zooms to
+  those items, `max_px` (default 1600, at most 4000) caps the long side. Text uses the system fonts
+  (Helvetica or Arial, else DejaVu or Liberation Sans). It needs the rebuilt binary: `make local`, then
+  restart the MCP server (`/mcp` reconnect).
 - The `crosses_page_line` lint is off; `set_board {lint_page_lines: true}` turns it on for a board.
 
 ### How to get a clean diagram
