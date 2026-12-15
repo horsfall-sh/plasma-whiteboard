@@ -600,10 +600,20 @@ async fn mcp_post(
         return plain(StatusCode::TOO_MANY_REQUESTS, "slow down");
     }
     // The body is read here, under a time limit of its own (a slow sender is let go).
-    let body = match tokio::time::timeout(mcp::READ_TIME, axum::body::to_bytes(body, mcp::MAX_BODY))
-        .await
-    {
+    let limit = if local_ok {
+        mcp::MAX_BODY_LOCAL
+    } else {
+        mcp::MAX_BODY
+    };
+    let body = match tokio::time::timeout(mcp::READ_TIME, axum::body::to_bytes(body, limit)).await {
         Ok(Ok(b)) => b,
+        // Locally say why: the one user is the one who needs to know what to send instead.
+        Ok(Err(_)) if local_ok => {
+            return plain(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the request is larger than 512 KiB; send fewer ops or nodes per call",
+            )
+        }
         _ => return plain(StatusCode::BAD_REQUEST, "not available"),
     };
     let secret = mcp::session_secret(&headers);
@@ -1187,7 +1197,7 @@ pub async fn serve(
         .route("/api/boards", post(create_board))
         .route(
             "/mcp",
-            post(mcp_post).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+            post(mcp_post).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY_LOCAL)),
         )
         .route("/local/ping", get(local_ping))
         .route(
