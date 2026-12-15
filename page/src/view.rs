@@ -142,7 +142,8 @@ impl View {
     fn row_top(&self, j: f64, z: f64) -> f64 {
         let h = self.vis_h(z);
         let centred = (j + 0.5) * ASPECT - h / 2.0;
-        if h < ASPECT + 2.0 * self.top_pad(z) {
+        // with no toolbar inset there is nothing to keep clear of: plain centring, as app.js did
+        if self.top_pad(z) > 0.0 && h < ASPECT + 2.0 * self.top_pad(z) {
             centred.min(j * ASPECT - self.top_pad(z))
         } else {
             centred

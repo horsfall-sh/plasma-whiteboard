@@ -2191,9 +2191,11 @@ async fn raw(
         body.len()
     );
     let mut sock = TcpStream::connect(addr).await.unwrap();
-    sock.write_all(req.as_bytes()).await.unwrap();
+    // A refusal may be sent, and the socket closed, before the whole body is written: the
+    // server's answer is what counts, so a write or read cut short by the close is not a fault.
+    let _ = sock.write_all(req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    let _ = sock.read_to_end(&mut buf).await;
     let text = String::from_utf8_lossy(&buf).to_string();
     let status = text[9..12].parse().unwrap();
     let body = text.split_once("\r\n\r\n").map_or("", |x| x.1).to_string();
