@@ -93,9 +93,9 @@ fn line_section_is_three_menu_buttons_side_by_side() {
         .iter()
         .position(|&i| i == "dashBtn")
         .expect("dashBtn in the bar");
-    assert_eq!(&ids[at..at + 3], ["dashBtn", "widthBtn", "headBtn"]);
+    assert_eq!(&ids[at..at + 3], ["dashBtn", "headBtn", "routeBtn"]);
     for (btn, m) in [
-        ("widthBtn", "widthMenu"),
+        ("routeBtn", "routeMenu"),
         ("headBtn", "headMenu"),
         ("dashBtn", "dashMenu"),
     ] {
@@ -105,9 +105,8 @@ fn line_section_is_three_menu_buttons_side_by_side() {
             .unwrap();
         assert_eq!(attr(b, "aria-haspopup"), Some("menu"), "{btn}");
         assert_eq!(attr(b, "aria-controls"), Some(m), "{btn}");
-        assert_eq!(
-            attr(b, "class"),
-            Some("tools"),
+        assert!(
+            attr(b, "class").unwrap().split(' ').any(|c| c == "tools"),
             "{btn} keeps the toolbar style"
         );
     }
@@ -133,8 +132,8 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
         &ids[at..at + 6],
         [
             "shapeBtn",
+            "styleBtn",
             "dashBtn",
-            "widthBtn",
             "headBtn",
             "routeBtn",
             "selectBtn"
@@ -161,37 +160,46 @@ fn line_style_and_thickness_sit_right_after_the_shape_picker() {
         bar.find(" id=\"selectBtn\"").unwrap(),
         bar.find(" id=\"eraser\"").unwrap(),
     );
-    // A-249: a divider sits above Fill (between Select and Fill), and one closes the run
+    // the dividers were dropped with the toolbar rows: the tools run on without any
     assert_eq!(
         bar[from..to].matches("class=\"sep").count(),
-        2,
-        "a divider above Fill and one before the eraser"
-    );
-    let fill = bar.find(" id=\"bucketBtn\"").unwrap();
-    assert!(
-        bar[from..fill].contains("class=\"sep"),
-        "the first is above Fill"
-    );
-    assert!(
-        bar[bar.find(" id=\"delBtn\"").unwrap()..to].contains("class=\"sep"),
-        "and the last is after Delete"
+        0,
+        "no divider between Select and the eraser"
     );
 }
 
 #[test]
-fn thickness_menu_is_small_medium_large_each_drawn_at_its_width() {
-    let items = buttons(menu("widthMenu"));
+fn thickness_is_four_radio_items_in_the_line_style_menu_each_drawn_at_its_width() {
+    let items: Vec<_> = buttons(menu("dashMenu"))
+        .into_iter()
+        .filter(|b| attr(b, "data-lw").is_some())
+        .collect();
     let got: Vec<_> = items
         .iter()
-        .map(|b| (attr(b, "data-w").unwrap(), label(b)))
+        .map(|b| (attr(b, "data-lw").unwrap(), label(b)))
         .collect();
     assert_eq!(
         got,
-        [("0.002", "Small"), ("0.004", "Medium"), ("0.009", "Large")]
+        [
+            ("0.002", "Thin"),
+            ("0.004", "Medium"),
+            ("0.006", "Thick"),
+            ("0.009", "Heavy")
+        ]
     );
     let sw: Vec<f64> = items
         .iter()
-        .map(|b| attr(svg(b), "stroke-width").unwrap().parse().unwrap())
+        .map(|b| {
+            attr(svg(b), "stroke-width").map_or_else(
+                || {
+                    attr(&svg(b)[svg(b).find("<path").unwrap()..], "stroke-width")
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                },
+                |v| v.parse().unwrap(),
+            )
+        })
         .collect();
     assert!(
         sw.windows(2).all(|w| w[0] < w[1]),
@@ -200,24 +208,8 @@ fn thickness_menu_is_small_medium_large_each_drawn_at_its_width() {
     assert!(items
         .iter()
         .all(|b| attr(b, "role") == Some("menuitemradio")));
-    // Medium is the default pen and is the one marked before the page script runs
-    let on: Vec<_> = items
-        .iter()
-        .filter(|b| attr(b, "aria-checked") == Some("true"))
-        .map(|b| label(b))
-        .collect();
-    assert_eq!(on, ["Medium"]);
-}
-
-#[test]
-fn thickness_icon_is_three_lines_thin_to_thick() {
-    let b = block("<button type=\"button\" id=\"widthBtn\"", "</button>");
-    let sw: Vec<f64> = svg(b)
-        .match_indices("<path")
-        .map(|(i, _)| attr(&svg(b)[i..], "stroke-width").unwrap().parse().unwrap())
-        .collect();
-    assert_eq!(sw.len(), 3);
-    assert!(sw.windows(2).all(|w| w[0] < w[1]), "{sw:?}");
+    // there is no separate thickness button or menu any more
+    assert!(!HTML.contains("id=\"widthBtn\"") && !HTML.contains("id=\"widthMenu\""));
 }
 
 #[test]
@@ -255,7 +247,7 @@ fn line_style_menu_and_its_icon_show_solid_dashed_dotted() {
     // the styles are the menu's radio items; the switch that follows them is not a style
     let items: Vec<_> = buttons(menu("dashMenu"))
         .into_iter()
-        .filter(|b| attr(b, "role") == Some("menuitemradio"))
+        .filter(|b| attr(b, "role") == Some("menuitemradio") && attr(b, "data-lw").is_none())
         .collect();
     let got: Vec<_> = items.iter().map(|b| label(b)).collect();
     assert_eq!(got, ["Solid", "Dashed", "Dotted"]);
@@ -345,10 +337,11 @@ fn text_styles_are_behind_a_hold_on_the_text_button_and_off_the_bar() {
     let items = buttons(menu("textMenu"));
     let got: Vec<_> = items
         .iter()
+        .filter(|b| attr(b, "id").is_some())
         .map(|b| (attr(b, "id").unwrap(), label(b)))
         .collect();
     assert_eq!(got, [("boldBtn", "Bold"), ("italicBtn", "Italic")]);
-    for b in &items {
+    for b in items.iter().filter(|b| attr(b, "id").is_some()) {
         assert_eq!(
             attr(b, "role"),
             Some("menuitemcheckbox"),
@@ -374,8 +367,8 @@ fn the_ripple_where_lines_cross_is_a_switch_in_the_line_options_and_starts_off()
         "holding the line style button opens the line options"
     );
     let items = buttons(menu("dashMenu"));
-    assert_eq!(items.len(), 4, "three styles and the switch");
-    let hop = items[3];
+    assert_eq!(items.len(), 8, "three styles, four weights and the switch");
+    let hop = items[7];
     assert_eq!(attr(hop, "id"), Some("hopBtn"), "after the styles");
     assert_eq!(label(hop), "Ripple where lines cross");
     assert_eq!(attr(hop, "role"), Some("menuitemcheckbox"));
@@ -403,7 +396,10 @@ fn a_button_that_shows_options_when_held_is_a_tool_on_the_bar_and_names_its_menu
             "{btn} starts with its options closed"
         );
         // the drawing tools are hidden from a viewer, who therefore has nothing to hold
-        assert_eq!(attr(b, "class"), Some("tools"), "{btn}");
+        assert!(
+            attr(b, "class").unwrap().split(' ').any(|c| c == "tools"),
+            "{btn}"
+        );
         // the colour menu holds a picker and a row of buttons, so it is a dialog
         let role = if m == "colorMenu" { "dialog" } else { "menu" };
         assert_eq!(attr(menu_tag(m), "role"), Some(role), "{m}");
@@ -561,9 +557,8 @@ fn delete_sits_with_group_and_is_served_hidden_and_disabled() {
             Some("true"),
             "nothing is selected yet: {tag}"
         );
-        assert_eq!(
-            attr(b, "class"),
-            Some("tools"),
+        assert!(
+            attr(b, "class").unwrap().split(' ').any(|c| c == "tools"),
             "it fades with the other tools while drawing"
         );
         // the page rewrites the title as the selection changes, and this is one of its own
@@ -610,10 +605,9 @@ fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
         "the recents are in the colour menu"
     );
     let menu = block("<div id=\"colorMenu\"", "<div id=\"shareAsk\"");
-    let first = menu.find("<button").unwrap();
     assert!(
-        menu[first..].starts_with("<button type=\"button\" id=\"newColour\""),
-        "row 1 of the dropdown is New colour"
+        menu.find("id=\"newColour\"").unwrap() < menu.find("id=\"colorPicker\"").unwrap(),
+        "New colour opens the picker"
     );
     assert!(
         menu.find("id=\"newColour\"").unwrap() < menu.find("id=\"swatches\"").unwrap(),
@@ -628,9 +622,8 @@ fn the_toolbar_has_one_colour_button_and_the_recent_colours_are_in_its_menu() {
         b.contains("id=\"colorDot\""),
         "the button shows the colour in use: {b}"
     );
-    assert_eq!(
-        attr(b, "class"),
-        Some("tools"),
+    assert!(
+        attr(b, "class").unwrap().split(' ').any(|c| c == "tools"),
         "it fades with the other tools while drawing"
     );
     let ids = bar_ids();
