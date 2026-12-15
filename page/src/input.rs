@@ -356,6 +356,17 @@ pub enum Gest {
         idx: usize,
         at: (f64, f64),
     },
+    /// Item 5: the label of a selected arrow being dragged. `home` is where the line puts it
+    /// with no hand placement (its middle), `size` its box, `grab` where in the box the pointer
+    /// took hold, `at` the middle of the label now; all in board units.
+    LabelDrag {
+        pointer: i32,
+        old: Item,
+        home: (f64, f64),
+        size: (f64, f64),
+        grab: (f64, f64),
+        at: (f64, f64),
+    },
 }
 
 impl Gest {
@@ -369,7 +380,8 @@ impl Gest {
             | Gest::ResizeBox { pointer, .. }
             | Gest::LineEnd { pointer, .. }
             | Gest::LineMid { pointer, .. }
-            | Gest::BendNode { pointer, .. } => *pointer,
+            | Gest::BendNode { pointer, .. }
+            | Gest::LabelDrag { pointer, .. } => *pointer,
         }
     }
 }
@@ -874,6 +886,7 @@ impl Input {
                     | Gest::LineEnd { .. }
                     | Gest::LineMid { .. }
                     | Gest::BendNode { .. }
+                    | Gest::LabelDrag { .. }
             ) {
                 self.select_move(h, e);
             } else {
@@ -1041,6 +1054,7 @@ impl Input {
                     | Gest::LineEnd { .. }
                     | Gest::LineMid { .. }
                     | Gest::BendNode { .. }
+                    | Gest::LabelDrag { .. }
             ) {
                 self.select_end(h, up);
             } else {
@@ -2257,7 +2271,8 @@ impl Input {
             | Gest::ResizeBox { .. }
             | Gest::LineEnd { .. }
             | Gest::LineMid { .. }
-            | Gest::BendNode { .. } => Overlay::default(),
+            | Gest::BendNode { .. }
+            | Gest::LabelDrag { .. } => Overlay::default(),
         };
         self.gest = Some(g);
         self.show(h, Some(o));
@@ -2406,7 +2421,8 @@ impl Input {
             | Gest::ResizeBox { .. }
             | Gest::LineEnd { .. }
             | Gest::LineMid { .. }
-            | Gest::BendNode { .. } => {}
+            | Gest::BendNode { .. }
+            | Gest::LabelDrag { .. } => {}
         }
     }
 
@@ -3315,6 +3331,27 @@ impl Input {
         ln.st.rt.is_some() || bends.is_empty()
     }
 
+    /// Item 5: the drag of the label of the selected arrow, when `(x, y)` is on that label.
+    fn label_grab(&self, h: &mut impl Host, x: f64, y: f64, pointer: i32) -> Option<Gest> {
+        let ln = self.sel_line(h)?;
+        let bw = h.view().bw;
+        let b = h.scene().label_box(&ln.id, bw)?.map(|v| v / bw);
+        let slop = 0.25 * self.grab_px(h) * Self::per_px(h);
+        if x < b[0] - slop || x > b[2] + slop || y < b[1] - slop || y > b[3] + slop {
+            return None;
+        }
+        let home = h.scene().label_home(&ln.id, bw).map(|c| (c.0 / bw, c.1 / bw))?;
+        let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        Some(Gest::LabelDrag {
+            pointer,
+            old: ln,
+            home,
+            size: (b[2] - b[0], b[3] - b[1]),
+            grab: (x - mid.0, y - mid.1),
+            at: mid,
+        })
+    }
+
     /// S2-4: the selected line when `(x, y)` is on its middle handle.
     fn mid_hit(&self, h: &mut impl Host, x: f64, y: f64) -> Option<Item> {
         let ln = self.sel_line(h)?;
@@ -3443,6 +3480,12 @@ impl Input {
                 old: ln,
                 at: (x, y),
             });
+            return;
+        }
+        if let Some(g) = self.label_grab(h, x, y, pointer) {
+            self.last_click = None;
+            self.node_pick = None;
+            self.gest = Some(g);
             return;
         }
         self.node_pick = None;
@@ -3650,6 +3693,31 @@ impl Input {
                         }
                     }
                     None => Overlay::default(),
+                }
+            }
+            Gest::LabelDrag { at, grab, size, .. } => {
+                *at = (
+                    clamp(x - grab.0, WX + size.0 / 2.0, WX + WW - size.0 / 2.0),
+                    clamp(y - grab.1, WY + size.1 / 2.0, WY + WH - size.1 / 2.0),
+                );
+                let bw = h.view().bw;
+                let (hw, hh) = (size.0 / 2.0 * bw, size.1 / 2.0 * bw);
+                let (cx, cy) = (at.0 * bw, at.1 * bw);
+                Overlay {
+                    ghosts: vec![(
+                        "#2563eb".to_string(),
+                        vec![
+                            Op::LineWidth(1.5),
+                            Op::Begin,
+                            Op::MoveTo(cx - hw, cy - hh),
+                            Op::LineTo(cx + hw, cy - hh),
+                            Op::LineTo(cx + hw, cy + hh),
+                            Op::LineTo(cx - hw, cy + hh),
+                            Op::Close,
+                            Op::Stroke,
+                        ],
+                    )],
+                    ..Overlay::default()
                 }
             }
             Gest::BendNode { old, idx, at, .. } => {
@@ -3996,6 +4064,28 @@ impl Input {
                     let nl = Self::with_bends(h, &old, bends);
                     self.replace_sel(h, vec![old], vec![nl]);
                 }
+            }
+            return self.show_sel(h, Overlay::default());
+        }
+        if let (Some(Gest::LabelDrag { old, home, at, .. }), true) = (g.clone(), up) {
+            // one edit: the label's nudge from where the line puts it (a share of the width)
+            let (dx, dy) = (at.0 - home.0, at.1 - home.1);
+            let was = (old.st.lx.unwrap_or(0.0), old.st.ly.unwrap_or(0.0));
+            let px = Self::per_px(h);
+            let moved = old.st.lx.is_none() && old.st.ly.is_none() && dx.hypot(dy) >= 2.0 * px
+                || (dx - was.0).hypot(dy - was.1) >= 2.0 * px;
+            if moved {
+                let nl = Item {
+                    id: h.new_id(),
+                    q: None,
+                    st: Style {
+                        lx: Some(r5(dx)),
+                        ly: Some(r5(dy)),
+                        ..old.st.clone()
+                    },
+                    ..old.clone()
+                };
+                self.replace_sel(h, vec![old], vec![nl]);
             }
             return self.show_sel(h, Overlay::default());
         }
@@ -7822,6 +7912,44 @@ mod tests {
                 assert_eq!(ln.st.tc, None, "auto-contrast off: nothing is stored");
             }
         }
+    }
+
+    /// Item 5: dragging the label of a selected arrow nudges it, as one undo step; the nudge is
+    /// stored on the arrow (`lx`, `ly`) and the label keeps to it.
+    #[test]
+    fn dragging_an_arrows_label_nudges_it_as_one_edit() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        // give the arrow a label, as the relay would
+        let id = last_line(&h).id;
+        for s in h.board.strokes.iter_mut().filter(|s| s.id == id) {
+            s.st.l = Some("calls".into());
+        }
+        let bw = h.view().bw;
+        let b = h.scene().label_box(&id, bw).expect("a label").map(|v| v / bw);
+        let c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let was = h.board.strokes.len();
+        // a drag from the middle of the label, 0.1 right and 0.05 down
+        drag(&mut h, &mut i, c, (c.0 + 0.1, c.1 + 0.05));
+        let ln = last_line(&h);
+        assert_eq!(ln.st.l.as_deref(), Some("calls"));
+        let (lx, ly) = (ln.st.lx.expect("a nudge"), ln.st.ly.expect("a nudge"));
+        let home = h.scene().label_home(&ln.id, bw).map(|c| (c.0 / bw, c.1 / bw)).unwrap();
+        let nb = h.scene().label_box(&ln.id, bw).unwrap().map(|v| v / bw);
+        let nc = ((nb[0] + nb[2]) / 2.0, (nb[1] + nb[3]) / 2.0);
+        assert!((nc.0 - (c.0 + 0.1)).abs() < 2e-3 && (nc.1 - (c.1 + 0.05)).abs() < 2e-3, "{nc:?} {c:?}");
+        assert!((home.0 + lx - nc.0).abs() < 1e-3 && (home.1 + ly - nc.1).abs() < 1e-3);
+        // the arrow itself did not move; one edit swapped it for the nudged copy
+        assert_eq!(h.board.strokes.len(), was);
+        assert_eq!(h.scene().seg(&ln.id).unwrap().p[0], x);
+        assert_eq!(i.sel, vec![ln.id.clone()]);
+        // undo takes the nudge back
+        i.key(&mut h, Key::Undo);
+        assert_eq!(last_line(&h).st.lx, None);
+        // a tap on the label moves nothing
+        let n = h.board.strokes.len();
+        click(&mut h, &mut i, c.0, c.1, false);
+        assert_eq!(h.board.strokes.len(), n);
     }
 
     #[test]
