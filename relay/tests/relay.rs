@@ -2576,7 +2576,7 @@ mod bridge_tests {
             empty,
             "after it"
         );
-        let (t, bad) = tool(&mut b, "wb_export", json!({})).await;
+        let (t, bad) = tool(&mut b, "wb_export", json!({"inline":true})).await;
         assert!(!bad && t.contains("<svg"), "{t}");
         let files: Vec<String> = std::fs::read_dir(root.join("exports"))
             .unwrap()
@@ -2589,6 +2589,303 @@ mod bridge_tests {
                 .any(|f| f.starts_with("pic-") && f.ends_with(".svg")),
             "{files:?}"
         );
+        s.stop().await;
+    }
+
+    fn edit_ops(ops: Value) -> Value {
+        json!({ "ops": ops })
+    }
+
+    #[tokio::test]
+    async fn wb_load_of_a_board_the_relay_holds_returns_the_live_board_and_wb_open_agrees() {
+        let root = store_dir("liveload");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("liveload"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (made, bad) = tool(&mut b, "wb_create", json!({"name":"live"})).await;
+        assert!(!bad, "{made}");
+        let link = made.rsplit(' ').next().unwrap().to_string();
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        // a load of the board the relay still holds must not mint a second copy
+        let (t, bad) = tool(&mut b, "wb_load", json!({"name":"live"})).await;
+        assert!(
+            !bad && t.ends_with(&link),
+            "load gave another link: {t} vs {link}"
+        );
+        assert!(t.contains("already on the relay"), "{t}");
+        let (t, _) = tool(&mut b, "wb_load", json!({})).await;
+        assert!(t.ends_with(&link), "{t}");
+        // open, from this session and from a fresh one, hands back the same live link
+        let (t, _) = tool(&mut b, "wb_open", json!({"name":"live"})).await;
+        assert!(t.ends_with(&link), "{t}");
+        let mut other = bridge(&dirs, &s, "claude-other");
+        let (t, _) = tool(&mut other, "wb_load", json!({"name":"live"})).await;
+        assert!(t.ends_with(&link), "{t}");
+        let (t, _) = tool(&mut other, "wb_open", json!({"name":"live"})).await;
+        assert!(t.ends_with(&link), "{t}");
+        // and they all see the one board's drawing
+        let (t, _) = tool(&mut other, "wb_read", json!({})).await;
+        assert!(t.contains("Alpha"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn names_still_resolve_after_a_reload_and_a_same_batch_repoint_takes() {
+        let root = store_dir("names");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("names1"))).await;
+        let mut b = bridge(&dirs, &s, "claude-one");
+        tool(&mut b, "wb_create", json!({"name":"nm"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"one","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+                {"op":"add_shape","name":"two","x":0.5,"y":0.0,"w":0.2,"h":0.1},
+                {"op":"add_line","from":"one","to":"two"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (_, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad);
+        drop(b);
+        s.stop().await;
+        // the relay is gone: the board comes back from its file under a new agent session
+        let s2 = start_with(local_cfg(&temp_db("names2"))).await;
+        let mut b2 = bridge(&dirs, &s2, "claude-two");
+        let (t, bad) = tool(&mut b2, "wb_open", json!({"name":"nm"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(
+            &mut b2,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"three","x":0.5,"y":0.4,"w":0.2,"h":0.1},
+                {"op":"add_line","from":"one","to":"three"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "names must resolve after a reload: {t}");
+        // a repoint to a shape created in the same call, with side and position
+        let (r, _) = tool(&mut b2, "wb_read", json!({})).await;
+        let rv: Value = serde_json::from_str(&r).unwrap();
+        let arrow = rv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "arrow")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (t, bad) = tool(
+            &mut b2,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"four","x":0.9,"y":0.2,"w":0.2,"h":0.1},
+                {"op":"repoint","id":arrow,"from":{"n":"one","s":2,"t":0.5},"to":{"n":"four","s":3,"t":0.5}}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (r, _) = tool(&mut b2, "wb_read", json!({})).await;
+        let rv: Value = serde_json::from_str(&r).unwrap();
+        let a = rv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == arrow.as_str())
+            .unwrap();
+        assert!(
+            a.to_string().contains("four"),
+            "the arrow did not move to four: {a}"
+        );
+        s2.stop().await;
+    }
+
+    #[tokio::test]
+    async fn paths_are_absolute_exports_are_small_and_a_stable_file_is_replaced() {
+        let root = store_dir("paths");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let abs = std::fs::canonicalize(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("paths"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"pp"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        let want = abs.join("boards/pp.wb.json");
+        assert!(!bad && t.contains(&want.display().to_string()), "{t}");
+        // default: path and size, no picture
+        let (t, bad) = tool(&mut b, "wb_export", json!({})).await;
+        assert!(!bad && !t.contains("<svg") && t.contains("bytes"), "{t}");
+        assert!(
+            t.contains(&abs.join("exports").display().to_string()),
+            "{t}"
+        );
+        // inline: the picture too, and the path
+        let (t, _) = tool(&mut b, "wb_export", json!({"inline":true})).await;
+        assert!(t.contains("<svg"), "{t}");
+        // a stable name: one file, replaced
+        let (t, bad) = tool(&mut b, "wb_export", json!({"file":"latest"})).await;
+        assert!(!bad && t.contains("latest.svg"), "{t}");
+        let first = std::fs::read(root.join("exports/latest.svg")).unwrap();
+        tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"extra","x":0.1,"y":0.4}])),
+        )
+        .await;
+        let (_, bad) = tool(&mut b, "wb_export", json!({"file":"latest"})).await;
+        assert!(!bad);
+        assert_ne!(
+            std::fs::read(root.join("exports/latest.svg")).unwrap(),
+            first
+        );
+        let (_, bad) = tool(&mut b, "wb_export", json!({"file":"../x"})).await;
+        assert!(bad, "a stable name cannot climb out of exports/");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_big_batch_goes_through_and_a_failed_one_says_which_op_and_why() {
+        let root = store_dir("big");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("big"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"bg"})).await;
+        // 60 shapes with long text: the request is well over 8 KiB
+        let ops: Vec<Value> = (0..60)
+            .map(|i| {
+                json!({"op":"add_shape","name":format!("n{i}"),
+                    "x":-0.9+(i % 10) as f64 * 0.25,"y":-0.4+(i / 10) as f64 * 0.2,"w":0.2,"h":0.1,
+                    "text":"a label of some length to make the batch heavy ".repeat(2)})
+            })
+            .collect();
+        let (t, bad) = tool(&mut b, "wb_edit", edit_ops(json!(ops))).await;
+        assert!(!bad, "{t}");
+        // a refusal names the op number and name, and the reason
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"fine","x":0.0,"y":0.0},
+                {"op":"set_text","id":"nope","text":"x"}
+            ])),
+        )
+        .await;
+        assert!(
+            bad && t.contains("op 2 (set_text)") && t.contains("nope"),
+            "{t}"
+        );
+        // a shape past the page is refused naming it and the bounds
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"offpage","x":1.95,"y":0.0,"w":0.3,"h":0.1}])),
+        )
+        .await;
+        assert!(bad && t.contains("offpage") && t.contains("page"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn edit_results_split_added_from_changed_undo_leads_a_batch_and_lint_is_quiet_by_default()
+    {
+        let root = store_dir("results");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("results"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"rs"})).await;
+        // a large shape straddling the line between two pages: no lint by default
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"big","x":0.5,"y":0.1,"w":0.8,"h":0.3}])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let id = v["added"][0].as_str().unwrap().to_string();
+        assert!(v["changed"].as_array().unwrap().is_empty(), "{t}");
+        assert!(!t.contains("crosses_page_line"), "{t}");
+        // a change: reported as changed, not added
+        let (t, _) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"move_by","id":id,"dx":0.01,"dy":0.0}])),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!(v["added"].as_array().unwrap().is_empty(), "{t}");
+        assert_eq!(v["changed"][0], id.as_str(), "{t}");
+        // the board can ask for the page-line lint
+        let (_, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"set_board","lint_page_lines":true}])),
+        )
+        .await;
+        assert!(!bad);
+        let (t, _) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"move_by","id":id,"dx":0.01,"dy":0.0}])),
+        )
+        .await;
+        assert!(t.contains("crosses_page_line"), "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        let rv: Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(rv["board"]["page"]["x"], json!([-1.0, 2.0]), "{r}");
+        // undo with another op after it, in one call
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"undo"},{"op":"add_shape","name":"later","x":0.0,"y":0.5}])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"z","x":0.0,"y":0.6},{"op":"undo"}])),
+        )
+        .await;
+        assert!(bad && t.contains("FIRST"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn two_copies_of_one_board_name_do_not_cross_their_names_or_their_edits() {
+        let root = store_dir("dup");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("dup"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"dup"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        tool(&mut b, "wb_save", json!({})).await;
+        // an older copy is still on the relay, but its key is lost: the name gets a second copy
+        std::fs::remove_file(root.join("secrets/dup.edit")).unwrap();
+        let mut b2 = bridge(&dirs, &s, "claude-two");
+        let (t, bad) = tool(&mut b2, "wb_open", json!({"name":"dup"})).await;
+        assert!(!bad, "{t}");
+        for i in 0..8 {
+            let (t, bad) = tool(
+                &mut b2,
+                "wb_edit",
+                edit_ops(json!([
+                    {"op":"add_shape","name":format!("s{i}"),"x":0.0,"y":0.3,"w":0.1,"h":0.1},
+                    {"op":"add_line","from":"a","to":format!("s{i}")}
+                ])),
+            )
+            .await;
+            assert!(!bad, "round {i}: {t}");
+            let (r, _) = tool(&mut b2, "wb_read", json!({})).await;
+            assert!(
+                r.contains(&format!("s{i}")),
+                "round {i}: the edit landed on the other copy"
+            );
+        }
         s.stop().await;
     }
 
