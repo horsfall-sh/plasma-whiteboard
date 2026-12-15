@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (A-270, batch 3: layout and checks)
+
+- Arrow labels are placed one after the other, each off the labels before it, off the other lines and
+  off its own route, trying more places along the line and both sides (a little further out too). The
+  least-bad spot is kept when none is clear, and `label_overlap` says what is left.
+- Hand placement of a label: style `label_dx` / `label_dy` (a nudge from where the line puts it, a share
+  of the board width, -1.5 to 1.5) and `label_t` (0-1, where along the route it starts); null clears. In
+  the browser, drag the label of a selected arrow (one undo step). A nudged label is not moved again.
+- New op `layout {mode: columns | rows | tiers, tiers | by: "group" | ids | all, order?, tier_order?, gap?,
+  tier_gap?, align?, x?, y?}`: puts shapes into columns or rows by an explicit list, by group, or by the
+  arrows between them (layered, ordered to cut crossings). Sizes kept, inside the page (gaps shrink; refused
+  with the page bounds if the shapes cannot fit), arrows re-routed, one undo step.
+- New lints: `parallel_segments`, `shared_anchor`, `crossings` (a count; `wb_edit` returns `crossings` too),
+  and `label_overlap` against other arrows' labels.
+- Wire: optional `lx`, `ly`, `lt` on a line. Old boards load unchanged.
+- Not in this batch: `wb_render` (a PNG of the board). No rasteriser crate is available offline, so it
+  is left for a batch that may add one; `wb_export` plus a browser still gives the picture.
+
 ## Unreleased (A-270, batch 2: line quality)
 
 - Arrow ends re-pick their sides when a shape moves or resizes, unless pinned (a side or `t` given on

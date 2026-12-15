@@ -86,7 +86,10 @@ under a new `id`, sent together in one `x`.
   shape is gone, or on a hidden layer, falls back to its drawn point.
   An attached end may carry `"p"`: 1 pins its side, 2 pins side and `t`; absent means free, and a
   free end's side is re-picked when a shape moves. A line may carry `"lw"` (0.05 to 3): the widest
-  its label may grow, as a share of the board width. Both are optional. The board file adds a derived
+  its label may grow, as a share of the board width. A line may also carry `"lx"` and `"ly"` (each
+  -1.5 to 1.5, a share of the board width): a hand nudge of its label from where the line would put it,
+  which keeps the label to that spot (the placer does not move it again), and `"lt"` (0 to 1): where
+  along the route the label starts. All of these are optional and only on arrows. The board file adds a derived
   top-level `"arrows"` list, `{id, from, to}` with `{n, s, t, pinned}` per end, ignored on load.
 - **Label and look (shapes and arrows):** the text of a shape or an arrow is part of it, so it
   moves, resizes and restyles with it. A shape's label is centred in the area inside its outline
@@ -214,7 +217,7 @@ it calls, and the board's contributor limit and the 4-session cap bound the rest
 
 ### Layout lint
 
-`wb_read` returns `lint`, a list of `{lint, id, ...}` (at most 50) from the page's own label layout run over the stored items: `text_overflow`, `label_overlap` (`with`: what it meets, as `shape <name>`, `frame border <name>`, `line <id>`), `arrow_crosses_shape` (`shape`), `crosses_page_line`. `wb_edit` returns the faults of the items that call added or changed. An arrow label starts at the middle of its line, off to its upper side, and slides along the line and to the other side to clear shapes, frame borders and other lines. A frame title has a fixed size (`fs`, default M) at the frame's top left, and does not shrink with the frame. An elbow route leaves and enters square to the sides the arrow is attached to; between shapes whose heights overlap the sides face across, otherwise they face each other up and down.
+`wb_read` returns `lint`, a list of `{lint, id, ...}` (at most 50) from the page's own label layout run over the stored items: `text_overflow`, `label_overlap` (`with`: what it meets, as `shape <name>`, `frame border <name>`, `line <id>`), `arrow_crosses_shape` (`shape`), `parallel_segments` (`with`, `run`, `gap`: two arrows within a lane gap for a good stretch), `shared_anchor` (`with`, `shape`, `side`: two arrows on one attachment point), `crossings` (one entry with no `id`: `count`, `pairs`), `crosses_page_line`. `label_overlap` also names `label <id>` (another arrow's label); labels are placed in line order, each off the ones before it, and off its own route as well as the other lines. `wb_edit` also returns `crossings` (a count) when arrows cross. `wb_edit` returns the faults of the items that call added or changed. An arrow label starts at the middle of its line, off to its upper side, and slides along the line and to the other side to clear shapes, frame borders and other lines. A frame title has a fixed size (`fs`, default M) at the frame's top left, and does not shrink with the frame. An elbow route leaves and enters square to the sides the arrow is attached to; between shapes whose heights overlap the sides face across, otherwise they face each other up and down.
 
 ### Auto-contrast text
 

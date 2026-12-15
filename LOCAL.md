@@ -44,6 +44,15 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
   and survives later moves and resizes; a plain name is free and re-picks its side when a shape moves.
   `add_line` takes the same per-end form. `reroute {ids | all, unpin?}` re-picks sides and re-routes.
   Arrows sharing a side fan out in the order of their far ends; parallel elbow runs keep a gap.
+- `layout {mode: "columns"|"rows", tiers: [[names]..] | by: "group" (+ tier_order) | none (by arrows), ids | all,
+  order?, gap?, tier_gap?, align?, x?, y?}` puts shapes in tiers (columns run left to right, rows top to
+  bottom), keeps sizes, stays inside the page, re-routes the arrows; one undo step. Do the layout first,
+  then pin the arrows you care about.
+- Arrow labels avoid shapes, frame borders, other lines, other labels and their own route; when nothing is
+  clear the least-bad spot is kept and `label_overlap` says what is left. Place one by hand with style
+  `label_dx` / `label_dy` (a share of the board width) and `label_t` (0-1 along the route); in the browser,
+  drag the label of a selected arrow.
+- Lints add `parallel_segments`, `shared_anchor` and `crossings` (a count, also returned by `wb_edit`).
 - Style `label_max_width` (0.05-3, share of board width) lets an arrow label widen along a long level
   run before it wraps. `avoid` (default on) keeps elbow and curve routes off shapes. With auto-contrast
   on, an arrow label is its stroke colour darkened to 4.5:1.
