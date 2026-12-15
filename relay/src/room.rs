@@ -595,8 +595,8 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             "gr", "rf", "z",
         ],
         "line" => &[
-            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "rt", "av", "o",
-            "rf", "z",
+            "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "rt", "av",
+            "o", "rf", "z",
         ],
         "text" => &["k", "b", "i", "g", "rf", "z"],
         "ink" => &["k", "g", "rf", "z"],
@@ -645,7 +645,9 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
             let end = |k: &str| -> Option<Option<(String, String)>> {
                 let Some(e) = m.get(k) else { return Some(None) };
                 let e = e.as_object()?;
-                if e.keys().any(|key| !matches!(key.as_str(), "n" | "s" | "t")) {
+                if e.keys()
+                    .any(|key| !matches!(key.as_str(), "n" | "s" | "t" | "p"))
+                {
                     return None;
                 }
                 let n = e.get("n")?.as_str().filter(|n| valid_id(n))?;
@@ -656,9 +658,18 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                     .filter(|t| t.is_finite() && (0.0..=1.0).contains(t))?;
                 // + 0.0 turns -0 into 0, so it is never stored as "-0"
                 let t = (t * 10000.0).round() / 10000.0 + 0.0;
+                // p: how far the end is pinned, so a later move does not re-pick it (1 the
+                // side, 2 the side and the position along it); absent means free
+                let pin = match e.get("p") {
+                    None => String::new(),
+                    Some(p) => match p.as_u64() {
+                        Some(p @ (1 | 2)) => format!(r#","p":{p}"#),
+                        _ => return None,
+                    },
+                };
                 Some(Some((
                     n.to_string(),
-                    format!(r#"{{"n":"{n}","s":{side},"t":{t}}}"#),
+                    format!(r#"{{"n":"{n}","s":{side},"t":{t}{pin}}}"#),
                 )))
             };
             let (a, b) = (end("a")?, end("b")?);
@@ -802,6 +813,13 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
     if let Some(a) = m.get("ta") {
         let a = a.as_str().filter(|a| matches!(*a, "l" | "c" | "r"))?;
         out += &format!(r#","ta":"{a}""#);
+    }
+    // lw: the widest an arrow's label may grow before it wraps (board units)
+    if m.contains_key("lw") && boxy {
+        return None;
+    }
+    if let Some(x) = num("lw", 0.05, 3.0)? {
+        out += &format!(r#","lw":{x}"#);
     }
     if m.contains_key("rr") && !boxy {
         return None;

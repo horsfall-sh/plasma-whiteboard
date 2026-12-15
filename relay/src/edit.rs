@@ -136,46 +136,19 @@ fn bbox(v: &Value) -> Option<(f64, f64, f64, f64)> {
     })
 }
 
-/// The point on a shape's side `side`, as the page computes it (a triangle has three sides).
-fn mid(v: &Value, side: u8) -> (f64, f64) {
-    look::anchor(kind(v).unwrap_or("rect"), bbox(v).unwrap_or_default(), side)
-}
-
-/// Which sides to leave `a` by and enter `b` by, from where they lie.
+/// Which sides to leave `a` by and enter `b` by, from where they lie (the page's own rule).
 fn auto_sides(a: &Value, b: &Value) -> (u8, u8) {
-    let (Some(ba), Some(bb)) = (bbox(a), bbox(b)) else {
-        return (1, 3);
+    use wb_page::shape::{BoxKind, Node};
+    let node_of = |v: &Value| {
+        bbox(v).map(|b| Node {
+            kind: kind(v).and_then(BoxKind::from_key).unwrap_or(BoxKind::Rect),
+            bb: [b.0, b.1, b.2, b.3],
+        })
     };
-    let (dx, dy) = (
-        (bb.0 + bb.2 - ba.0 - ba.2) / 2.0,
-        (bb.1 + bb.3 - ba.1 - ba.3) / 2.0,
-    );
-    // Level shapes (their heights overlap) meet across; otherwise the line leaves the face
-    // toward the other shape and enters the face toward this one.
-    let level = ba.1 < bb.3 && bb.1 < ba.3;
-    let (s, t) = if level {
-        if dx >= 0.0 {
-            (1, 3)
-        } else {
-            (3, 1)
-        }
-    } else if dy >= 0.0 {
-        (2, 0)
-    } else {
-        (0, 2)
-    };
-    let tri = |v: &Value, s: u8| {
-        if kind(v) == Some("tri") {
-            match s {
-                1 => 0,
-                3 => 2,
-                _ => 1,
-            }
-        } else {
-            s
-        }
-    };
-    (tri(a, s), tri(b, t))
+    match (node_of(a), node_of(b)) {
+        (Some(x), Some(y)) => wb_page::lanes::auto_sides(&x, &y),
+        _ => (1, 3),
+    }
 }
 
 fn num(o: &Value, k: &str) -> Result<Option<f64>, String> {
@@ -210,9 +183,9 @@ struct Ctx {
     orders: Vec<(Vec<usize>, String)>,
     /// The board's auto-contrast setting: a fill or opacity change stores a label colour.
     auto: bool,
-    /// Arrow ends whose position along their side a `repoint` of this call fixed:
-    /// (arrow item, end `a` or `b`, t).
-    pins: Vec<(usize, char, f64)>,
+    /// Arrows a `reroute` of this call names: their free ends pick their sides again whether or
+    /// not anything moved.
+    forced: Vec<usize>,
 }
 
 impl Ctx {
@@ -343,47 +316,90 @@ fn heads_of(o: &Value) -> Result<Option<&str>, String> {
     }
 }
 
-/// One end of a `repoint`: `key` is a shape name or `{n, s, t}`. Gives the shape name, the side
-/// and the position along it, when they were asked for.
+/// A side as an agent may give it: 0 top, 1 right, 2 bottom, 3 left, or the word.
+fn side_val(v: &Value, what: &str) -> Result<u8, String> {
+    let bad = || format!("{what}: 0 top, 1 right, 2 bottom, 3 left (or top, right, bottom, left)");
+    match v {
+        Value::String(w) => match w.as_str() {
+            "top" => Ok(0),
+            "right" => Ok(1),
+            "bottom" => Ok(2),
+            "left" => Ok(3),
+            _ => Err(bad()),
+        },
+        _ => v
+            .as_u64()
+            .filter(|s| *s <= 3)
+            .map(|s| s as u8)
+            .ok_or_else(bad),
+    }
+}
+
+fn t_val(v: &Value, what: &str) -> Result<f64, String> {
+    v.as_f64()
+        .filter(|t| (0.0..=1.0).contains(t))
+        .ok_or(format!("{what}: a number from 0 to 1 along the side"))
+}
+
+/// One end of an arrow in `add_line` or `repoint`: `key` (`from` or `to`) is a shape name or
+/// `{n, s, t}`, and `{key}_side` and `{key}_t` give the side and the position along it flat.
+/// Gives the shape name, the side and the position along it when they were asked for, and
+/// whether the op said anything about this end at all. A side or position that is asked for is
+/// pinned: a later move of a shape does not pick it again.
 #[allow(clippy::type_complexity)]
 fn end_spec(
     o: &Value,
     key: &str,
     current: Option<String>,
-) -> Result<(String, Option<u8>, Option<f64>), String> {
-    match o.get(key) {
-        None | Some(Value::Null) => Ok((current.ok_or(format!("{key}: needed"))?, None, None)),
-        Some(Value::String(n)) => Ok((n.clone(), None, None)),
+) -> Result<(String, Option<u8>, Option<f64>, bool), String> {
+    let (fside, ft) = (format!("{key}_side"), format!("{key}_t"));
+    let flat = |k: &str| o.get(k).filter(|v| !v.is_null());
+    let mut given = flat(&fside).is_some() || flat(&ft).is_some();
+    let mut s = flat(&fside).map(|v| side_val(v, &fside)).transpose()?;
+    let mut t = flat(&ft).map(|v| t_val(v, &ft)).transpose()?;
+    let n = match o.get(key) {
+        None | Some(Value::Null) => current.ok_or(format!("{key}: needed"))?,
+        Some(Value::String(n)) => {
+            given = true;
+            n.clone()
+        }
         Some(Value::Object(m)) => {
+            given = true;
             if let Some(k) = m.keys().find(|k| !matches!(k.as_str(), "n" | "s" | "t")) {
                 return Err(format!("{key}: {k} is not a key of an end; use n, s, t"));
             }
-            let n = match m.get("n") {
+            if let Some(v) = m.get("s").filter(|v| !v.is_null()) {
+                s = Some(side_val(v, &format!("{key}.s"))?);
+            }
+            if let Some(v) = m.get("t").filter(|v| !v.is_null()) {
+                t = Some(t_val(v, &format!("{key}.t"))?);
+            }
+            match m.get("n") {
                 None | Some(Value::Null) => current.ok_or(format!("{key}.n: needed"))?,
                 Some(Value::String(n)) => n.clone(),
                 _ => return Err(format!("{key}.n: a shape name")),
-            };
-            let s = match m.get("s") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(
-                    v.as_u64()
-                        .filter(|s| *s <= 3)
-                        .ok_or(format!("{key}.s: 0 top, 1 right, 2 bottom, 3 left"))?
-                        as u8,
-                ),
-            };
-            let t = match m.get("t") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(
-                    v.as_f64()
-                        .filter(|t| (0.0..=1.0).contains(t))
-                        .ok_or(format!("{key}.t: a number from 0 to 1 along the side"))?,
-                ),
-            };
-            Ok((n, s, t))
+            }
         }
-        _ => Err(format!("{key}: a shape name or {{n, s, t}}")),
+        _ => return Err(format!("{key}: a shape name or {{n, s, t}}")),
+    };
+    Ok((n, s, t, given))
+}
+
+/// How far an end is pinned: 2 when a position along the side was asked for, 1 for a side only.
+fn pin_of(s: Option<u8>, t: Option<f64>) -> u8 {
+    if t.is_some() {
+        2
+    } else {
+        u8::from(s.is_some())
     }
+}
+
+fn end_json(n: &str, s: u8, t: f64, pin: u8) -> Value {
+    let mut e = json!({"n":n,"s":s,"t":r(t)});
+    if pin > 0 {
+        e["p"] = json!(pin);
+    }
+    e
 }
 
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
@@ -420,17 +436,27 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             style_item(c, i, o)?;
         }
         "add_line" => {
-            let from = c.shape(o.get("from").and_then(Value::as_str).unwrap_or(""))?;
-            let to = c.shape(o.get("to").and_then(Value::as_str).unwrap_or(""))?;
+            let name = |k: &str| match o.get(k) {
+                Some(Value::Object(m)) => m.get("n").and_then(Value::as_str).unwrap_or(""),
+                v => v.and_then(Value::as_str).unwrap_or(""),
+            };
+            let from = c.shape(name("from"))?;
+            let to = c.shape(name("to"))?;
             let (a, b) = (c.es[from].v.clone(), c.es[to].v.clone());
+            let (fa, ta) = (
+                end_spec(o, "from", node(&a).map(String::from))?,
+                end_spec(o, "to", node(&b).map(String::from))?,
+            );
             let (sa, sb) = auto_sides(&a, &b);
             let heads = heads_of(o)?.unwrap_or("end");
             let mut sh = json!({"k":"line","h":heads,
-                "a":{"n":node(&a),"s":sa,"t":0.5},"b":{"n":node(&b),"s":sb,"t":0.5}});
+                "a":end_json(node(&a).unwrap_or(""), fa.1.unwrap_or(sa), fa.2.unwrap_or(0.5), pin_of(fa.1, fa.2)),
+                "b":end_json(node(&b).unwrap_or(""), ta.1.unwrap_or(sb), ta.2.unwrap_or(0.5), pin_of(ta.1, ta.2))});
             if let Some(t) = label_of(o)? {
                 sh["l"] = json!(t);
             }
             let i = c.add(json!({"c":INK,"w":LINE_W,"pts":[0,0,0.5,0,0,0.5],"sh":sh}));
+            c.forced.push(i);
             style_item(c, i, o)?;
         }
         "set_style" => {
@@ -507,22 +533,66 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                     .map(String::from)
             };
             // each end: a shape name, or {n, s?, t?} (n a shape name, s the side 0 top, 1 right,
-            // 2 bottom, 3 left, t 0-1 along that side); names resolve in op order, so a shape
-            // added earlier in the same call can be named
-            let (from, fs, ft) = end_spec(o, "from", cur(&c.es[i].v, "a"))?;
-            let (to, ts, tt) = end_spec(o, "to", cur(&c.es[i].v, "b"))?;
+            // 2 bottom, 3 left, t 0-1 along that side), or from_side/from_t flat; names resolve
+            // in op order, so a shape added earlier in the same call can be named. A side or
+            // position given here is pinned: a later move keeps it. An end the op does not
+            // mention stays as it was.
+            let (from, fs, ft, fg) = end_spec(o, "from", cur(&c.es[i].v, "a"))?;
+            let (to, ts, tt, tg) = end_spec(o, "to", cur(&c.es[i].v, "b"))?;
             let (a, b) = (c.shape(&from)?, c.shape(&to)?);
             let (va, vb) = (c.es[a].v.clone(), c.es[b].v.clone());
             let (sa, sb) = auto_sides(&va, &vb);
-            let (sa, sb) = (fs.unwrap_or(sa), ts.unwrap_or(sb));
             let sh = &mut c.edit(i)["sh"];
-            sh["a"] = json!({"n":node(&va),"s":sa,"t":ft.unwrap_or(0.5)});
-            sh["b"] = json!({"n":node(&vb),"s":sb,"t":tt.unwrap_or(0.5)});
-            if let Some(t) = ft {
-                c.pins.push((i, 'a', t));
+            if fg {
+                sh["a"] = end_json(node(&va).unwrap_or(""), fs.unwrap_or(sa), ft.unwrap_or(0.5), pin_of(fs, ft));
             }
-            if let Some(t) = tt {
-                c.pins.push((i, 'b', t));
+            if tg {
+                sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), pin_of(ts, tt));
+            }
+            c.forced.push(i);
+        }
+        "reroute" => {
+            // pick the sides and the lanes of arrows again: `ids` are arrows, or shapes (every
+            // arrow on them), or `all`; `unpin` also frees ends that were pinned
+            let all = o.get("all").and_then(Value::as_bool) == Some(true)
+                || o.get("ids").and_then(Value::as_str) == Some("all");
+            let unpin = o.get("unpin").and_then(Value::as_bool) == Some(true);
+            let mut hit: Vec<usize> = Vec::new();
+            if all {
+                hit = (0..c.es.len())
+                    .filter(|&i| !c.es[i].dead && kind(&c.es[i].v) == Some("line"))
+                    .collect();
+            } else {
+                for id in ids_of(o)? {
+                    let i = c.find(&id)?;
+                    if kind(&c.es[i].v) == Some("line") {
+                        hit.push(i);
+                    } else if let Some(n) = node(&c.es[i].v).map(String::from) {
+                        for j in 0..c.es.len() {
+                            let on = |k: &str| {
+                                c.es[j].v.pointer(&format!("/sh/{k}/n")).and_then(Value::as_str)
+                                    == Some(n.as_str())
+                            };
+                            if !c.es[j].dead && kind(&c.es[j].v) == Some("line") && (on("a") || on("b")) {
+                                hit.push(j);
+                            }
+                        }
+                    } else {
+                        return Err(format!("{id}: not an arrow or a shape"));
+                    }
+                }
+            }
+            for i in hit {
+                if unpin {
+                    for k in ["a", "b"] {
+                        if let Some(e) = c.es[i].v["sh"].get_mut(k).and_then(Value::as_object_mut) {
+                            if e.remove("p").is_some() {
+                                c.es[i].dirty = true;
+                            }
+                        }
+                    }
+                }
+                c.forced.push(i);
             }
         }
         "copy" => {
@@ -593,132 +663,192 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         "undo" => return Err("undo: only as the FIRST op of a call".into()),
         _ => {
             return Err(format!(
-                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize repoint copy delete order set_board undo (undo only as the first op)"
+                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize repoint reroute copy delete order set_board undo (undo only as the first op)"
             ))
         }
     }
     Ok(())
 }
 
-/// Keep arrows joined: each arrow of yours whose two ends name shapes of yours is redrawn
-/// between the sides it names. An arrow on the automatic elbow route stays on it. Then the
-/// routes asked for in this call are applied.
-/// Whether the sides arrow `i` is attached to face across, at its start and its end.
+/// Keep arrows joined. Each arrow of yours whose two ends name shapes of yours is redrawn
+/// between the sides it names. An arrow whose shape moved or was resized (or that a `reroute`
+/// or a new end names) picks the sides of its free ends again, and arrows that share a side of
+/// a shape are spread along it in the order that keeps them from crossing (the page's own
+/// planner, `wb_page::lanes`). An end an agent or the page pinned (`p`) keeps its side, and
+/// its position when that was pinned too. An arrow on the automatic elbow route stays on it.
+/// Then the routes asked for in this call are applied, and parallel runs of routed arrows are
+/// pulled apart.
 fn reroute(c: &mut Ctx) {
-    // every attached arrow end: (arrow, shape, side, where the other end lies across that side)
-    struct End {
-        i: usize,
-        a: (Value, u8),
-        b: (Value, u8),
+    use wb_page::lanes::{self, LEnd, Ln};
+    use wb_page::shape::{BoxKind, Node};
+    let mut nodes: std::collections::HashMap<String, Node> = std::collections::HashMap::new();
+    for e in c.es.iter().filter(|e| !e.dead && is_shape(&e.v)) {
+        if let (Some(n), Some(b), Some(k)) = (
+            node(&e.v),
+            bbox(&e.v),
+            kind(&e.v).and_then(BoxKind::from_key),
+        ) {
+            nodes.insert(
+                n.to_string(),
+                Node {
+                    kind: k,
+                    bb: [b.0, b.1, b.2, b.3],
+                },
+            );
+        }
     }
-    let mut ends: Vec<End> = Vec::new();
+    let mut lns: Vec<Ln> = Vec::new();
+    let mut at: Vec<usize> = Vec::new();
     for i in 0..c.es.len() {
         if c.es[i].dead || kind(&c.es[i].v) != Some("line") {
             continue;
         }
-        let end = |c: &Ctx, k: &str| -> Option<(Value, u8)> {
+        let p = pts(&c.es[i].v);
+        let end = |k: &str| -> Option<LEnd> {
             let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
-            let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
-            let j = c.shape(n).ok()?;
-            Some((c.es[j].v.clone(), s))
+            nodes.get(n)?;
+            Some(LEnd {
+                n: n.to_string(),
+                s: c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8,
+                t: c.es[i]
+                    .v
+                    .pointer(&format!("/sh/{k}/t"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5),
+                pin: c.es[i]
+                    .v
+                    .pointer(&format!("/sh/{k}/p"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(2) as u8,
+            })
         };
-        if let (Some(a), Some(b)) = (end(c, "a"), end(c, "b")) {
-            ends.push(End { i, a, b });
+        if let (Some(a), Some(b)) = (end("a"), end("b")) {
+            // an arrow with no stored points yet is placed as if it had moved
+            let (placed, p) = if p.len() == 6 {
+                (true, [p[0], p[1], p[3], p[4]])
+            } else {
+                (false, [f64::MAX; 4])
+            };
+            lns.push(Ln {
+                id: i.to_string(),
+                a,
+                b,
+                p,
+                force: !placed || c.forced.contains(&i),
+            });
+            at.push(i);
         }
     }
-    let key = |v: &Value| v.pointer("/sh/n").and_then(Value::as_str).map(String::from);
-    let name_of =
-        |v: &Value| key(v).or_else(|| v.get("id").and_then(Value::as_str).map(String::from));
-    let mut sp: Vec<(String, u8, f64)> = Vec::new();
-    for e in &ends {
-        let (pa, pb) = (mid(&e.a.0, e.a.1), mid(&e.b.0, e.b.1));
-        sp.push((
-            name_of(&e.a.0).unwrap_or_default(),
-            e.a.1,
-            look::along_side(e.a.1, pb),
-        ));
-        sp.push((
-            name_of(&e.b.0).unwrap_or_default(),
-            e.b.1,
-            look::along_side(e.b.1, pa),
-        ));
-    }
-    let mut ts = look::spread(&sp);
-    // a position a `repoint` of this call asked for beats the automatic spread
-    for (k, e) in ends.iter().enumerate() {
-        for (i, end, t) in &c.pins {
-            if *i == e.i {
-                ts[2 * k + usize::from(*end == 'b')] = *t;
-            }
-        }
-    }
-    for (k, e) in ends.iter().enumerate() {
-        let i = e.i;
-        let (a, b) = (&e.a, &e.b);
-        let (ta, tb) = (ts[2 * k], ts[2 * k + 1]);
-        let at = |v: &Value, side: u8, t: f64| {
-            look::anchor_t(
-                kind(v).unwrap_or("rect"),
-                bbox(v).unwrap_or_default(),
-                side,
-                t,
-            )
+    for (l, d) in lns.iter().zip(lanes::replan(&nodes, &lns)) {
+        let i = at[lns.iter().position(|x| x.id == l.id).unwrap_or(0)];
+        let (na, nb) = (&nodes[&l.a.n], &nodes[&l.b.n]);
+        let kname = |n: &str| {
+            c.shape(n)
+                .ok()
+                .and_then(|j| kind(&c.es[j].v).map(String::from))
+                .unwrap_or_else(|| "rect".into())
         };
-        let (pa, pb) = (at(&a.0, a.1, ta), at(&b.0, b.1, tb));
-        let horiz = (
-            look::horizontal(kind(&a.0).unwrap_or("rect"), a.1),
-            look::horizontal(kind(&b.0).unwrap_or("rect"), b.1),
+        let (ka, kb) = (kname(&l.a.n), kname(&l.b.n));
+        let (pa, pb) = (
+            wb_page::shape::anchor_point(na.kind, &na.bb, d.a.0, d.a.1),
+            wb_page::shape::anchor_point(nb.kind, &nb.bb, d.b.0, d.b.1),
         );
         let new = [pa.0, pa.1, 0.5, pb.0, pb.1, 0.5];
         let old = pts(&c.es[i].v);
-        let tof = |k: &str| {
-            c.es[i]
-                .v
-                .pointer(&format!("/sh/{k}/t"))
-                .and_then(Value::as_f64)
+        let far = old.len() != 6 || old.iter().zip(&new).any(|(x, y)| (x - y).abs() > 1e-3);
+        if !(d.changed || far) {
+            continue;
+        }
+        let was_auto = old.len() == 6 && {
+            let bends: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
+                .as_array()
+                .map(|w| {
+                    w.iter()
+                        .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // the old route was automatic if it was for the old end points and old sides
+            look::is_auto_sides(
+                (old[0], old[1]),
+                look::horizontal(&ka, l.a.s),
+                (old[3], old[4]),
+                look::horizontal(&kb, l.b.s),
+                &bends,
+            )
         };
-        let t_same = |x: Option<f64>, t: f64| x.is_some_and(|x| (x - t).abs() < 1e-4);
-        let same = old.len() == 6
-            && old.iter().zip(&new).all(|(x, y)| (x - y).abs() < 1e-4)
-            && t_same(tof("a"), ta)
-            && t_same(tof("b"), tb);
-        if !same {
-            let was_auto = old.len() == 6 && {
-                let bends: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
-                    .as_array()
-                    .map(|w| {
-                        w.iter()
-                            .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // the old route was automatic if it was for the old end points (any spread)
-                let oa = (old[0], old[1]);
-                let ob = (old[3], old[4]);
-                look::is_auto_sides(oa, horiz.0, ob, horiz.1, &bends)
-            };
-            let v = c.edit(i);
-            v["sh"]["a"]["t"] = json!(r(ta));
-            v["sh"]["b"]["t"] = json!(r(tb));
-            set_pts(v, &new);
-            if was_auto {
-                let _ = look::route(v, "elbow", Some(horiz));
+        let sides_changed = (l.a.s, l.b.s) != (d.a.0, d.b.0);
+        let horiz = (look::horizontal(&ka, d.a.0), look::horizontal(&kb, d.b.0));
+        let has_bends = c.es[i].v.pointer("/sh/w").is_some();
+        let routed = c.es[i].v.pointer("/sh/rt").is_some();
+        let v = c.edit(i);
+        v["sh"]["a"]["s"] = json!(d.a.0);
+        v["sh"]["a"]["t"] = json!(r(d.a.1));
+        v["sh"]["b"]["s"] = json!(d.b.0);
+        v["sh"]["b"]["t"] = json!(r(d.b.1));
+        set_pts(v, &new);
+        // bends dragged for other sides would meet the new ones at odd angles
+        if was_auto || (sides_changed && has_bends && !routed) {
+            let _ = look::route(v, "elbow", Some(horiz));
+        }
+    }
+    // the routes asked for, and every routed line again (anything it keeps off may have moved)
+    let mut todo: Vec<(usize, String)> = std::mem::take(&mut c.routes);
+    for i in 0..c.es.len() {
+        if !c.es[i].dead && kind(&c.es[i].v) == Some("line") && !todo.iter().any(|(j, _)| *j == i) {
+            if let Some(h) = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) {
+                todo.push((i, h.to_string()));
             }
         }
     }
-    for (i, how) in std::mem::take(&mut c.routes) {
-        if !c.es[i].dead {
-            rt_route(c, i, Some(&how));
+    let mut paths: Vec<(usize, String, Vec<(f64, f64)>)> = Vec::new();
+    for (i, how) in todo {
+        if c.es[i].dead {
+            continue;
+        }
+        if how == "straight" {
+            rt_route(c, i, Some("straight"));
+        } else if let Some(w) = rt_compute(c, i, &how) {
+            paths.push((i, how, w));
         }
     }
-    // a routed line (`sh.rt`) is routed again whenever anything it must keep off has moved
-    for i in 0..c.es.len() {
-        if !c.es[i].dead
-            && kind(&c.es[i].v) == Some("line")
-            && c.es[i].v.pointer("/sh/rt").is_some()
-        {
-            rt_route(c, i, None);
-        }
+    // runs of routed arrows that share a channel are pulled apart
+    let mut runs: Vec<Vec<(f64, f64)>> = paths
+        .iter()
+        .map(|(i, _, w)| {
+            let p = pts(&c.es[*i].v);
+            let mut v = vec![(p[0], p[1])];
+            v.extend(w.iter().copied());
+            v.push((p[3], p[4]));
+            v
+        })
+        .collect();
+    let gaps: Vec<f64> = paths
+        .iter()
+        .map(|(i, _, _)| {
+            lanes::lane_gap(
+                c.es[*i]
+                    .v
+                    .get("w")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(LINE_W),
+                None,
+            )
+        })
+        .collect();
+    let boxes: Vec<[f64; 4]> =
+        c.es.iter()
+            .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) != Some("frame"))
+            .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
+            .collect();
+    lanes::separate(&mut runs, &gaps, &boxes);
+    for ((i, how, _), run) in paths.into_iter().zip(runs) {
+        let w: Vec<(f64, f64)> = run[1..run.len() - 1]
+            .iter()
+            .map(|&(x, y)| (r(x), r(y)))
+            .collect();
+        rt_write(c, i, &how, w);
     }
 }
 
@@ -745,9 +875,16 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
         }
         return;
     }
+    if let Some(w) = rt_compute(c, i, &how) {
+        rt_write(c, i, &how, w);
+    }
+}
+
+/// The bends the route `how` (elbow, curve or lazy) gives line `i` now.
+fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
     let p = pts(&c.es[i].v);
     if p.len() < 6 {
-        return;
+        return None;
     }
     let mut own: Vec<[f64; 4]> = Vec::new();
     let mut names: Vec<String> = Vec::new();
@@ -779,8 +916,13 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
             .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
             .collect();
     let kind_rt =
-        wb_page::route::RouteKind::from_key(&how).unwrap_or(wb_page::route::RouteKind::Elbow);
+        wb_page::route::RouteKind::from_key(how).unwrap_or(wb_page::route::RouteKind::Elbow);
     let w = wb_page::route::route(kind_rt, a, b, &others, &own, avoid);
+    Some(w)
+}
+
+/// Store the bends `w` as line `i`'s route `how`, when they differ from what it has.
+fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
     let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
         .as_array()
         .map(|w| {
@@ -789,7 +931,7 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
                 .collect()
         })
         .unwrap_or_default();
-    let same_rt = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) == Some(how.as_str());
+    let same_rt = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) == Some(how);
     let same = same_rt
         && old.len() == w.len()
         && old
@@ -890,7 +1032,7 @@ pub fn plan(
         routes: Vec::new(),
         orders: Vec::new(),
         auto,
-        pins: Vec::new(),
+        forced: Vec::new(),
     };
     // the stack, as the board draws it: an edited item sits at its `z`, not at its new seq
     let key = |e: &E| {
@@ -1517,5 +1659,281 @@ mod tests {
         .err()
         .unwrap();
         assert!(e.contains("to.s"), "{e}");
+    }
+
+    /// The agent's board across calls: what each plan did is applied to it before the next.
+    struct Board(Vec<Item>);
+    impl Board {
+        fn new() -> Board {
+            Board(Vec::new())
+        }
+        fn go(&mut self, ops: Value) -> Result<Plan, String> {
+            let p = plan(&self.0, &ops, "m", &Last::default(), true)?;
+            self.0.retain(|it| !p.undo.contains(&it.id));
+            self.0.extend(p.frames.iter().map(|f| Item {
+                id: f["id"].as_str().unwrap().into(),
+                json: f.to_string(),
+            }));
+            Ok(p)
+        }
+        fn all(&self) -> Vec<Value> {
+            self.0
+                .iter()
+                .map(|i| serde_json::from_str(&i.json).unwrap())
+                .collect()
+        }
+        fn id(&self, name: &str) -> String {
+            self.all().iter().find(|f| f["sh"]["n"] == name).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+        fn line(&self, k: usize) -> Value {
+            self.all()
+                .into_iter()
+                .filter(|f| f["sh"]["k"] == "line")
+                .nth(k)
+                .unwrap()
+        }
+    }
+
+    fn two_level() -> Board {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_line","from":"a","to":"b"}]))
+            .unwrap();
+        b
+    }
+
+    fn sides(l: &Value) -> (u64, u64) {
+        (
+            l["sh"]["a"]["s"].as_u64().unwrap(),
+            l["sh"]["b"]["s"].as_u64().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_moved_or_resized_shape_gets_its_arrow_sides_picked_again() {
+        let mut b = two_level();
+        assert_eq!(sides(&b.line(0)), (1, 3));
+        // b is moved well below a: the arrow leaves a's bottom and enters b's top
+        let id = b.id("b");
+        b.go(json!([{"op":"move_by","id":id,"dx":-0.5,"dy":0.4}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(sides(&l), (2, 0), "{l}");
+        let pt = pts(&l);
+        assert!(
+            (pt[1] - 0.48).abs() < 1e-3 && (pt[4] - 0.8).abs() < 1e-3,
+            "{pt:?}"
+        );
+        // a is stretched down past b: they are level again, so the arrow goes across
+        let id = b.id("a");
+        b.go(json!([{"op":"resize","id":id,"w":0.15,"h":0.6}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(sides(&l), (1, 3), "{l}");
+    }
+
+    #[test]
+    fn a_pinned_side_or_position_survives_a_move_and_an_unpinned_one_does_not() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_line","from":{"n":"a","s":"top","t":0.25},"to":"b"}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(l["sh"]["a"], json!({"n":"a","s":0,"t":0.25,"p":2}), "{l}");
+        assert_eq!(l["sh"]["b"], json!({"n":"b","s":3,"t":0.5}), "{l}");
+        let id = b.id("b");
+        b.go(json!([{"op":"move_by","id":id,"dx":-0.5,"dy":0.4}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(
+            l["sh"]["a"],
+            json!({"n":"a","s":0,"t":0.25,"p":2}),
+            "pinned end kept: {l}"
+        );
+        assert_eq!(l["sh"]["b"]["s"], 0, "free end re-picked: {l}");
+        // a repoint that names only a side pins the side and leaves the position to the spread
+        let (line, id) = (b.line(0)["id"].clone(), b.id("b"));
+        b.go(json!([
+            {"op":"repoint","id":line,"from":{"s":3}},
+            {"op":"move_by","id":id,"dx":0.2,"dy":0.0}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(l["sh"]["a"]["s"], 3, "{l}");
+        assert_eq!(l["sh"]["a"]["p"], 1, "{l}");
+        assert_eq!(
+            l["sh"]["b"]["n"], "b",
+            "an end the repoint does not mention is kept"
+        );
+        // flat keys do the same as the object form
+        let line = b.line(0)["id"].clone();
+        b.go(json!([{"op":"repoint","id":line,"to_side":"bottom","to_t":0.75}]))
+            .unwrap();
+        assert_eq!(b.line(0)["sh"]["b"], json!({"n":"b","s":2,"t":0.75,"p":2}));
+    }
+
+    #[test]
+    fn reroute_picks_sides_again_and_unpin_frees_pinned_ends() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_line","from":{"n":"a","s":2},"to":"b"}]))
+            .unwrap();
+        assert_eq!(b.line(0)["sh"]["a"]["s"], 2);
+        // a plain reroute keeps what was pinned
+        let line = b.line(0)["id"].clone();
+        let _ = b.go(json!([{"op":"reroute","id":line}]));
+        assert_eq!(b.line(0)["sh"]["a"]["s"], 2);
+        // unpin frees it, and naming a shape reroutes every arrow on it
+        let id = b.id("a");
+        b.go(json!([{"op":"reroute","ids":[id],"unpin":true}]))
+            .unwrap();
+        let l = b.line(0);
+        assert_eq!(l["sh"]["a"]["s"], 1, "{l}");
+        assert!(l["sh"]["a"].get("p").is_none(), "{l}");
+        // `all` is accepted, and an unknown id is refused
+        let _ = b.go(json!([{"op":"reroute","all":true,"unpin":true}]));
+        let e = b.go(json!([{"op":"reroute","id":"nope"}])).err().unwrap();
+        assert!(e.contains("not one of your items"), "{e}");
+    }
+
+    #[test]
+    fn arrows_sharing_a_side_fan_out_in_the_order_of_their_far_ends_and_again_after_a_resize() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"hub","x":0.45,"y":0.0,"w":0.1,"h":0.95},
+            {"op":"add_shape","name":"hi","x":0.05,"y":0.3,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"mid","x":0.05,"y":0.5,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"lo","x":0.05,"y":0.8,"w":0.1,"h":0.06},
+            {"op":"add_line","from":"lo","to":"hub"},
+            {"op":"add_line","from":"hi","to":"hub"},
+            {"op":"add_line","from":"mid","to":"hub"}]))
+            .unwrap();
+        let ends = |b: &Board| -> Vec<(String, f64)> {
+            let mut v: Vec<(String, f64)> = b
+                .all()
+                .iter()
+                .filter(|f| f["sh"]["k"] == "line")
+                .map(|f| {
+                    (
+                        f["sh"]["a"]["n"].as_str().unwrap().to_string(),
+                        f["sh"]["b"]["t"].as_f64().unwrap(),
+                    )
+                })
+                .collect();
+            v.sort_by(|x, y| x.1.total_cmp(&y.1));
+            v
+        };
+        let order: Vec<String> = ends(&b).into_iter().map(|e| e.0).collect();
+        // t runs from the bottom up on a left side, so the lowest source has the smallest t
+        assert_eq!(order, ["lo", "mid", "hi"], "no crossing");
+        let ts: Vec<f64> = ends(&b).into_iter().map(|e| e.1).collect();
+        assert!(ts.windows(2).all(|w| w[1] - w[0] > 0.2), "{ts:?}");
+        // `mid` is dragged above `hi`: the order follows, and nothing crosses
+        let id = b.id("mid");
+        b.go(json!([{"op":"move_by","id":id,"dx":0.0,"dy":-0.4}]))
+            .unwrap();
+        let order: Vec<String> = ends(&b).into_iter().map(|e| e.0).collect();
+        assert_eq!(order, ["lo", "hi", "mid"], "{:?}", ends(&b));
+    }
+
+    /// Interior runs of a routed arrow that run up and down, as (x, low y, high y).
+    fn verticals(l: &Value) -> Vec<(f64, f64, f64)> {
+        let p = pts(l);
+        let mut v = vec![(p[0], p[1])];
+        for w in l["sh"]["w"].as_array().into_iter().flatten() {
+            v.push((w[0].as_f64().unwrap(), w[1].as_f64().unwrap()));
+        }
+        v.push((p[3], p[4]));
+        (1..v.len().saturating_sub(2))
+            .filter(|&k| (v[k].0 - v[k + 1].0).abs() < 1e-6)
+            .map(|k| (v[k].0, v[k].1.min(v[k + 1].1), v[k].1.max(v[k + 1].1)))
+            .collect()
+    }
+
+    #[test]
+    fn parallel_routed_arrows_keep_a_gap_between_their_runs() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a1","x":0.05,"y":0.3,"w":0.12,"h":0.06},
+            {"op":"add_shape","name":"a2","x":0.05,"y":0.4,"w":0.12,"h":0.06},
+            {"op":"add_shape","name":"b1","x":0.7,"y":0.65,"w":0.12,"h":0.06},
+            {"op":"add_shape","name":"b2","x":0.7,"y":0.75,"w":0.12,"h":0.06},
+            {"op":"add_line","from":{"n":"a1","s":"right"},"to":{"n":"b1","s":"left"},"route":"elbow"},
+            {"op":"add_line","from":{"n":"a2","s":"right"},"to":{"n":"b2","s":"left"},"route":"elbow"}]))
+        .unwrap();
+        let gap = wb_page::lanes::lane_gap(LINE_W, None);
+        let (v0, v1) = (verticals(&b.line(0)), verticals(&b.line(1)));
+        assert!(
+            !v0.is_empty() && !v1.is_empty(),
+            "{:?} {:?}",
+            b.line(0),
+            b.line(1)
+        );
+        for x in &v0 {
+            for y in &v1 {
+                let overlap = x.2.min(y.2) - x.1.max(y.1);
+                assert!(
+                    overlap <= 0.0 || (x.0 - y.0).abs() >= gap - 1e-3,
+                    "runs {x:?} and {y:?} share a channel (gap {gap})"
+                );
+            }
+        }
+        // asking again changes nothing: the lanes are stable
+        let line = b.line(0)["id"].clone();
+        let e = b
+            .go(json!([{"op":"reroute","id":line}]))
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("nothing changed"), "{e}");
+    }
+
+    #[test]
+    fn an_avoiding_route_stays_off_every_shape() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.12,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.8,"y":0.4,"w":0.12,"h":0.08},
+            {"op":"add_shape","name":"wall","x":0.4,"y":0.3,"w":0.1,"h":0.3},
+            {"op":"add_line","from":"a","to":"b","route":"elbow"}]))
+            .unwrap();
+        let l = b.line(0);
+        let q = pts(&l);
+        let mut path = vec![(q[0], q[1])];
+        for w in l["sh"]["w"].as_array().into_iter().flatten() {
+            path.push((w[0].as_f64().unwrap(), w[1].as_f64().unwrap()));
+        }
+        path.push((q[3], q[4]));
+        assert!(path.len() > 2, "it goes round: {path:?}");
+        assert!(
+            wb_page::route::clear_of(
+                path[0],
+                &path[1..path.len() - 1],
+                path[path.len() - 1],
+                &[[0.4, 0.3, 0.5, 0.6]]
+            ),
+            "{path:?}"
+        );
+    }
+
+    #[test]
+    fn a_call_that_moves_nothing_does_not_rewrite_the_arrows() {
+        let mut b = two_level();
+        let id = b.id("a");
+        let q = b
+            .go(json!([{"op":"set_text","id":id,"text":"Hello"}]))
+            .unwrap();
+        assert!(
+            q.frames.iter().all(|f| f["sh"]["k"] != "line"),
+            "the arrow was not touched: {:?}",
+            q.frames
+        );
     }
 }
