@@ -14,10 +14,13 @@ use crate::geom::{self, r5, EPS, ERASER_COLOR, ERASER_INK, ERASER_SCALE, LINE_HE
 use crate::guides::{self, Guide};
 use crate::model::Board;
 use crate::proto::{Item, Layer, Out};
-use crate::shape::{self, Anchor, BoxKind, Heads, Hover, Node, Scene, Shape, Style};
+use crate::shape::{
+    self, anchor_point, elbow, is_auto, norm_box, Anchor, BoxKind, Heads, Hover, Node, Scene,
+    Shape, Style,
+};
 use crate::view::{clamp, js_round, View, MAX_ZOOM, WH, WW, WX, WY};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A stroke holds at most 20,000 points.
 pub const MAX_PTS: usize = 60_000;
@@ -2443,7 +2446,10 @@ impl Input {
     /// Replace my items `old` with `new` as ONE change: one `x` to the relay (applied whole or
     /// not at all), one undo step. `new` items need fresh ids; a box keeps its name, so its
     /// arrows stay on it. Nothing happens when `old` holds an item that is not mine.
-    pub fn edit(&mut self, h: &mut impl Host, old: Vec<Item>, mut new: Vec<Item>) {
+    pub fn edit(&mut self, h: &mut impl Host, mut old: Vec<Item>, mut new: Vec<Item>) {
+        // the arrows on a box that moved or was resized pick their sides again (and fan out
+        // along a shared side), as one change with the box
+        self.follow_boxes(h, &mut old, &mut new);
         // an edit keeps the place in the stack of what it replaces (`z`); only the order ops
         // move an item
         if old.len() == new.len() {
@@ -2452,6 +2458,132 @@ impl Input {
             }
         }
         self.edit_at(h, old, new);
+    }
+
+    /// Arrows of mine on a box that this edit moves or resizes: their free ends take the side
+    /// that now faces the other end, the ends on one side of a shape fan out in the order of
+    /// their far ends, and an arrow whose route was automatic stays on it. An end the person
+    /// placed by hand (`pin`) keeps its side, and its place along it when that was pinned too.
+    /// The rewritten arrows join this edit, so the move and its arrows are one undo step.
+    fn follow_boxes(&mut self, h: &mut impl Host, old: &mut Vec<Item>, new: &mut Vec<Item>) {
+        use crate::lanes::{replan, LEnd, Ln};
+        let mut moved: HashMap<String, Node> = HashMap::new();
+        for n in new.iter() {
+            let Some(Shape::Box { kind, n: name, .. }) = &n.sh else {
+                continue;
+            };
+            let Some(bb) = norm_box(&n.pts) else { continue };
+            let was = old.iter().find_map(|o| match &o.sh {
+                Some(Shape::Box { n: on, .. }) if on == name => norm_box(&o.pts),
+                _ => None,
+            });
+            if was.is_some_and(|w| w.iter().zip(&bb).any(|(a, b)| (a - b).abs() > 1e-6)) {
+                moved.insert(name.clone(), Node { kind: *kind, bb });
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        let (me, open) = {
+            let p = h.pen();
+            (p.me, p.open)
+        };
+        let mut nodes = h.scene().nodes.clone();
+        nodes.extend(moved.iter().map(|(k, v)| (k.clone(), *v)));
+        let already: HashSet<String> = old.iter().map(|o| o.id.clone()).collect();
+        let lines: Vec<Item> = h
+            .board()
+            .strokes
+            .iter()
+            .filter(|s| {
+                own(open, me, s.l)
+                    && !already.contains(&s.id)
+                    && s.pts.len() >= 6
+                    && matches!(&s.sh, Some(Shape::Line { a: Some(a), b: Some(b), .. })
+                        if nodes.contains_key(&a.n) && nodes.contains_key(&b.n) && a.n != b.n)
+            })
+            .cloned()
+            .collect();
+        let lns: Vec<Ln> = lines
+            .iter()
+            .map(|it| {
+                let Some(Shape::Line {
+                    a: Some(a),
+                    b: Some(b),
+                    ..
+                }) = &it.sh
+                else {
+                    unreachable!("filtered to lines with both ends")
+                };
+                let end = |e: &Anchor| LEnd {
+                    n: e.n.clone(),
+                    s: e.s,
+                    t: e.t,
+                    pin: e.pin,
+                };
+                Ln {
+                    id: it.id.clone(),
+                    a: end(a),
+                    b: end(b),
+                    p: [it.pts[0], it.pts[1], it.pts[3], it.pts[4]],
+                    force: false,
+                }
+            })
+            .collect();
+        for (it, d) in lines.iter().zip(replan(&nodes, &lns)) {
+            let Some(Shape::Line {
+                h: heads,
+                a: Some(a),
+                b: Some(b),
+                bends,
+            }) = &it.sh
+            else {
+                continue;
+            };
+            let pt = |e: &Anchor, s: u8, t: f64| {
+                let nd = &nodes[&e.n];
+                anchor_point(nd.kind, &nd.bb, s, t)
+            };
+            let (pa, pb) = (pt(a, d.a.0, d.a.1), pt(b, d.b.0, d.b.1));
+            let far = (pa.0 - it.pts[0]).abs() > 1e-3
+                || (pa.1 - it.pts[1]).abs() > 1e-3
+                || (pb.0 - it.pts[3]).abs() > 1e-3
+                || (pb.1 - it.pts[4]).abs() > 1e-3;
+            if !(d.changed || far) {
+                continue;
+            }
+            let written = [it.pts[0], it.pts[1], it.pts[3], it.pts[4]];
+            let was_auto = is_auto(&written, bends);
+            let p = [pa.0, pa.1, pb.0, pb.1];
+            let mut n = it.clone();
+            n.id = h.new_id();
+            n.pts = vec![p[0], p[1], it.pts[2], p[2], p[3], it.pts[5]];
+            let sides_changed = (a.s, b.s) != (d.a.0, d.b.0);
+            let bends = if it.st.rt.is_some() {
+                bends.clone()
+            } else if was_auto || (sides_changed && !bends.is_empty()) {
+                elbow(&p)
+            } else {
+                bends.clone()
+            };
+            n.sh = Some(Shape::Line {
+                h: *heads,
+                a: Some(Anchor {
+                    s: d.a.0,
+                    t: d.a.1,
+                    ..a.clone()
+                }),
+                b: Some(Anchor {
+                    s: d.b.0,
+                    t: d.b.1,
+                    ..b.clone()
+                }),
+                bends,
+            });
+            n.st.z = it.st.z.or(it.q);
+            old.push(it.clone());
+            new.push(n);
+        }
     }
 
     /// `edit`, with the new items placed as they are (the order ops).
@@ -7569,6 +7701,82 @@ mod tests {
         i.undo(&mut h);
         i.undo(&mut h);
         routed(&mut h);
+    }
+
+    /// The anchors of the arrow in the test board, as (side, t, pin) at each end.
+    fn line_ends(h: &Rec) -> [(u8, f64, u8); 2] {
+        let s = h
+            .board
+            .strokes
+            .iter()
+            .rev()
+            .find(|s| matches!(s.sh, Some(Shape::Line { .. })))
+            .expect("a line");
+        let Some(Shape::Line {
+            a: Some(a),
+            b: Some(b),
+            ..
+        }) = &s.sh
+        else {
+            panic!("not attached at both ends")
+        };
+        [(a.s, a.t, a.pin), (b.s, b.t, b.pin)]
+    }
+
+    /// Item 1: dragging a box away re-picks the sides of the arrows on it, as one undo step with
+    /// the move; an end the person placed by hand keeps its side.
+    #[test]
+    fn moving_a_box_picks_the_arrow_sides_again_unless_the_end_is_pinned() {
+        for pinned in [false, true] {
+            let (mut h, mut i) = (Rec::new(), Input::default());
+            let (x, y) = three_boxes_and_a_line(&mut h, &mut i);
+            // the arrow runs from the first box to the second, across (free ends or pinned)
+            for s in h.board.strokes.iter_mut() {
+                if let Some(Shape::Line { a, b, bends, .. }) = &mut s.sh {
+                    for (e, side) in [(a, 1), (b, 3)] {
+                        let e = e.as_mut().expect("attached");
+                        (e.s, e.t, e.pin) = (side, 0.5, if pinned { 2 } else { 0 });
+                    }
+                    bends.clear();
+                    s.pts = vec![x + 0.1, y + 0.05, 0.5, x + 0.2, y + 0.05, 0.5];
+                }
+            }
+            let before = line_ends(&h);
+            assert_eq!((before[0].0, before[1].0), (1, 3), "{before:?}");
+            let n = h.board.strokes.len();
+            // the second box is dragged well below the first
+            drag(&mut h, &mut i, (x + 0.22, y + 0.09), (x + 0.02, y + 0.49));
+            assert_eq!(h.board.strokes.len(), n, "the arrow is replaced, not added");
+            let after = line_ends(&h);
+            if pinned {
+                assert_eq!(
+                    (after[0].0, after[1].0),
+                    (1, 3),
+                    "pinned ends keep: {after:?}"
+                );
+            } else {
+                assert_eq!((after[0].0, after[1].0), (2, 0), "{after:?}");
+                // the stored ends are where the new anchors put them
+                let ln = h
+                    .board
+                    .strokes
+                    .iter()
+                    .find(|s| matches!(s.sh, Some(Shape::Line { .. })))
+                    .unwrap()
+                    .clone();
+                let seg = h.scene().seg(&ln.id).unwrap().clone();
+                assert!(
+                    (seg.p[1] - ln.pts[1]).abs() < 1e-3 && (seg.p[3] - ln.pts[4]).abs() < 1e-3,
+                    "{:?} {:?}",
+                    seg.p,
+                    ln.pts
+                );
+                // the move and the arrow undo together
+                i.undo(&mut h);
+                let back = line_ends(&h);
+                assert_eq!((back[0].0, back[1].0), (1, 3), "{back:?}");
+            }
+        }
     }
 
     #[test]
