@@ -920,6 +920,53 @@ fn node_taken(st: &State, n: &str, layer: u32, gone: &[String]) -> bool {
     })
 }
 
+/// Why the board would refuse this `s` frame, naming the item and the rule, or None if it
+/// takes it. It asks `clean_item`, so it can not disagree with the board.
+fn item_fault(f: &serde_json::Value) -> Option<String> {
+    let Ok(In::Stroke {
+        c, w, pts, txt, sh, ..
+    }) = serde_json::from_value::<In>(f.clone())
+    else {
+        return None;
+    };
+    if clean_item(c.clone(), w, pts.clone(), txt.clone(), sh.clone()).is_some() {
+        return None;
+    }
+    let at = |p: &str| f.pointer(p).and_then(serde_json::Value::as_str);
+    let item = match (at("/sh/n"), at("/sh/a/n"), at("/sh/b/n")) {
+        (Some(n), _, _) => format!("shape {n}"),
+        (None, Some(a), Some(b)) => format!("the arrow from {a} to {b}"),
+        _ => match txt.as_deref() {
+            Some(t) => format!("the text {:?}", t.chars().take(30).collect::<String>()),
+            None => "an item".to_string(),
+        },
+    };
+    let text_rule = format!(
+        "text must not be blank, holds up to {MAX_TEXT_CHARS} characters on {MAX_TEXT_LINES} \
+         lines, and no tabs or other control characters"
+    );
+    let label = sh
+        .as_ref()
+        .and_then(|s| s.get("l"))
+        .and_then(|l| l.as_str());
+    let rule = if txt.as_deref().is_some_and(|t| clean_text(t).is_none()) {
+        text_rule
+    } else if label.is_some_and(|l| clean_text(l).is_none()) {
+        format!("label: {text_rule}")
+    } else if label.is_some_and(|l| l.chars().count() > MAX_LABEL_CHARS) {
+        format!("label: up to {MAX_LABEL_CHARS} characters")
+    } else if !valid_color(&c) {
+        "its colour is not a #rrggbb colour".to_string()
+    } else if !valid_width(w) {
+        "its stroke width or font size is out of range".to_string()
+    } else if clean_pts(pts).is_none_or(|p| p.is_empty()) {
+        "its position is off the page".to_string()
+    } else {
+        "one of its style values is not allowed".to_string()
+    };
+    Some(format!("{item}: {rule}"))
+}
+
 /// A finished item's fields checked, or None to refuse it: a good colour and width, points,
 /// text with exactly one point, and an `sh` in its canonical form.
 #[allow(clippy::type_complexity)]
@@ -1595,6 +1642,10 @@ impl Room {
             };
             if taken {
                 return Err("a shape of yours already has one of those names".to_string());
+            }
+            let faults: Vec<String> = frames.iter().filter_map(item_fault).collect();
+            if !faults.is_empty() {
+                return Err(crate::edit::all_faults(faults));
             }
             let mut all: Vec<serde_json::Value> = undo
                 .iter()
@@ -2971,6 +3022,19 @@ fn strokes_msg<'a>(head: &str, items: impl Iterator<Item = &'a str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_item_is_named_with_the_rule() {
+        let mut f = serde_json::json!({"t":"s","id":"abc","c":"#000000","w":0.003,
+            "pts":[0.1,0.1,0.5,0.3,0.2,0.5],"sh":{"k":"rect","n":"db","f":false,"l":"ok"}});
+        assert_eq!(super::item_fault(&f), None);
+        f["sh"]["l"] = serde_json::json!("a\tb");
+        let why = super::item_fault(&f).unwrap();
+        assert!(
+            why.starts_with("shape db: label: text must not be blank"),
+            "{why}"
+        );
+    }
+
     /// Every new `sh` key written by the relay and by the page is the same text, so a shape
     /// the page sends comes back from the relay byte for byte.
     #[test]

@@ -503,7 +503,11 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         if at.insert(name.to_string(), nodes.len()).is_some() {
             return Err("node names must be different".into());
         }
-        let text = s(n, "text").unwrap_or(name).to_string();
+        // A blank text means a shape without a label.
+        let text = match s(n, "text") {
+            Some(t) if t.trim().is_empty() => String::new(),
+            t => t.unwrap_or(name).to_string(),
+        };
         if text.chars().count() > MAX_LABEL || text.lines().count() > 4 {
             return Err("node text: up to 80 characters, 4 lines".into());
         }
@@ -647,7 +651,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         if a == b {
             return Err("edge: from and to must differ".into());
         }
-        let label = s(e, "label").unwrap_or("").to_string();
+        let label = s(e, "label").filter(|l| !l.trim().is_empty());
+        let label = label.unwrap_or("").to_string();
         if label.chars().count() > MAX_LABEL || label.contains('\n') {
             return Err("edge label: up to 80 characters, one line".into());
         }
@@ -991,6 +996,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
     }
     for nd in &nodes {
+        if nd.kind == "text" && nd.text.is_empty() {
+            return Err(format!("node {}: a text node needs some text", nd.name));
+        }
         if nd.kind == "text" {
             // a free text: no outline, ink text; it takes part in the layout like a shape
             let i = id();
@@ -1000,7 +1008,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             frames.push(f);
             continue;
         }
-        let mut sh = json!({"k":nd.kind,"n":nd.name,"f":false,"l":nd.text});
+        let mut sh = json!({"k":nd.kind,"n":nd.name,"f":false});
+        if !nd.text.is_empty() {
+            sh["l"] = json!(nd.text);
+        }
         if let Some(rr) = nd.rr {
             sh["rr"] = json!(rr);
         }
@@ -1315,6 +1326,16 @@ fn place_labels(frames: &mut [Value], wanted: &[(usize, &str, (f64, f64))]) -> V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_blank_text_is_no_label() {
+        let v = json!({"nodes":[{"name":"a","text":" "},{"name":"b"}],
+            "edges":[{"from":"a","to":"b","label":" "}]});
+        let f = frames(v);
+        assert!(f
+            .iter()
+            .all(|f| f["sh"].get("l").is_none() || f["sh"]["n"] == "b"));
+    }
+
     use super::*;
 
     fn frames(v: Value) -> Vec<Value> {
