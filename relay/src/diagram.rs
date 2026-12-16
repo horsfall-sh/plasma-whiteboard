@@ -840,6 +840,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     })
 }
 
+/// A run of an arrow: its length, its midpoint, its normal on the asked side.
+type LabelRun = (f64, (f64, f64), (f64, f64));
+
 /// Put each wanted arrow label on the asked side of its line: at the middle of the longest run
 /// that has that side. The place is kept as a nudge, so it follows the arrow; where a nudge
 /// does not land there, as an exact place. Gives a note for each label it could not place.
@@ -877,7 +880,7 @@ fn place_labels(frames: &mut [Value], wanted: &[(usize, &str, (f64, f64))]) -> V
         }
         run.push((at(&f["pts"][3]), at(&f["pts"][4])));
         // the longest run whose own side faces the asked way, and that side's direction
-        let mut best: Option<(f64, (f64, f64), (f64, f64))> = None;
+        let mut best: Option<LabelRun> = None;
         for p in run.windows(2) {
             let (dx, dy) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
             let len = dx.hypot(dy);
