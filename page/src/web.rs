@@ -563,6 +563,10 @@ pub struct Page {
     damaged_shown: bool,
 
     ws: Option<WebSocket>,
+    /// When the current socket was made, and whether the board has arrived once: until it
+    /// has, each phase of joining is one console line with its time.
+    sock_at: f64,
+    join_done: bool,
     /// Storage for when localStorage refuses (`lsGet`/`lsSet`'s map).
     mem: HashMap<String, String>,
     /// The open text box, as `input` opened it, for `placeEditor` while `input` is busy.
@@ -631,11 +635,29 @@ impl Page {
                     }
                     let App { conn, inp, page } = a;
                     conn.frame(page, inp, n, &text);
+                    if !page.join_done {
+                        let ms = now() - page.sock_at;
+                        if text.starts_with(r#"{"t":"hello""#) {
+                            page.join_log(&format!("hello {ms:.0} ms after opening"));
+                        }
+                        if conn.connected() {
+                            page.join_log(&format!(
+                                "first snapshot at {:.0} ms, {ms:.0} ms after opening",
+                                now()
+                            ));
+                            page.join_done = true;
+                        }
+                    }
                     inp.sel_check(page);
                 }
             }),
-            on_close: sock_handler(|a, n, _| {
+            on_close: sock_handler(|a, n, e| {
                 let App { conn, inp, page } = a;
+                page.join_log(&format!(
+                    "socket {n} closed, code {:.0}, {:.0} ms after opening",
+                    num(e, "code"),
+                    now() - page.sock_at
+                ));
                 conn.closed(page, inp, n);
             }),
         };
@@ -720,6 +742,8 @@ impl Page {
             lock_release: None,
             damaged_shown: false,
             ws: None,
+            sock_at: 0.0,
+            join_done: false,
             mem: HashMap::new(),
             editor: None,
             fx,
@@ -770,7 +794,15 @@ impl Page {
             "ws:"
         };
         let url = format!("{}//{}/ws", proto, loc.host().unwrap_or_default());
-        let Ok(ws) = WebSocket::new(&url) else { return };
+        self.sock_at = now();
+        self.join_log(&format!(
+            "socket {n} opening {url} at {:.0} ms",
+            self.sock_at
+        ));
+        let Ok(ws) = WebSocket::new(&url) else {
+            self.join_log(&format!("socket {n} refused by the browser"));
+            return;
+        };
         let _ = Reflect::set(
             &ws,
             &JsValue::from_str("wbSock"),
@@ -781,6 +813,13 @@ impl Page {
         ws.set_onmessage(Some(&self.d.on_message));
         ws.set_onclose(Some(&self.d.on_close));
         self.ws = Some(ws);
+    }
+
+    /// A line about joining. `url` carries no key, and no caller may add one.
+    fn join_log(&self, line: &str) {
+        if !self.join_done {
+            web_sys::console::log_1(&JsValue::from_str(&format!("join: {line}")));
+        }
     }
 
     // ---- names ----
@@ -3232,6 +3271,10 @@ impl App {
         if current != Some(n) {
             return;
         }
+        self.page.join_log(&format!(
+            "socket {n} open after {:.0} ms",
+            now() - self.page.sock_at
+        ));
         let k = local::who_key(&self.conn.key);
         let who = match self.page.ls_get(&k) {
             Some(w) if local::valid_secret(&w) => w,
@@ -3271,6 +3314,7 @@ impl App {
             win().location().hostname().as_deref(),
             Ok("127.0.0.1" | "localhost" | "[::1]")
         );
+        page.join_log(&format!("page loaded, wasm running at {:.0} ms", now()));
         if let Some(n) = conn.start(page, k) {
             page.open_socket(n);
         }
