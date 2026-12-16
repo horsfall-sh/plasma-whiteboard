@@ -516,18 +516,32 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             only_keys(
                 o,
                 op,
-                &["name", "kind", "x", "y", "w", "h", "text", "label", "group", "style"],
+                &["name", "kind", "x", "y", "w", "h", "text", "label", "group", "style", "level_with"],
             )?;
             let name = o.get("name").and_then(Value::as_str).unwrap_or("");
             let kname = o.get("kind").and_then(Value::as_str).unwrap_or("rect");
             let (k, rr) = look::kind(kname).ok_or(format!("kind: {}", look::KINDS))?;
             c.name_free(name)?;
-            let (x, y) = (need(o, "x")?, need(o, "y")?);
             let w = num(o, "w")?.unwrap_or(0.15);
             let h = num(o, "h")?.unwrap_or(0.08);
             if w <= 0.0 || h <= 0.0 {
                 return Err("w and h: more than 0".into());
             }
+            // level_with: the name of a shape already on the board; this shape's middle goes to the
+            // height of that shape's middle, so y is not given (x still is)
+            let (x, y) = match o.get("level_with") {
+                None | Some(Value::Null) => (need(o, "x")?, need(o, "y")?),
+                Some(Value::String(other)) => {
+                    if num(o, "y")?.is_some() {
+                        return Err("add_shape: give y or level_with, not both".into());
+                    }
+                    let j = shape_by(c, other)
+                        .map_err(|_| format!("level_with: no shape named {other:?} on the board"))?;
+                    let (_, y0, _, y1) = bbox(&c.es[j].v).unwrap_or_default();
+                    (need(o, "x")?, (y0 + y1) / 2.0 - h / 2.0)
+                }
+                _ => return Err("level_with: the name of a shape on the board".into()),
+            };
             let mut sh = json!({"k":k,"n":name,"f":false});
             if let Some(r) = rr {
                 sh["rr"] = json!(r);
@@ -845,11 +859,14 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     if !(0.0..=1.0).contains(&gap) || !(0.0..=2.0).contains(&tier_gap) {
         return Err("gap and tier_gap: 0 to 1 (board units)".into());
     }
+    // `partners`: centred in the tier, then each shape moves level with the middle of the shapes
+    // it is joined to in the tiers before it (the order of wb_diagram's align: partners)
+    let partners = o.get("align").and_then(Value::as_str) == Some("partners");
     let align = match o.get("align").and_then(Value::as_str).unwrap_or("center") {
         "start" => 0.0,
-        "center" | "centre" => 0.5,
+        "center" | "centre" | "partners" => 0.5,
         "end" => 1.0,
-        a => return Err(format!("align {a:?}: start, center or end")),
+        a => return Err(format!("align {a:?}: start, center, end or partners")),
     };
     let names = |k: &str| -> Result<Vec<String>, String> {
         match o.get(k) {
@@ -1085,30 +1102,110 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let y0 = y0.clamp(PAGE_Y.0, (PAGE_Y.1 - h).max(PAGE_Y.0));
     let (origin_a, origin_b) = if columns { (x0, y0) } else { (y0, x0) };
     let mut a = origin_a;
+    // where each shape goes: (across, along) of its top-left corner
+    let mut put: Vec<(usize, f64, f64)> = Vec::new();
+    let mut tier_of: Vec<(usize, usize)> = Vec::new();
     for (k, t) in tiers.iter().enumerate() {
         let len = used[k] + gap * (t.len() as f64 - 1.0);
         let mut b = origin_b + (inside - len) * align;
         for &i in t {
             let (d_across, d_along) = dims(c, i);
             // each shape is centred across its tier
-            let (na, nb) = (a + (thick[k] - d_across) / 2.0, b);
-            let (nx, ny) = if columns { (na, nb) } else { (nb, na) };
-            let (ox, oy, _, _) = size(c, i);
-            let (dx, dy) = (nx - ox, ny - oy);
-            let mut p = pts(&c.es[i].v);
-            for (j, v) in p.iter_mut().enumerate() {
-                if j % 3 == 0 {
-                    *v += dx;
-                } else if j % 3 == 1 {
-                    *v += dy;
-                }
-            }
-            if dx.abs() > 1e-9 || dy.abs() > 1e-9 {
-                set_pts(c.edit(i), &p);
-            }
+            put.push((i, a + (thick[k] - d_across) / 2.0, b));
+            tier_of.push((i, k));
             b += d_along + gap;
         }
         a += thick[k] + tier_gap;
+    }
+    if partners {
+        let lo_b = if columns { PAGE_Y.0 } else { PAGE_X.0 };
+        let hi_b = if columns { PAGE_Y.1 } else { PAGE_X.1 };
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for e in
+            c.es.iter()
+                .filter(|e| !e.dead && kind(&e.v) == Some("line"))
+        {
+            let end = |k: &str| {
+                let n = e.v.pointer(&format!("/sh/{k}/n")).and_then(Value::as_str)?;
+                sel.iter().copied().find(|&i| node(&c.es[i].v) == Some(n))
+            };
+            if let (Some(x), Some(y)) = (end("a"), end("b")) {
+                pairs.push((x, y));
+            }
+        }
+        let tier = |i: usize| tier_of.iter().find(|t| t.0 == i).map(|t| t.1);
+        for (k, t) in tiers.iter().enumerate().skip(1) {
+            let mut want: Vec<(f64, usize)> = Vec::new();
+            for &i in t {
+                let nb = put
+                    .iter()
+                    .find(|p| p.0 == i)
+                    .map(|p| p.2)
+                    .unwrap_or_default();
+                let mut centre = nb + dims(c, i).1 / 2.0;
+                let ps: Vec<f64> = pairs
+                    .iter()
+                    .filter_map(|&(x, y)| match (x == i, y == i) {
+                        (true, false) => Some(y),
+                        (false, true) => Some(x),
+                        _ => None,
+                    })
+                    .filter(|&j| tier(j).is_some_and(|tj| tj < k))
+                    .filter_map(|j| {
+                        put.iter()
+                            .find(|p| p.0 == j)
+                            .map(|p| p.2 + dims(c, j).1 / 2.0)
+                    })
+                    .collect();
+                if !ps.is_empty() {
+                    centre = ps.iter().sum::<f64>() / ps.len() as f64;
+                }
+                want.push((centre, i));
+            }
+            want.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            let mut edge = f64::MIN;
+            let mut tops: Vec<(usize, f64)> = Vec::new();
+            for (centre, i) in want {
+                let d = dims(c, i).1;
+                let top = (centre - d / 2.0).max(edge);
+                edge = top + d + gap;
+                tops.push((i, top));
+            }
+            // keep the tier on the page: lift it if it runs off the far end, lower it if off the near
+            let first = tops.iter().map(|x| x.1).fold(f64::MAX, f64::min);
+            let last = tops
+                .iter()
+                .map(|x| x.1 + dims(c, x.0).1)
+                .fold(f64::MIN, f64::max);
+            let mut shift = 0.0;
+            if last > hi_b {
+                shift = hi_b - last;
+            }
+            if first + shift < lo_b {
+                shift = lo_b - first;
+            }
+            for (i, top) in tops {
+                if let Some(p) = put.iter_mut().find(|p| p.0 == i) {
+                    p.2 = top + shift;
+                }
+            }
+        }
+    }
+    for (i, na, nb) in put {
+        let (nx, ny) = if columns { (na, nb) } else { (nb, na) };
+        let (ox, oy, _, _) = size(c, i);
+        let (dx, dy) = (nx - ox, ny - oy);
+        let mut p = pts(&c.es[i].v);
+        for (j, v) in p.iter_mut().enumerate() {
+            if j % 3 == 0 {
+                *v += dx;
+            } else if j % 3 == 1 {
+                *v += dy;
+            }
+        }
+        if dx.abs() > 1e-9 || dy.abs() > 1e-9 {
+            set_pts(c.edit(i), &p);
+        }
     }
     Ok(())
 }
@@ -2656,6 +2753,55 @@ mod tests {
             {"op":"add_line","from":"c","to":"d"}]))
             .unwrap();
         b
+    }
+
+    /// Item 78: `align: partners` levels a shape with the middle of the shapes it joins in the
+    /// tiers before it; `level_with` on add_shape puts the new shape's middle at that height.
+    #[test]
+    fn layout_align_partners_and_add_shape_level_with() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"p","x":0.0,"y":0.0,"w":0.1,"h":0.1},
+            {"op":"add_shape","name":"q","x":0.0,"y":0.3,"w":0.1,"h":0.1},
+            {"op":"add_shape","name":"r","x":0.5,"y":0.0,"w":0.1,"h":0.1},
+            {"op":"add_line","from":"q","to":"r"}]))
+            .unwrap();
+        let mid = |b: &Board, n: &str| {
+            let r = at(b, n);
+            (r.1 + r.3) / 2.0
+        };
+        b.go(json!([{"op":"layout","mode":"columns","tiers":[["p","q"],["r"]],"x":0.0,"y":0.0}]))
+            .unwrap();
+        assert!(
+            (mid(&b, "r") - mid(&b, "q")).abs() > 0.01,
+            "centred, not level"
+        );
+        b.go(json!([{"op":"layout","mode":"columns","tiers":[["p","q"],["r"]],"align":"partners","x":0.0,"y":0.0}]))
+            .unwrap();
+        assert!(
+            (mid(&b, "r") - mid(&b, "q")).abs() < 1e-3,
+            "{} {}",
+            mid(&b, "r"),
+            mid(&b, "q")
+        );
+        let e = b
+            .go(json!([{"op":"layout","mode":"columns","all":true,"align":"sideways"}]))
+            .err()
+            .unwrap();
+        assert!(e.contains("partners"), "{e}");
+        b.go(json!([{"op":"add_shape","name":"s","x":0.8,"w":0.1,"h":0.04,"level_with":"q"}]))
+            .unwrap();
+        assert!((mid(&b, "s") - mid(&b, "q")).abs() < 1e-3);
+        let e = b
+            .go(json!([{"op":"add_shape","name":"t","x":0.8,"y":0.1,"level_with":"q"}]))
+            .err()
+            .unwrap();
+        assert!(e.contains("not both"), "{e}");
+        let e = b
+            .go(json!([{"op":"add_shape","name":"u","x":0.8,"level_with":"zz"}]))
+            .err()
+            .unwrap();
+        assert!(e.contains("level_with"), "{e}");
     }
 
     /// Item 8: a layout op puts shapes in tiers (columns or rows) with sizes kept, inside the

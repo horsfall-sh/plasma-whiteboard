@@ -35,6 +35,8 @@ const MIN_PARALLEL: f64 = 0.03 * BW;
 const MIN_HUG: f64 = 20.0;
 /// A straight run under this many degrees off level or plumb is `near_level`.
 const NEAR_LEVEL: f64 = 2.0;
+/// An elbow whose step between two parallel runs is no more than this (board px) is `near_level`.
+const NEAR_STEP: f64 = 6.0;
 /// sin of the least angle a run may meet a border at: 30 degrees.
 const SHALLOW: f64 = 0.5;
 
@@ -320,6 +322,9 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
                     .filter(|nd| nd.kind == BoxKind::Rect)
                     .map(|nd| nd.bb.map(|v| v * BW))
             });
+            // a small step between two parallel runs (2 to 6 px) reads as a slip, not a bend
+            let step = if level { s1.1.abs() } else { s1.0.abs() };
+            let mut jogged = false;
             if let (true, [Some(x), Some(y)]) = (level || plumb, boxes) {
                 let (i0, i1) = if level { (1, 3) } else { (0, 2) };
                 // a straight run keeps a head length clear of each shape's corners, so the
@@ -328,9 +333,14 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
                 let room = x[i1].min(y[i1]) - x[i0].max(y[i0]) - 2.0 * m;
                 let jog = if level { s1.1.abs() } else { s1.0.abs() };
                 if jog > 0.5 && room > 0.01 * BW {
+                    jogged = true;
                     out.push(json!({"lint":"jog","id":a.name,"jog":jog.round(),
                         "fix":"the ends overlap across the run: line the two shapes up (align or level_with) or repoint the free ends so the run is straight"}));
                 }
+            }
+            if (level || plumb) && !jogged && step > 0.5 && step <= NEAR_STEP {
+                out.push(json!({"lint":"near_level","id":a.name,"off":step.round(),
+                    "fix":"an elbow with a step of a few pixels between its parallel runs: line the two ends up so the run is straight, or move one shape so the step is a real bend"}));
             }
         }
         for e in 0..2 {
@@ -728,6 +738,29 @@ mod tests {
         assert!(has(&at(0.006), "near_level"), "{:?}", at(0.006));
         assert!(!has(&at(0.0), "near_level"));
         assert!(!has(&at(0.1), "near_level"));
+    }
+
+    #[test]
+    fn a_small_elbow_step_is_near_level() {
+        // the boxes share only a few pixels of height, so there is no jog to name: a 4 px step
+        // between the two parallel runs is near_level; a real bend is not
+        let at = |by: f64| {
+            let mut l = free("l", 0.003, [0.2, 0.298, 0.6, by + 0.002], None);
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
+            l["sh"]["b"] = json!({"n":"b","s":3,"t":0.5});
+            l["sh"]["rt"] = json!("elbow");
+            lint(
+                &[
+                    boxi("a", "rect", [0.0, 0.25, 0.2, 0.3]),
+                    boxi("b", "rect", [0.6, by - 0.05, 0.8, by + 0.005]),
+                    l,
+                ],
+                50,
+            )
+        };
+        let f = at(0.3);
+        assert!(has(&f, "near_level") && !has(&f, "jog"), "{f:?}");
+        assert!(!has(&at(0.5), "near_level"));
     }
 
     #[test]
