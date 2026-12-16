@@ -19,6 +19,9 @@ use std::{
 /// Automatic snapshots kept per board; older ones are removed (named ones never are).
 pub const KEEP_AUTO: usize = 50;
 
+/// Named snapshots are never pruned, so they are capped: a new name past this many is refused.
+pub const MAX_NAMED: usize = 200;
+
 /// What is known about one snapshot without opening its board.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
@@ -70,6 +73,20 @@ impl History {
         }
     }
 
+    /// Refuse a history folder, or the one above it, that is a symbolic link: a snapshot is
+    /// written, and old ones deleted, under it.
+    fn refuse_links(&self) -> io::Result<()> {
+        let up = self.dir.parent().map(Path::to_path_buf);
+        for p in up.iter().chain(std::iter::once(&self.dir)) {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::other(
+                    "refusing to use a history folder that is a symbolic link",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn files(&self) -> Vec<(u64, String, PathBuf)> {
         let mut v: Vec<(u64, String, PathBuf)> = std::fs::read_dir(&self.dir)
             .into_iter()
@@ -96,10 +113,16 @@ impl History {
         name: Option<&str>,
         now: u64,
     ) -> io::Result<Option<Meta>> {
+        self.refuse_links()?;
         let hash = content_hash(doc);
         let files = self.files();
         if name.is_none() && files.iter().any(|f| f.1.ends_with(&format!("-{hash}"))) {
             return Ok(None);
+        }
+        if name.is_some() && files.iter().filter(|f| f.1.contains("-named-")).count() >= MAX_NAMED {
+            return Err(io::Error::other(format!(
+                "this board already has {MAX_NAMED} named snapshots; delete none, name fewer"
+            )));
         }
         if let Some(n) = name {
             if self.list().iter().any(|m| m.name.as_deref() == Some(n)) {
@@ -178,6 +201,23 @@ impl History {
 
     /// The board document of a snapshot, by its id (a number) or its name.
     pub fn doc(&self, which: &str) -> Result<(Meta, Value), String> {
+        if let Ok(n) = which.parse::<u64>() {
+            // by id: open that one file, not every snapshot
+            if let Some((_, _, path)) = self.files().into_iter().find(|f| f.0 == n) {
+                let v = self.read(&path).ok_or("the snapshot file is unreadable")?;
+                let m = v.get("snapshot").ok_or("the snapshot file is unreadable")?;
+                let meta = Meta {
+                    seq: n,
+                    ts: m["time"].as_u64().unwrap_or(0),
+                    who: m["who"].as_str().unwrap_or("").into(),
+                    what: m["what"].as_str().unwrap_or("").into(),
+                    name: m["name"].as_str().map(String::from),
+                    items: m["items"].as_u64().unwrap_or(0) as usize,
+                    hash: m["hash"].as_str().unwrap_or("").into(),
+                };
+                return Ok((meta, v["doc"].clone()));
+            }
+        }
         let metas = self.list();
         let meta = match which.parse::<u64>() {
             Ok(n) => metas.iter().find(|m| m.seq == n),
@@ -367,5 +407,40 @@ mod tests {
         assert_eq!(d["counts"]["changed"], 1);
         assert_eq!(content_hash(&a), content_hash(&a.clone()));
         assert_ne!(content_hash(&a), content_hash(&b));
+    }
+
+    #[test]
+    fn a_symlinked_history_folder_is_refused_and_named_snapshots_are_capped() {
+        let root = std::env::temp_dir().join(format!("wb-hist-{}", crate::keys::random_key()));
+        std::fs::create_dir_all(root.join("history")).unwrap();
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, root.join("history").join("lnk")).unwrap();
+            let h = History::new(&root, "lnk");
+            let r = h.take(&doc(&[("a", "[]")]), "claude", "x", None, 1);
+            assert!(r.is_err(), "a symlinked board folder is refused");
+            assert_eq!(
+                std::fs::read_dir(&target).unwrap().count(),
+                0,
+                "nothing written through it"
+            );
+        }
+        let h = History::new(&root, "capped");
+        for i in 0..MAX_NAMED {
+            let d = doc(&[(&format!("r{i}"), "[]")]);
+            assert!(h
+                .take(&d, "claude", "x", Some(&format!("n{i}")), 1)
+                .unwrap()
+                .is_some());
+        }
+        let d = doc(&[("over", "[]")]);
+        assert!(h.take(&d, "claude", "x", Some("one-more"), 1).is_err());
+        assert!(
+            h.take(&d, "claude", "x", None, 1).is_ok(),
+            "automatic snapshots still work"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

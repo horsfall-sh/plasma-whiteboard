@@ -63,6 +63,9 @@ impl Writer {
     /// Take the lock, or say who holds it.
     fn take(path: &Path, label: &str) -> Result<Writer, String> {
         use std::io::{Seek, Write};
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("refusing a writer lock that is a symbolic link".into());
+        }
         let mut f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1802,6 +1805,20 @@ mod identity_tests {
             a,
             Dirs::prepare(&root).unwrap().agent_secret("two").unwrap()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_writer_lock_is_refused_and_its_target_left_alone() {
+        let root = std::env::temp_dir().join(format!("wb-wlock-{}", keys::random_key()));
+        std::fs::create_dir_all(&root).unwrap();
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let lock = root.join("b.writer");
+        std::os::unix::fs::symlink(&victim, &lock).unwrap();
+        assert!(Writer::take(&lock, "t").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
         let _ = std::fs::remove_dir_all(&root);
     }
 

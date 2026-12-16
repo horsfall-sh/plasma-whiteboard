@@ -3649,6 +3649,37 @@ mod bridge_tests {
                 .contains("before restoring")),
             "the replaced version is kept: {r}"
         );
+        // F1: when the version about to be replaced cannot be kept, the restore does not happen
+        #[cfg(unix)]
+        {
+            let hist = root.join("history").join("ph");
+            let moved = root.join("history").join("ph-moved");
+            std::fs::rename(&hist, &moved).unwrap();
+            let elsewhere = root.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &hist).unwrap();
+            tool(
+                &mut b,
+                "wb_edit",
+                json!({"ops":[{"op":"add_shape","name":"kept","x":0.5,"y":0.5,"w":0.1,"h":0.1}]}),
+            )
+            .await;
+            let (st, _) = page_history(
+                &s.addr,
+                None,
+                json!({"edit":edit,"op":"restore","id":"from-page"}),
+            )
+            .await;
+            assert_eq!(
+                st, 500,
+                "the restore is refused when nothing can be kept first"
+            );
+            let (rd, _) = tool(&mut b, "wb_read", json!({})).await;
+            assert!(rd.contains("kept"), "the board was not replaced: {rd}");
+            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+            std::fs::remove_file(&hist).unwrap();
+            std::fs::rename(&moved, &hist).unwrap();
+        }
         // not an edit key, not a board, or a page from another site: nothing
         let (st, _) = page_history(&s.addr, None, json!({"edit":"nope","op":"list"})).await;
         assert_eq!(st, 404);
