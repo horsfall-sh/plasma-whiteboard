@@ -1094,6 +1094,16 @@ mod tests {
                 json!({"nodes":[with(at("a",0.0,0.0),"text_color",json!("amber"))]}),
             ),
             (
+                "bends",
+                json!({"nodes":[at("a",0.0,0.0),at("b",0.5,0.3)],
+                    "edges":[{"from":"a","to":"b","from_side":"right","to_side":"left","route":"elbow"}]}),
+            ),
+            (
+                "contrast",
+                json!({"nodes":[with(frame("f",-0.05,-0.1,0.5,0.4),"fill",json!("ink")),
+                    at("a",0.0,0.0)]}),
+            ),
+            (
                 "peer_alignment",
                 json!({"nodes":[at("a",0.0,0.0),at("b",0.006,0.2)]}),
             ),
@@ -1127,6 +1137,15 @@ mod tests {
         ];
         for (lint, args) in cases {
             let said = drawn(&format!("read-{lint}"), args).await;
+            for f in said["quality"]["readability"]["faults"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let fix = f["fix"].as_str().unwrap_or("");
+                let names_op = fix.contains("\"op\"") || f["lint"] == "label_style";
+                assert!(names_op, "{lint}: {f}");
+            }
             assert!(advised(&said).contains(lint), "{lint}: {}", said["quality"]);
         }
         let plain = drawn(

@@ -104,5 +104,37 @@ if kill -0 "$lp" 2>/dev/null; then ok "C3 with the networks set it starts and ke
 kill "$lp" 2>/dev/null
 wait "$lp" 2>/dev/null
 
+# A-281: a dense board (80 nodes, 150 edges, 6 nested frames) in one wb_diagram call, timed on
+# whichever binary this run tests.
+DENSE=$(awk 'BEGIN {
+  printf "{\"nodes\":["
+  split("l r", S); split("t b", H)
+  for (s = 1; s <= 2; s++) {
+    x0 = s == 1 ? -0.95 : 0.55
+    printf "{\"name\":\"%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":-0.52,\"w\":1.42,\"h\":1.6},", S[s], x0
+    for (h = 1; h <= 2; h++) {
+      y0 = h == 1 ? -0.45 : 0.31
+      printf "{\"name\":\"%s%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":%.3f,\"w\":1.34,\"h\":0.72},", S[s], H[h], x0 + 0.04, y0
+      for (i = 0; i < 20; i++) {
+        name[n++] = S[s] H[h] i
+        printf "{\"name\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"w\":0.16,\"h\":0.07}%s", name[n-1], x0 + 0.09 + (i % 4) * 0.32, y0 + 0.07 + int(i / 4) * 0.125, n < 80 ? "," : ""
+      }
+    }
+  }
+  printf "],\"edges\":["
+  for (e = 0; e < 150; e++) {
+    from = e < 80 ? e : e - 80; step = e < 80 ? 1 : 4
+    printf "%s{\"from\":\"%s\",\"to\":\"%s\"}", e ? "," : "", name[from], name[(from + step) % 80]
+  }
+  printf "]}"
+}')
+# seconds with nanoseconds; a date without %N gives whole seconds
+now() { date +%s.%N | sed 's/\.[^0-9]*$//'; }
+t0=$(now)
+out=$( { echo "$INIT"; call 2 wb_create '{"name":"dense"}'; call 3 wb_diagram "$DENSE"; } | "$BIN" local-mcp --data "$D" )
+t1=$(now)
+if has "$out" '"isError":true'; then bad "D1 the dense board is built"; else check "D1 the dense board is built" "$out" '"id":3'; fi
+echo "TIMING dense 80 nodes/150 edges/6 frames, create + one wb_diagram, $BIN: $(awk "BEGIN { printf \"%.2f\", $t1 - $t0 }") s"
+
 echo "local-e2e: $fails failure(s)"
 [ "$fails" -eq 0 ]

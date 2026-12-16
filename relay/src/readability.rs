@@ -102,7 +102,7 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     decoration(&boxes, &mut out);
     frames(&boxes, &mut out);
     fills(&boxes, &mut out);
-    contrast(&its, &names, &mut out);
+    contrast(&its, &boxes, &names, &mut out);
     label_style(&boxes, &mut out);
     alignment(&boxes, &mut out);
     edge_style(&lines, &mut out);
@@ -290,7 +290,7 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
                 "frame_size",
                 &boxes[*f].id,
                 format!(
-                    "{} shapes in one frame: split it into frames of about 4 to {MAX_IN_FRAME}",
+                    "{} shapes in one frame: split it into frames of about 4 to {MAX_IN_FRAME}: {{\"op\":\"add_shape\",\"name\":\"part-2\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"part-2\",\"members\":[some of its shapes]}}",
                     k.len()
                 ),
             ));
@@ -304,7 +304,9 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
         out.push(advice(
             "frame_size",
             &boxes[0].id,
-            format!("{loose} shapes and no frames: group related ones in frame shapes"),
+            format!(
+                "{loose} shapes and no frames: group related ones: {{\"op\":\"add_shape\",\"name\":\"group-1\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"group-1\",\"members\":[related shapes]}}"
+            ),
         ));
     }
     // the usual space between neighbours inside a frame
@@ -336,12 +338,27 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
             };
             let between = gap(&boxes[a].r, &boxes[b].r);
             if between + 1.0 < usual {
+                let (ra, rb) = (&boxes[a].r, &boxes[b].r);
+                let (p, q) = (centre(ra), centre(rb));
+                let more = (usual - between) / BW;
+                let (axis, by) = if (q.0 - p.0).abs() >= (q.1 - p.1).abs() {
+                    ("dx", more.copysign(q.0 - p.0))
+                } else {
+                    ("dy", more.copysign(q.1 - p.1))
+                };
+                // the frame and all it holds move together
+                let ids: Vec<String> = std::iter::once(b)
+                    .chain((0..boxes.len()).filter(|&i| i != b && inside(rb, centre(&boxes[i].r))))
+                    .take(50)
+                    .map(|i| format!("\"{}\"", boxes[i].id))
+                    .collect();
                 out.push(advice(
                     "group_gap",
                     &boxes[a].id,
                     format!(
-                        "it is {between:.0} px from frame {} while shapes inside are {usual:.0} px apart: move the groups further apart",
-                        boxes[b].id
+                        "it is {between:.0} px from frame {} while shapes inside are {usual:.0} px apart: {{\"op\":\"move\",\"ids\":[{}],\"{axis}\":{by:.3}}}",
+                        boxes[b].id,
+                        ids.join(",")
                     ),
                 ));
             }
@@ -373,8 +390,10 @@ fn fills(boxes: &[Bx], out: &mut Vec<Value>) {
             "colour",
             seen[MAX_FILLS].1,
             format!(
-                "{} fill colours: keep to {MAX_FILLS} or fewer, one for each kind of thing",
-                seen.len()
+                "{} fill colours: keep to {MAX_FILLS} or fewer, one for each kind of thing: {{\"op\":\"set_style\",\"ids\":[\"{}\"],\"fill\":\"{}\"}}",
+                seen.len(),
+                seen[MAX_FILLS].1,
+                seen[0].0
             ),
         ));
     }
@@ -384,8 +403,8 @@ fn fills(boxes: &[Bx], out: &mut Vec<Value>) {
                 "colour",
                 b.1,
                 format!(
-                    "fills {} and {} differ only in hue: make one lighter or darker, or tell them apart by shape or label",
-                    a.0, b.0
+                    "fills {} and {} differ only in hue: make one lighter or darker ({{\"op\":\"set_style\",\"ids\":[\"{}\"],\"fill\":\"light-grey\"}}), or tell them apart by shape or label",
+                    a.0, b.0, b.1
                 ),
             ));
         }
@@ -410,13 +429,31 @@ fn ratio(a: f64, b: f64) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// `contrast`: text under 4.5:1 (3:1 when large), a line or border under 3:1. Text under
-/// 1.5:1 is already the `text_invisible` fault.
-fn contrast(its: &[Item], names: &HashMap<String, String>, out: &mut Vec<Value>) {
+/// The luminance of the smallest filled shape bigger than `size` that holds `p`; `None` for
+/// the bare board.
+fn behind(under: &[(Rect, f64)], p: P, size: f64) -> Option<f64> {
+    under
+        .iter()
+        .filter(|u| area(&u.0) > size && inside(&u.0, p))
+        .min_by(|a, b| area(&a.0).total_cmp(&area(&b.0)))
+        .map(|u| u.1)
+}
+
+/// `contrast`: text under 4.5:1 (3:1 when large), a line or border under 3:1, against what is
+/// behind it. Text under 1.5:1 on its own fill or the board is already the `text_invisible`
+/// fault, which does not look further back; one that vanishes into a shape behind it is said here.
+fn contrast(its: &[Item], boxes: &[Bx], names: &HashMap<String, String>, out: &mut Vec<Value>) {
+    let under: Vec<(Rect, f64)> = boxes
+        .iter()
+        .filter_map(|b| {
+            let o = b.item.st.o.unwrap_or(1.0);
+            Some((b.r, over_white(b.item.st.fc.as_deref()?, o)?))
+        })
+        .collect();
     for it in its {
         let id = &names[&it.id];
         let o = it.st.o.unwrap_or(1.0);
-        let text = |fg: &str, bg: f64, size: f64, bold: bool, out: &mut Vec<Value>| {
+        let text = |fg: &str, bg: f64, far: bool, size: f64, bold: bool, out: &mut Vec<Value>| {
             let need = if size >= 0.024 || (bold && size >= 0.019) {
                 3.0
             } else {
@@ -425,7 +462,8 @@ fn contrast(its: &[Item], names: &HashMap<String, String>, out: &mut Vec<Value>)
             let Some(r) = over_white(fg, o).map(|l| ratio(l, bg)) else {
                 return;
             };
-            if (1.5..need).contains(&r) {
+            let least = if far { 1.0 } else { 1.5 };
+            if (least..need).contains(&r) {
                 out.push(advice(
                     "contrast",
                     id,
@@ -435,18 +473,18 @@ fn contrast(its: &[Item], names: &HashMap<String, String>, out: &mut Vec<Value>)
                 ));
             }
         };
-        let stroke = |bg: Option<f64>, out: &mut Vec<Value>| {
+        let stroke = |fill: Option<f64>, back: f64, out: &mut Vec<Value>| {
             let Some(l) = over_white(&it.c, o) else {
                 return;
             };
-            // a shape whose fill already stands out from the board needs no border
-            let r = ratio(l, 1.0).max(bg.map_or(1.0, |b| ratio(b, 1.0)));
+            // a shape whose fill already stands out from what is behind it needs no border
+            let r = ratio(l, back).max(fill.map_or(1.0, |f| ratio(f, back)));
             if r < 3.0 {
                 out.push(advice(
                     "contrast",
                     id,
                     format!(
-                        "its line is {r:.1}:1 on the board and needs 3:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"stroke\":\"ink\"}}"
+                        "its line is {r:.1}:1 against what is behind it and needs 3:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"stroke\":\"ink\"}}"
                     ),
                 ));
             }
@@ -454,23 +492,48 @@ fn contrast(its: &[Item], names: &HashMap<String, String>, out: &mut Vec<Value>)
         let size = it.st.fs.unwrap_or(LABEL_SIZE);
         let labelled = it.st.l.as_deref().is_some_and(|l| !l.trim().is_empty());
         let fg = it.st.tc.as_deref().unwrap_or(&it.c);
+        let px = |k: usize| {
+            let x = it.pts.get(3 * k)?;
+            let y = it.pts.get(3 * k + 1)?;
+            Some((x * BW, y * BW))
+        };
         match &it.sh {
             Some(Shape::Box { .. }) => {
+                let (Some(p), Some(q)) = (px(0), px(1)) else {
+                    continue;
+                };
+                let r = [p.0.min(q.0), p.1.min(q.1), p.0.max(q.0), p.1.max(q.1)];
+                let back = behind(&under, centre(&r), area(&r));
                 let fill = it.st.fc.as_deref().and_then(|f| over_white(f, o));
                 if labelled {
-                    text(fg, fill.unwrap_or(1.0), size, it.st.b, out);
+                    let far = fill.is_none() && back.is_some();
+                    text(fg, fill.or(back).unwrap_or(1.0), far, size, it.st.b, out);
                 }
-                stroke(fill, out);
+                stroke(fill, back.unwrap_or(1.0), out);
             }
             Some(Shape::Line { .. }) => {
+                // only a shape that holds both ends is behind the whole line
+                let (from, to) = (px(0), px(it.pts.len() / 3 - 1));
+                let back = from.zip(to).and_then(|(p, q)| {
+                    let at = behind(&under, p, 0.0)?;
+                    (behind(&under, q, 0.0) == Some(at)).then_some(at)
+                });
                 if labelled {
-                    text(fg, 1.0, size, it.st.b, out);
+                    text(fg, back.unwrap_or(1.0), back.is_some(), size, it.st.b, out);
                 }
-                stroke(None, out);
+                stroke(None, back.unwrap_or(1.0), out);
             }
             None => {
                 if it.txt.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-                    text(&it.c, 1.0, it.w, it.st.b, out);
+                    let back = px(0).and_then(|p| behind(&under, p, 0.0));
+                    text(
+                        &it.c,
+                        back.unwrap_or(1.0),
+                        back.is_some(),
+                        it.w,
+                        it.st.b,
+                        out,
+                    );
                 }
             }
         }
@@ -649,7 +712,7 @@ fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
                 "flow",
                 id,
                 format!(
-                    "it points against the flow ({way}): move its shapes so it points {way} too, or keep it if it is a return path"
+                    "it points against the flow ({way}): {{\"op\":\"move\"}} its shapes so it points {way} too, or keep it if it is a return path"
                 ),
             ));
         }
