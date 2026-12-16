@@ -113,34 +113,73 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     out
 }
 
+/// One line per fix, not one per pair: the arrows that are not elbows share one op (50 ids at
+/// most), and pairs already square-routed, which no restyle can help, share one line.
 fn crossing_angle(lines: &[Arrow], out: &mut Vec<Value>) {
+    let mut restyle: Vec<&str> = Vec::new();
+    let mut stuck: Vec<(&str, &str)> = Vec::new();
     for (x, a) in lines.iter().enumerate() {
         for b in &lines[x + 1..] {
-            let worst = a
-                .route
-                .windows(2)
-                .flat_map(|p| b.route.windows(2).map(move |q| (p, q)))
-                .filter(|(p, q)| crosses(p, q))
-                .map(|(p, q)| {
+            let shallow = a.route.windows(2).any(|p| {
+                b.route.windows(2).any(|q| {
+                    if !crosses(p, q) {
+                        return false;
+                    }
                     let (u, v) = (
                         (p[1].0 - p[0].0, p[1].1 - p[0].1),
                         (q[1].0 - q[0].0, q[1].1 - q[0].1),
                     );
                     let cos = (u.0 * v.0 + u.1 * v.1).abs() / (u.0.hypot(u.1) * v.0.hypot(v.1));
-                    cos.min(1.0).acos().to_degrees()
+                    cos.min(1.0).acos().to_degrees() < MIN_ANGLE
                 })
-                .fold(f64::MAX, f64::min);
-            if worst < MIN_ANGLE {
-                out.push(advice(
-                    "crossing_angle",
-                    &a.name,
-                    format!(
-                        "it crosses {} at {worst:.0} degrees: {{\"op\":\"set_style\",\"ids\":[\"{}\",\"{}\"],\"route\":\"elbow\"}} crosses square, or move a shape so they do not cross",
-                        b.name, a.name, b.name
-                    ),
-                ));
+            });
+            if !shallow {
+                continue;
+            }
+            let mut square = true;
+            for l in [a, b] {
+                if l.item.st.rt != Some(RouteKind::Elbow) {
+                    square = false;
+                    if !restyle.contains(&l.name.as_str()) {
+                        restyle.push(&l.name);
+                    }
+                }
+            }
+            if square {
+                stuck.push((&a.name, &b.name));
             }
         }
+    }
+    for ids in restyle.chunks(50) {
+        let list: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
+        let mut e = advice(
+            "crossing_angle",
+            ids[0],
+            format!(
+                "arrows cross at under {MIN_ANGLE:.0} degrees: {{\"op\":\"set_style\",\"ids\":[{}],\"route\":\"elbow\"}} crosses square",
+                list.join(",")
+            ),
+        );
+        e["ids"] = json!(ids);
+        out.push(e);
+    }
+    if !stuck.is_empty() {
+        let named: Vec<String> = stuck
+            .iter()
+            .take(10)
+            .map(|(a, b)| format!("{a} x {b}"))
+            .collect();
+        let mut e = advice(
+            "crossing_angle",
+            stuck[0].0,
+            format!(
+                "{} pairs of elbow arrows cross at a shallow angle ({}): move a shape so they do not cross",
+                stuck.len(),
+                named.join(", ")
+            ),
+        );
+        e["pairs"] = json!(stuck.len());
+        out.push(e);
     }
 }
 

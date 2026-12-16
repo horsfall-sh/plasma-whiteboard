@@ -289,8 +289,33 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
     q
 }
 
+/// Entries of one kind with the same fix line become one, with their ids (50 at most).
+fn one_per_fix(all: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut at = std::collections::HashMap::new();
+    for f in all {
+        let key = (f["lint"].to_string(), f["fix"].to_string());
+        let Some(&i) = at.get(&key) else {
+            at.insert(key, out.len());
+            out.push(f);
+            continue;
+        };
+        let e: &mut Value = &mut out[i];
+        if e.get("ids").is_none() {
+            e["ids"] = json!([e["id"]]);
+        }
+        if let Some(a) = e["ids"].as_array_mut() {
+            if a.len() < MAX_QUALITY_IDS && !a.contains(&f["id"]) {
+                a.push(f["id"].clone());
+            }
+        }
+    }
+    out
+}
+
 /// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
-fn grouped(mut advice: Vec<Value>) -> Value {
+fn grouped(advice: Vec<Value>) -> Value {
+    let mut advice = one_per_fix(advice);
     let mut counts = serde_json::Map::new();
     for f in &advice {
         let k = f["lint"].as_str().unwrap_or("");
@@ -388,6 +413,14 @@ fn line_lints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_for_each_distinct_fix() {
+        let e = |id: &str, fix: &str| json!({"lint":"x","id":id,"fix":fix});
+        let out = one_per_fix(vec![e("a", "f"), e("b", "f"), e("c", "g")]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["ids"], json!(["a", "b"]));
+    }
 
     fn shape(id: &str, n: &str, k: &str, p: [f64; 4], l: Option<&str>) -> Value {
         let mut sh = json!({"k":k,"n":n,"f":false});
