@@ -53,8 +53,16 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
     );
     // Shapes side by side whose vertical gap is too small for a square run between them
     // (a head and a bend need about 0.05): leave and enter across the side gap instead.
-    let vgap = if dy >= 0.0 { bb[1] - ba[3] } else { ba[1] - bb[3] };
-    let xgap = if dx >= 0.0 { bb[0] - ba[2] } else { ba[0] - bb[2] };
+    let vgap = if dy >= 0.0 {
+        bb[1] - ba[3]
+    } else {
+        ba[1] - bb[3]
+    };
+    let xgap = if dx >= 0.0 {
+        bb[0] - ba[2]
+    } else {
+        ba[0] - bb[2]
+    };
     let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (vgap < 0.05 && xgap > vgap.max(0.0));
     let (s, t) = if level {
         if dx >= 0.0 {
