@@ -1187,11 +1187,12 @@ impl Bridge {
                 c.name
             ));
         }
+        let edit = c.edit.clone();
         let h = self.dirs.history(&name);
         let (meta, old) = h.doc(&which)?;
         // what is there now is kept first: a restore never destroys anything
         let now = self
-            .local("/local/dump", &json!({"edit":c.edit.clone()}))
+            .local("/local/dump", &json!({"edit":edit.clone()}))
             .await?;
         let kept = h
             .take(
@@ -1211,7 +1212,6 @@ impl Bridge {
                 m.insert("board_id".into(), json!(board_id(&name)));
             }
         }
-        let edit = c.edit.clone();
         self.local("/local/replace", &json!({"edit":edit.clone(),"doc":doc}))
             .await?;
         // the room was replaced: sign in again (same key, so the link does not change)
