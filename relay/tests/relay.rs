@@ -2664,7 +2664,7 @@ mod bridge_tests {
 
     /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
     /// arrow down each column, drawn in one wb_diagram call. The board must come back with no
-    /// lint and no crossings. (Group-is-kept and unknown-keys-refused join this once F1 lands.)
+    /// lint and no crossings. It also checks a group is kept and an unknown key refused.
     #[tokio::test]
     async fn a_fresh_agent_shop_diagram_has_no_lint_and_no_crossings() {
         let root = store_dir("shop");
@@ -2696,6 +2696,23 @@ mod bridge_tests {
         assert_eq!(v["nodes"].as_array().unwrap().len(), 20, "{t}");
         assert_eq!(v["quality"]["total"], 0, "{t}");
         assert_eq!(v["quality"]["crossings"], 0, "{t}");
+        // F1: a group on add_shape is kept, a key no op takes is refused and changes nothing
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"extra","x":0.4,"y":0.45,"group":"tier-9"}])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("tier-9"), "{r}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"oops","x":0.5,"y":0.45,"grp":"x"}])),
+        )
+        .await;
+        assert!(bad && t.contains("is not a key"), "{t}");
     }
 
     #[tokio::test]
