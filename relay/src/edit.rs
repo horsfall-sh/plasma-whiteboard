@@ -6,7 +6,7 @@
 //! Nothing here touches a room. Items of other layers are never in `items`, so they cannot be
 //! named: the board's own rules for people (layers, node names, limits) apply on top.
 
-use crate::keys::valid_id;
+use crate::keys::{valid_group, valid_id};
 use crate::look;
 use serde_json::{json, Value};
 
@@ -619,9 +619,29 @@ fn group_of(o: &Value) -> Result<Option<Option<String>>, String> {
     match o.get("group") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(g)) if valid_id(g) => Ok(Some(Some(g.clone()))),
-        Some(_) => Err("group: letters, digits, - and _, up to 40 (null clears)".into()),
+        Some(Value::String(g)) if valid_group(g) => Ok(Some(Some(g.clone()))),
+        Some(_) => Err("group: letters, digits, space, - _ ( ), up to 40 (null clears)".into()),
     }
+}
+
+/// An `add_shape` of a frame with no x and y whose box a later `fit_frame` of the same call
+/// gives: it gets a stand-in corner, so the caller need not make one up.
+fn fitted_later(o: &Value, later: &[Value]) -> Option<Value> {
+    let is = |o: &Value, k: &str, v: &str| o.get(k).and_then(Value::as_str) == Some(v);
+    let name = o.get("name").and_then(Value::as_str)?;
+    let boxless = is(o, "op", "add_shape")
+        && is(o, "kind", "frame")
+        && o.get("x").is_none()
+        && o.get("y").is_none()
+        && later
+            .iter()
+            .any(|l| is(l, "op", "fit_frame") && is(l, "id", name));
+    boxless.then(|| {
+        let mut f = o.clone();
+        f["x"] = json!(0.0);
+        f["y"] = json!(0.0);
+        f
+    })
 }
 
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
@@ -673,10 +693,19 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             }
             let (x0, y0, x1, y1) = u.ok_or("members: none")?;
             let (nx0, ny0, nx1, ny1) = (x0 - pad, y0 - pad - title, x1 + pad, y1 + pad);
-            if nx0 < -1.0 || nx1 > 2.0 || ny0 < -0.5625 || ny1 > 1.125 {
-                return Err("fit_frame: the frame would pass the page (x -1..2, y -0.5625..1.125)".into());
-            }
-            set_pts(c.edit(f), &[nx0, ny0, 0.5, nx1, ny1, 0.5]);
+            // air or a title band that would pass the page stops at its edge; the members are on
+            // the page, so they stay inside
+            set_pts(
+                c.edit(f),
+                &[
+                    nx0.max(-1.0),
+                    ny0.max(-0.5625),
+                    0.5,
+                    nx1.min(2.0),
+                    ny1.min(1.125),
+                    0.5,
+                ],
+            );
         }
         "add_shape" => {
             only_keys(o, op)?;
@@ -1715,7 +1744,7 @@ fn reroute(c: &mut Ctx) {
             .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) != Some("frame"))
             .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
             .collect();
-    lanes::separate(&mut runs, &gaps, &boxes);
+    lanes::separate_off(&mut runs, &gaps, &boxes, &borders(c));
     for ((i, how, _), run) in paths.into_iter().zip(runs) {
         let w: Vec<(f64, f64)> = run[1..run.len() - 1]
             .iter()
@@ -1751,6 +1780,14 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
     if let Some(w) = rt_compute(c, i, &how) {
         rt_write(c, i, &how, w);
     }
+}
+
+/// The boxes of the frames, whose borders a route should not run along.
+fn borders(c: &Ctx) -> Vec<[f64; 4]> {
+    c.es.iter()
+        .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) == Some("frame"))
+        .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
+        .collect()
 }
 
 /// The bends the route `how` (elbow, curve or lazy) gives line `i` now.
@@ -1789,7 +1826,7 @@ fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
             .collect();
     let kind_rt =
         wb_page::route::RouteKind::from_key(how).unwrap_or(wb_page::route::RouteKind::Elbow);
-    let w = wb_page::route::route(kind_rt, a, b, &others, &own, avoid);
+    let w = wb_page::route::route_off(kind_rt, a, b, &others, &own, avoid, &borders(c));
     Some(w)
 }
 
@@ -1969,7 +2006,8 @@ pub fn plan(
     for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
         let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
         let mut here = faults(o);
-        let done = one(&mut c, o);
+        let filled = fitted_later(o, &ops[n + 1..]);
+        let done = one(&mut c, filled.as_ref().unwrap_or(o));
         // now, so a later op of the call (a layout) places the shape at its grown height
         for e in c.es.iter_mut().filter(|e| !e.dead) {
             if e.orig.is_none() || e.dirty {
@@ -2221,7 +2259,7 @@ mod tests {
         );
         assert!(run(json!([{"op":"set_group","id":"mine","group":"tier-2"}])).is_ok());
         assert!(run(json!([{"op":"set_group","ids":["a1"],"group":null}])).is_ok());
-        let e = run(json!([{"op":"set_group","id":"a1","group":"bad name"}]))
+        let e = run(json!([{"op":"set_group","id":"a1","group":"bad/name"}]))
             .err()
             .expect("an error");
         assert!(e.contains("group:"), "{e}");
@@ -3289,6 +3327,18 @@ mod tests {
             .find(|f| f["lint"] == "crossings")
             .and_then(|f| f["count"].as_u64())
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_frame_fitted_later_needs_no_box_and_stops_at_the_page_edge() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":-0.99,"y":-0.55},
+            {"op":"add_shape","name":"fr","kind":"frame","text":"F"},
+            {"op":"fit_frame","id":"fr","members":["a"],"pad":0.05}]))
+            .unwrap();
+        let alone = json!([{"op":"add_shape","name":"g","kind":"frame"}]);
+        assert!(b.go(alone).is_err());
     }
 
     #[test]

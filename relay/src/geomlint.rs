@@ -391,6 +391,73 @@ fn jog_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
     })
 }
 
+/// Whether another arrow ends on a side this one ends on: the steps of a fan-out or fan-in
+/// come with sharing the side, and moving a shape for one arrow only bends the other.
+fn shares_a_side(a: &Arrow, all: &[Arrow]) -> bool {
+    let sides = |x: &Arrow| {
+        x.ends
+            .iter()
+            .flatten()
+            .map(|e| (e.n.clone(), e.s))
+            .collect::<Vec<_>>()
+    };
+    let mine = sides(a);
+    all.iter()
+        .filter(|o| o.name != a.name)
+        .any(|o| sides(o).iter().any(|s| mine.contains(s)))
+}
+
+/// How far two end shapes overlap across a run, when a straight line in that overlap would
+/// meet no third shape: the step between them can go even when the heads leave it no room.
+fn overlap_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
+    let (from, to) = (a.ends[0]?.n.as_str(), a.ends[1]?.n.as_str());
+    let b = [from, to].map(|n| scene.nodes.get(n).map(|nd| nd.bb.map(|v| v * BW)));
+    let (p, q) = (b[0]?, b[1]?);
+    let i = usize::from(level);
+    let (lo, hi) = (p[i].max(q[i]), p[i + 2].min(q[i + 2]));
+    if hi - lo < BARE_MARGIN {
+        return None;
+    }
+    let mid = (lo + hi) / 2.0;
+    let (s, e) = (a.route[0], a.route[3]);
+    let (s, e) = if level {
+        ((s.0, mid), (e.0, mid))
+    } else {
+        ((mid, s.1), (mid, e.1))
+    };
+    let blocked = scene.nodes.iter().any(|(name, nd)| {
+        nd.kind != BoxKind::Frame
+            && name != from
+            && name != to
+            && seg_meets_rect(s, e, &nd.bb.map(|v| v * BW))
+    });
+    if blocked {
+        return None;
+    }
+    let by = if level {
+        a.route[0].1 - a.route[3].1
+    } else {
+        a.route[0].0 - a.route[3].0
+    } / BW;
+    let axis = if level { "dy" } else { "dx" };
+    Some(format!(
+        "the two shapes overlap across the run: line them up: {{\"op\":\"move\",\"id\":\"{to}\",\"{axis}\":{by:.3}}}"
+    ))
+}
+
+/// A step of a few pixels inside a longer route: two runs the same way with a short piece
+/// across between them.
+fn small_step(route: &[(f64, f64)], most: f64) -> Option<f64> {
+    route.windows(4).find_map(|w| {
+        let d = |i: usize| (w[i + 1].0 - w[i].0, w[i + 1].1 - w[i].1);
+        let (a, b, c) = (d(0), d(1), d(2));
+        let step = b.0.hypot(b.1);
+        let square = |u: (f64, f64)| (u.0 * b.0 + u.1 * b.1).abs() < 0.5;
+        (step > 0.5 && step <= most && square(a) && square(c) && a.0 * c.0 + a.1 * c.1 > 0.0)
+            .then_some(step)
+    })
+}
+
 /// The final-run and corner lints.
 pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
     let mut out = Vec::new();
@@ -426,15 +493,27 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             let plumb = s0.0.abs() < 0.5 && s2.0.abs() < 0.5 && s1.1.abs() < 0.5;
             let step = if level { s1.1.abs() } else { s1.0.abs() };
             let mut jogged = false;
-            if (level || plumb) && step > JOG_TOL {
-                if let Some(fix) = jog_fix(a, scene, level) {
+            // a heavy line shows a smaller step
+            let tol = if a.lw > JOG_TOL + 1.0 { 1.0 } else { JOG_TOL };
+            if (level || plumb) && step > tol {
+                let fix = jog_fix(a, scene, level).or_else(|| {
+                    (step > NEAR_STEP && !shares_a_side(a, ar))
+                        .then(|| overlap_fix(a, scene, level))?
+                });
+                if let Some(fix) = fix {
                     jogged = true;
                     out.push(json!({"lint":"jog","id":a.name,"jog":step.round(),"fix":fix}));
                 }
             }
-            if (level || plumb) && !jogged && step > JOG_TOL && step <= NEAR_STEP {
+            if (level || plumb) && !jogged && step > tol && step <= NEAR_STEP.max(a.lw) {
                 out.push(json!({"lint":"near_level","id":a.name,"off":step.round(),
                     "fix":"an elbow with a step of a few pixels between its parallel runs: line the two ends up so the run is straight, or move one shape so the step is a real bend"}));
+            }
+        }
+        if n > 4 {
+            if let Some(step) = small_step(&a.route, NEAR_STEP.max(a.lw)) {
+                out.push(json!({"lint":"near_level","id":a.name,"off":step.round(),
+                    "fix":"a step of a few pixels in the route: line the two ends up or move one shape"}));
             }
         }
         for e in 0..2 {
@@ -889,6 +968,90 @@ mod tests {
         }
         let f = board(&fixed);
         assert!(jogs(&f).is_empty(), "{f:?}");
+    }
+
+    #[test]
+    fn labels_on_titles_loose_frames_and_inner_steps_are_named() {
+        let mut frame = boxi("f", "frame", [0.0, 0.0, 0.8, 0.5]);
+        frame["sh"]["l"] = json!("Payments");
+        let mut l = free("l", 0.003, [0.1, 0.3, 0.6, 0.3], Some("pays"));
+        l["sh"]["ax"] = json!(0.03);
+        l["sh"]["ay"] = json!(0.015);
+        let f = lint(&[frame.clone(), l], 50);
+        let on = f.iter().find(|x| x["lint"] == "label_overlap");
+        assert!(
+            on.is_some_and(|x| x["with"].to_string().contains("title f")),
+            "{f:?}"
+        );
+        let f = crate::readability::readability(&[frame, boxi("a", "rect", [0.05, 0.1, 0.2, 0.2])]);
+        assert!(has(&f, "frame_size"), "{f:?}");
+        let step = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 3.0),
+            (20.0, 3.0),
+            (20.0, 40.0),
+        ];
+        assert_eq!(super::small_step(&step, 6.0), Some(3.0));
+        assert_eq!(super::small_step(&step, 2.0), None);
+    }
+
+    #[test]
+    fn an_inbound_column_is_no_flow_fault_but_one_return_arrow_is() {
+        let board = |back: usize| {
+            let mut its = Vec::new();
+            for (i, x) in [0.0, 0.3, 0.6, 0.9].iter().enumerate() {
+                its.push(boxi(&format!("n{i}"), "rect", [*x, 0.0, x + 0.1, 0.1]));
+            }
+            its.push(boxi("m", "rect", [0.9, 0.3, 1.0, 0.4]));
+            let ends = [
+                ("n0", "n1"),
+                ("n1", "n2"),
+                ("n2", "n3"),
+                ("n0", "n2"),
+                ("n0", "n3"),
+            ];
+            let more = [("n1", "n3"), ("n0", "n1"), ("m", "n2"), ("n3", "n2")];
+            for (i, (a, b)) in ends.iter().chain(&more[..2 + back]).enumerate() {
+                let mut l = free(&format!("l{i}"), 0.003, [0.1, 0.05, 0.3, 0.05], None);
+                l["sh"]["a"] = json!({"n":a,"s":1,"t":0.5});
+                l["sh"]["b"] = json!({"n":b,"s":3,"t":0.5});
+                its.push(l);
+            }
+            crate::readability::readability(&its)
+        };
+        assert!(has(&board(1), "flow"));
+        assert!(!has(&board(2), "flow"));
+    }
+
+    #[test]
+    fn a_step_between_overlapping_shapes_is_a_jog_unless_the_side_is_shared() {
+        let arrow = |name: &str, to: &str| {
+            let mut l = free(name, 0.003, [0.2, 0.05, 0.5, 0.12], None);
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
+            l["sh"]["b"] = json!({"n":to,"s":3,"t":0.5});
+            l["sh"]["rt"] = json!("elbow");
+            l["sh"]["w"] = json!([[0.35, 0.05], [0.35, 0.12]]);
+            l
+        };
+        let mut its = vec![
+            boxi("a", "rect", [0.0, 0.0, 0.2, 0.13]),
+            boxi("b", "rect", [0.5, 0.04, 0.7, 0.17]),
+            boxi("c", "rect", [0.5, 0.3, 0.7, 0.4]),
+            arrow("l", "b"),
+        ];
+        let jogs = |f: &[Value]| -> Vec<Value> {
+            f.iter().filter(|x| x["lint"] == "jog").cloned().collect()
+        };
+        assert!(!jogs(&lint(&its, 50)).is_empty());
+        its.push(arrow("m", "c"));
+        let f = lint(&its, 50);
+        assert!(
+            jogs(&f)
+                .iter()
+                .all(|j| !j.to_string().contains("overlap across")),
+            "{f:?}"
+        );
     }
 
     #[test]

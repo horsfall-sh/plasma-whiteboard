@@ -518,6 +518,16 @@ pub fn lane_gap(stroke_w: f64, label_size: Option<f64>) -> f64 {
 /// is moved only where that keeps it clear of `obstacles` and on the same side of the pieces
 /// before and after it.
 pub fn separate(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 4]]) {
+    separate_off(paths, gaps, obstacles, &[]);
+}
+
+/// [`separate`] that also moves a middle run off the borders of `frames`.
+pub fn separate_off(
+    paths: &mut [Vec<(f64, f64)>],
+    gaps: &[f64],
+    obstacles: &[[f64; 4]],
+    frames: &[[f64; 4]],
+) {
     // (path, first point of the run, vertical?)
     let mut runs: Vec<(usize, usize, bool)> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
@@ -637,15 +647,26 @@ pub fn separate(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 
             }
         }
     }
-    keep_off_end_runs(paths, gaps, obstacles);
+    keep_off_end_runs(paths, gaps, obstacles, frames);
 }
 
 /// The first and last run of a route hold its end points and cannot move; a middle run of
 /// another route that lies closer to one than the gap is moved away from it, on the side it
 /// was already on.
-fn keep_off_end_runs(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 4]]) {
-    // (path, vertical?, cross coordinate, span)
+fn keep_off_end_runs(
+    paths: &mut [Vec<(f64, f64)>],
+    gaps: &[f64],
+    obstacles: &[[f64; 4]],
+    frames: &[[f64; 4]],
+) {
+    // (path, vertical?, cross coordinate, span); a frame border belongs to no path
     let mut fixed: Vec<(usize, bool, f64, (f64, f64))> = Vec::new();
+    for r in frames {
+        fixed.push((usize::MAX, true, r[0], (r[1], r[3])));
+        fixed.push((usize::MAX, true, r[2], (r[1], r[3])));
+        fixed.push((usize::MAX, false, r[1], (r[0], r[2])));
+        fixed.push((usize::MAX, false, r[3], (r[0], r[2])));
+    }
     for (i, p) in paths.iter().enumerate() {
         if p.len() < 3 {
             continue;
@@ -679,7 +700,9 @@ fn keep_off_end_runs(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[
             };
             let mut to = was;
             for f in fixed.iter().filter(|f| f.0 != pi && f.1 == v) {
-                let gap = gaps[pi].max(gaps[f.0]);
+                let gap = gaps
+                    .get(f.0)
+                    .map_or(crate::route::KEEP, |g| gaps[pi].max(*g));
                 let overlap = span.1.min(f.3 .1) - span.0.max(f.3 .0);
                 if (to - f.2).abs() < gap - 1e-6 && overlap > 1e-4 {
                     to = if to >= f.2 { f.2 + gap } else { f.2 - gap };

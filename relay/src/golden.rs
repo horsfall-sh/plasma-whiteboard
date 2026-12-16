@@ -136,7 +136,9 @@ const CEILINGS: [(&str, u64, u64); 8] = [
     ("4-two-arrows-end-at-one-point", 0, 0),
     ("5-thin-beside-thick", 2, 1),
     ("6-routes-near-a-frame", 1, 0),
-    ("7-pipeline", 5, 1),
+    // 5 -> 7: the item 19 jog rules name two steps these routes already had (g28 44, g29 4),
+    // same geometry as at 340390504f
+    ("7-pipeline", 7, 1),
     ("8-three-line-label-on-a-short-box", 0, 0),
 ];
 
@@ -466,4 +468,78 @@ fn golden_boards_get_no_advice_on_looks_or_grouping() {
         }
     }
     assert!(said.is_empty(), "{said:#?}");
+}
+
+/// A-270 round 6, fixture 2: apply each printed advice op once, as printed. Its fault does not
+/// come back and no crossing is added.
+#[test]
+fn golden_printed_fixes_work_when_applied_once() {
+    let crossings = |v: &[Value]| {
+        lint::quality(v, true)["crossings"]
+            .as_u64()
+            .unwrap_or_default()
+    };
+    // a detour and two bends from sides the caller gave, then the golden boards
+    let mut boards = vec![
+        (
+            "pinned-detour",
+            json!({"nodes":[
+                {"name":"a","text":"a","x":0.0,"y":0.0,"w":0.2,"h":0.3},
+                {"name":"b","text":"b","x":0.34,"y":0.0,"w":0.2,"h":0.3}],
+                "edges":[{"from":"a","to":"b","from_side":"left","to_side":"right","route":"elbow"}]}),
+        ),
+        (
+            "pinned-bends",
+            json!({"nodes":[
+                {"name":"a","text":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+                {"name":"b","text":"b","x":0.5,"y":0.3,"w":0.2,"h":0.1}],
+                "edges":[{"from":"a","to":"b","from_side":"right","to_side":"left","route":"elbow"}]}),
+        ),
+    ];
+    boards.extend(fixtures());
+    for (name, args) in boards {
+        let items = settle(args).unwrap();
+        let faults = |v: &[Value]| {
+            let mut all = lint::lint(v, 2000);
+            // as `grouped` prints it: an op is there only once `checked` has tried it
+            let advice = crate::readability::readability(v);
+            all.extend(crate::readability::checked(v, advice));
+            all
+        };
+        let before = crossings(&items);
+        for f in faults(&items) {
+            let fix = f["fix"].as_str().unwrap_or_default();
+            // every op the line prints; a line with a blank to fill in is not one to paste
+            let ops: Result<Vec<Value>, _> = fix
+                .match_indices("{\"op\"")
+                .map(|(at, _)| {
+                    serde_json::Deserializer::from_str(&fix[at..])
+                        .into_iter()
+                        .next()
+                        .unwrap()
+                })
+                .collect();
+            let Ok(ops) = ops else { continue };
+            if ops.is_empty() {
+                continue;
+            }
+            let stored: Vec<Item> = items
+                .iter()
+                .map(|v| Item {
+                    id: v["id"].as_str().unwrap().into(),
+                    json: v.to_string(),
+                })
+                .collect();
+            let p = plan(&stored, &json!(ops), "w", &Last::default(), true)
+                .unwrap_or_else(|e| panic!("{name}: {f}: {e}"));
+            let mut after: Vec<Value> = items
+                .iter()
+                .filter(|v| !p.undo.iter().any(|u| v["id"] == *u))
+                .cloned()
+                .collect();
+            after.extend(p.frames);
+            assert!(crossings(&after) <= before, "{name}: {f} adds a crossing");
+            assert!(!faults(&after).contains(&f), "{name}: {f} came back");
+        }
+    }
 }

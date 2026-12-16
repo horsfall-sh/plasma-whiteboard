@@ -44,6 +44,37 @@ impl RouteKind {
 pub const PAD: f64 = 0.03;
 /// What a turn costs, in board units of extra length.
 const TURN: f64 = 0.03;
+/// How far a run keeps from a frame border it would otherwise run along.
+pub const KEEP: f64 = 0.012;
+/// What running along a frame border costs, per board unit: a wish, not a wall.
+const HUG: f64 = 3.0;
+
+/// The length of the level or upright segment `p`-`q` that runs within [`KEEP`] of a border of
+/// one of `frames`.
+fn along(frames: &[[f64; 4]], p: (f64, f64), q: (f64, f64)) -> f64 {
+    let mut sum = 0.0;
+    for r in frames {
+        let (at, lo, hi, edges) = if (p.1 - q.1).abs() < 1e-9 {
+            (
+                p.1,
+                p.0.min(q.0).max(r[0]),
+                p.0.max(q.0).min(r[2]),
+                [r[1], r[3]],
+            )
+        } else {
+            (
+                p.0,
+                p.1.min(q.1).max(r[1]),
+                p.1.max(q.1).min(r[3]),
+                [r[0], r[2]],
+            )
+        };
+        if hi > lo && edges.iter().any(|e| (at - e).abs() < KEEP - 1e-9) {
+            sum += hi - lo;
+        }
+    }
+    sum
+}
 
 /// The unit direction a line leaves side `side` of a shape in (`tri`: a triangle, whose sides
 /// run right edge, base, left edge).
@@ -118,7 +149,7 @@ pub fn orthogonal(
     own: &[[f64; 4]],
     pad: f64,
 ) -> Vec<(f64, f64)> {
-    search(a, b, obstacles, own, pad)
+    search(a, b, obstacles, own, &[], pad)
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
 }
 
@@ -130,14 +161,15 @@ fn search(
     b: End,
     obstacles: &[[f64; 4]],
     own: &[[f64; 4]],
+    frames: &[[f64; 4]],
     pad: f64,
 ) -> Option<Vec<(f64, f64)>> {
     if pad < PAD {
-        if let Some(v) = search_stub(a, b, obstacles, own, pad, PAD) {
+        if let Some(v) = search_stub(a, b, obstacles, own, frames, (pad, PAD)) {
             return Some(v);
         }
     }
-    search_stub(a, b, obstacles, own, pad, pad)
+    search_stub(a, b, obstacles, own, frames, (pad, pad))
 }
 
 fn search_stub(
@@ -145,8 +177,8 @@ fn search_stub(
     b: End,
     obstacles: &[[f64; 4]],
     own: &[[f64; 4]],
-    pad: f64,
-    stub_len: f64,
+    frames: &[[f64; 4]],
+    (pad, stub_len): (f64, f64),
 ) -> Option<Vec<(f64, f64)>> {
     let stub = |e: &End| match e.out {
         Some((dx, dy)) => (e.at.0 + dx * stub_len, e.at.1 + dy * stub_len),
@@ -161,6 +193,13 @@ fn search_stub(
     for r in &rects {
         xs.extend([r[0], r[2]]);
         ys.extend([r[1], r[3]]);
+    }
+    // a channel on each side of a frame border
+    for r in frames {
+        for d in [-1.5 * KEEP, 1.5 * KEEP] {
+            xs.extend([r[0] + d, r[2] + d]);
+            ys.extend([r[1] + d, r[3] + d]);
+        }
     }
     let (xs, ys) = (sorted(xs), sorted(ys));
     let (nx, ny) = (xs.len(), ys.len());
@@ -233,6 +272,7 @@ fn search_stub(
                 (p.1 - my).abs()
             };
             let mut step = len * (1.0 + 0.2 * (dev / span).min(1.0));
+            step += HUG * along(frames, p, q);
             if d != 4 && d != nd {
                 step += TURN;
             }
@@ -307,18 +347,31 @@ pub fn route(
     own: &[[f64; 4]],
     avoid: bool,
 ) -> Vec<(f64, f64)> {
+    route_off(_kind, a, b, obstacles, own, avoid, &[])
+}
+
+/// [`route`] that also keeps from running along the borders of `frames`.
+pub fn route_off(
+    _kind: RouteKind,
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    avoid: bool,
+    frames: &[[f64; 4]],
+) -> Vec<(f64, f64)> {
     if avoid {
         // Avoidance is a hard constraint: a tighter margin is tried before the line is allowed
         // to pass through a shape, and a path is only taken if it really clears every box.
         for pad in [PAD, PAD * 0.5, PAD * 0.2] {
-            if let Some(v) = search(a, b, obstacles, own, pad) {
+            if let Some(v) = search(a, b, obstacles, own, frames, pad) {
                 if clear_of(a.at, &v, b.at, obstacles) {
                     return v;
                 }
             }
         }
     }
-    search(a, b, &[], own, PAD)
+    search(a, b, &[], own, frames, PAD)
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
 }
 
@@ -391,6 +444,20 @@ mod tests {
 
     fn end(at: (f64, f64), out: (f64, f64)) -> End {
         End { at, out: Some(out) }
+    }
+
+    #[test]
+    fn a_route_does_not_run_along_a_frame_border() {
+        let (a, b) = (end((0.0, 0.0), (1.0, 0.0)), end((0.5, 0.0), (-1.0, 0.0)));
+        let frames = [[0.1, -0.2, 0.4, 0.004]];
+        let v = route_off(RouteKind::Elbow, a, b, &[], &[], true, &frames);
+        let mut p = vec![a.at];
+        p.extend(v);
+        p.push(b.at);
+        assert!(
+            p.windows(2).all(|w| along(&frames, w[0], w[1]) == 0.0),
+            "{p:?}"
+        );
     }
 
     /// Whether no piece of the path through `a`, `nodes`, `b` enters any box.

@@ -6,7 +6,7 @@
 //! Connectors are attached by anchor `{n,s,t}` so they follow when a shape moves. A node's text
 //! is the shape's own label (`l`), and an edge's text is the arrow's, so both travel with it.
 
-use crate::keys::valid_id;
+use crate::keys::{valid_group, valid_id};
 use crate::look;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -164,6 +164,39 @@ fn title_width(group: &str) -> f64 {
 
 /// Each group's frame round the places its members have now, in the order the groups first
 /// appear: `[x0, y0, x1, y1]`, never narrower than its title.
+/// What would make a diagram that runs off the page fit: a new origin when the whole page holds
+/// it, else how much too large it is and which nodes to draw in a first and a second call.
+fn misfit_hint(nodes: &[Node], across: f64, down: f64) -> String {
+    let (x, y) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
+    let over = (across / (x.1 - x.0)).max(down / (y.1 - y.0));
+    if over <= 1.0 {
+        return format!(
+            "origin: {{\"x\":{},\"y\":{}}} holds it whole (or draw it in two calls)",
+            x.0, y.0
+        );
+    }
+    let (on, off): (Vec<&Node>, Vec<&Node>) = nodes
+        .iter()
+        .partition(|n| n.x >= x.0 && n.y >= y.0 && n.x + n.w <= x.1 && n.y + n.h <= y.1);
+    let list = |v: &[&Node]| {
+        let mut s: Vec<&str> = v.iter().take(12).map(|n| n.name.as_str()).collect();
+        if v.len() > s.len() {
+            s.push("...");
+        }
+        s.join(", ")
+    };
+    let split = if on.is_empty() || off.is_empty() {
+        "draw it in two calls".to_string()
+    } else {
+        format!(
+            "draw [{}] in one call and [{}] in another",
+            list(&on),
+            list(&off)
+        )
+    };
+    format!("it is {over:.1}x the whole page: {split}, or shorten the text")
+}
+
 fn group_rects(nodes: &[Node]) -> Vec<(String, [f64; 4])> {
     let mut out: Vec<(String, [f64; 4])> = Vec::new();
     for n in nodes {
@@ -379,6 +412,202 @@ fn place_framed(
     }
 }
 
+/// A group, or one node in none, as a block of the dense layout.
+struct Cluster {
+    group: Option<String>,
+    members: Vec<usize>,
+}
+
+/// The clusters of a dense layout in the order they are packed, each with its layer: the longest
+/// path over the arrows between clusters, the order within a layer chosen to cut crossings.
+/// Members are listed as a walk along their own arrows meets them.
+fn clusters(nodes: &[Node], pairs: &[(usize, usize)]) -> Vec<(Cluster, usize)> {
+    let mut list: Vec<Cluster> = Vec::new();
+    let mut of = vec![0; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        let group = n.framed().map(str::to_string);
+        let found = list
+            .iter()
+            .position(|c| group.is_some() && c.group == group);
+        of[i] = found.unwrap_or_else(|| {
+            list.push(Cluster {
+                group,
+                members: Vec::new(),
+            });
+            list.len() - 1
+        });
+        list[of[i]].members.push(i);
+    }
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for &(a, b) in pairs.iter().filter(|&&(a, b)| of[a] == of[b]) {
+        near[a].push(b);
+        near[b].push(a);
+    }
+    let mut seen = vec![false; nodes.len()];
+    for c in &mut list {
+        let mut walked = Vec::with_capacity(c.members.len());
+        for &root in &c.members {
+            if std::mem::replace(&mut seen[root], true) {
+                continue;
+            }
+            let mut at = walked.len();
+            walked.push(root);
+            while at < walked.len() {
+                for &j in &near[walked[at]] {
+                    if !std::mem::replace(&mut seen[j], true) {
+                        walked.push(j);
+                    }
+                }
+                at += 1;
+            }
+        }
+        c.members = walked;
+    }
+    let count = list.len();
+    let between: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&(a, b)| (of[a], of[b]))
+        .filter(|&(a, b)| a != b)
+        .collect();
+    let back = crate::order::back_edges(count, &between);
+    let mut layer = vec![0; count];
+    for _ in 0..count {
+        let mut moved = false;
+        for (&(a, b), _) in between.iter().zip(&back).filter(|(_, &back)| !back) {
+            if layer[a] + 1 < count && layer[b] <= layer[a] {
+                layer[b] = layer[a] + 1;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let depth = layer.iter().max().map_or(0, |d| d + 1);
+    let mut cols: Vec<Vec<usize>> = vec![Vec::new(); depth];
+    for (c, &l) in layer.iter().enumerate() {
+        cols[l].push(c);
+    }
+    crate::order::untangle(&mut cols, &between, &vec![None; count]);
+    let mut list: Vec<Option<Cluster>> = list.into_iter().map(Some).collect();
+    cols.iter()
+        .flatten()
+        .filter_map(|&c| list[c].take().map(|x| (x, layer[c])))
+        .collect()
+}
+
+/// Places for a dense diagram with groups (A-270 r6 15): each group is a block of rows with
+/// room between its members for arrows, and the blocks are laid out along the flow in the order
+/// of the arrows between them. Err names the first group the page had no room for.
+fn place_blocks(
+    nodes: &mut [Node],
+    pairs: &[(usize, usize)],
+    right: bool,
+    origin: (f64, f64),
+) -> Result<(), String> {
+    let list = clusters(nodes, pairs);
+    let (wide, high) = (
+        crate::edit::PAGE_X.1 - origin.0,
+        crate::edit::PAGE_Y.1 - origin.1,
+    );
+    // (along the flow, across it)
+    let flip = |x: f64, y: f64| if right { (x, y) } else { (y, x) };
+    let (long, cross) = flip(wide, high);
+    let mut short = String::new();
+    // the widest gutter that fits, then the shape of the blocks
+    for gutter in [0.07, 0.055, 0.04, 0.03] {
+        let apart = f64::max(gutter, 0.06);
+        for shape in [1.6, 1.0, 2.5, 0.6] {
+            // each block: its columns, its cell and its size
+            let sizes: Vec<(usize, f64, f64, f64, f64)> = list
+                .iter()
+                .map(|(c, _)| {
+                    let cw = c.members.iter().map(|&i| nodes[i].w).fold(0.0, f64::max);
+                    let ch = c.members.iter().map(|&i| nodes[i].h).fold(0.0, f64::max);
+                    let k = c.members.len();
+                    let per = (k as f64 * shape * (ch + gutter) / (cw + gutter)).sqrt();
+                    let per = (per.ceil() as usize).clamp(1, k.max(1));
+                    let rows = k.div_ceil(per);
+                    let mut w = per as f64 * cw + (per - 1) as f64 * gutter;
+                    let mut h = rows as f64 * ch + (rows - 1) as f64 * gutter;
+                    if let Some(g) = &c.group {
+                        w = (w + 2.0 * FRAME_PAD).max(title_width(g));
+                        h += 2.0 * FRAME_PAD + FRAME_TITLE;
+                    }
+                    (per, cw, ch, w, h)
+                })
+                .collect();
+            // layer by layer first, then packed without regard to the layers
+            for by_layer in [true, false] {
+                // columns of blocks, each with its thickness and length
+                let mut cols: Vec<(Vec<usize>, f64, f64)> = Vec::new();
+                let mut used = 0.0;
+                let mut over = None;
+                for (k, (c, layer)) in list.iter().enumerate() {
+                    let (deep, len) = flip(sizes[k].3, sizes[k].4);
+                    let fits = cols.last().is_some_and(|col| {
+                        col.2 + apart + len <= cross && (!by_layer || list[col.0[0]].1 == *layer)
+                    });
+                    if fits {
+                        let col = cols.last_mut().expect("fits a column");
+                        col.0.push(k);
+                        used += (deep - col.1).max(0.0);
+                        col.1 = col.1.max(deep);
+                        col.2 += apart + len;
+                    } else {
+                        used += deep + if cols.is_empty() { 0.0 } else { apart };
+                        cols.push((vec![k], deep, len));
+                    }
+                    if len > cross || used > long {
+                        over = Some(
+                            c.group
+                                .clone()
+                                .unwrap_or_else(|| nodes[c.members[0]].name.clone()),
+                        );
+                        break;
+                    }
+                }
+                if let Some(name) = over {
+                    short = name;
+                    continue;
+                }
+                let longest = cols.iter().map(|c| c.2).fold(0.0, f64::max);
+                let mut along = 0.0;
+                for (ks, deep, len) in &cols {
+                    let mut across = (longest - len) / 2.0;
+                    for &k in ks {
+                        let (c, (per, cw, ch, w, h)) = (&list[k].0, sizes[k]);
+                        let (bdeep, blen) = flip(w, h);
+                        let (bx, by) = flip(along + (deep - bdeep) / 2.0, across);
+                        let inner = per as f64 * cw + (per - 1) as f64 * gutter;
+                        let (lead, top) = match c.group {
+                            Some(_) => ((w - inner) / 2.0, FRAME_PAD + FRAME_TITLE),
+                            None => (0.0, 0.0),
+                        };
+                        for (at, &i) in c.members.iter().enumerate() {
+                            let n = &mut nodes[i];
+                            n.x = origin.0
+                                + bx
+                                + lead
+                                + (at % per) as f64 * (cw + gutter)
+                                + (cw - n.w) / 2.0;
+                            n.y = origin.1
+                                + by
+                                + top
+                                + (at / per) as f64 * (ch + gutter)
+                                + (ch - n.h) / 2.0;
+                        }
+                        across += blen + apart;
+                    }
+                    along += deep + apart;
+                }
+                return Ok(());
+            }
+        }
+    }
+    Err(short)
+}
+
 /// Which side to leave `n` by and enter `m` by, for a layout that flows `right` or down.
 fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8) {
     // Box sides run top, right, bottom, left; a triangle's run right edge, base, left edge.
@@ -470,9 +699,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         Some("none") => false,
         _ => return Err("align: partners or none".into()),
     };
-    let group_frames = match args.get("group_frames") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
+    let asked_frames = match args.get("group_frames") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
         _ => return Err("group_frames: true or false".into()),
     };
     let ox = args
@@ -547,8 +776,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
         let group = match s(n, "group") {
             None => None,
-            Some(g) if valid_id(g) => Some(g.to_string()),
-            _ => return Err("group: letters, digits, - and _, up to 40".into()),
+            Some(g) if valid_group(g) => Some(g.to_string()),
+            _ => return Err("group: letters, digits, space, - _ ( ), up to 40".into()),
         };
         // The label wraps to the shape, so size it for its text: a shape that holds its text
         // in less of the box (an ellipse, a diamond, a triangle) is made bigger for it.
@@ -682,6 +911,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         to_side: Option<u8>,
         /// Which side of its line the caller wants the label on, as a unit direction.
         label_side: Option<(&'static str, (f64, f64))>,
+        /// Which end of its line the caller wants the label by.
+        label_at: Option<End>,
     }
     let mut edges: Vec<Edge> = Vec::new();
     for e in edges_in {
@@ -742,6 +973,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 _ => return Err("label_side: above, below, left or right".into()),
             }),
         };
+        let label_at = match e.get("label_at").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(match v.as_str() {
+                Some("start") => End::First,
+                Some("end") => End::Last,
+                _ => return Err("label_at: start or end".into()),
+            }),
+        };
         edges.push(Edge {
             a,
             b,
@@ -752,6 +991,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             from_side,
             to_side,
             label_side,
+            label_at,
         });
     }
 
@@ -846,7 +1086,26 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .iter()
         .map(|e| (e.a, e.b, e.label.chars().count()))
         .collect();
-    for (ox, oy, cols, grid) in &tries {
+    // a dense diagram with groups is laid out block by block, each group in its frame
+    let distinct: std::collections::HashSet<&str> = nodes.iter().filter_map(Node::framed).collect();
+    let dense_groups = distinct.len() > 1;
+    let mut blocked = false;
+    if big && dense_groups && asked_frames != Some(false) && nodes.iter().all(|n| n.fixed.is_none())
+    {
+        let from = if args.get("origin").is_some_and(|o| !o.is_null()) {
+            (ox, oy)
+        } else {
+            (-0.95, -0.52)
+        };
+        match place_blocks(&mut nodes, &pairs, right, from) {
+            Ok(()) => (blocked, fit) = (true, Ok(())),
+            Err(g) => notes_first.push(format!(
+                "group {g} did not fit the page as a block: draw it in its own call or shorten its text"
+            )),
+        }
+    }
+    let group_frames = blocked || asked_frames == Some(true);
+    for (ox, oy, cols, grid) in tries.iter().filter(|_| !blocked) {
         let (ox, oy) = (*ox, *oy);
         // the layer numbers this try reads while it lines partners up
         for (li, c) in cols.iter().enumerate() {
@@ -874,6 +1133,23 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     + gap_node * (c.len().saturating_sub(1)) as f64
             };
             let longest = cols.iter().map(span).fold(0.0, f64::max);
+            // a labelled fan-out keeps room for each label on the arrow's own last run; the
+            // tighter steps drop it, so a diagram that fitted still fits
+            let room = |li: usize| -> f64 {
+                if !right || gap_layer < GAP_LAYER {
+                    return 0.0;
+                }
+                edges
+                    .iter()
+                    .filter(|e| {
+                        nodes[e.a].layer == li
+                            && nodes[e.b].layer == li + 1
+                            && edges.iter().filter(|o| o.a == e.a).count() > 1
+                    })
+                    .map(|e| 2.0 * label_room(&e.label))
+                    .fold(0.0, f64::max)
+            };
+            let after: Vec<f64> = (0..cols.len()).map(room).collect();
             let mut pos = 0.0;
             for (li, c) in cols.iter().enumerate() {
                 let mut off = (longest - span(c)) / 2.0;
@@ -891,7 +1167,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                         off += w + gap_node;
                     }
                 }
-                pos += thick[li] + gap_layer;
+                pos += thick[li] + gap_layer.max(after[li]);
             }
             if group_frames {
                 place_framed(
@@ -972,8 +1248,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     || far_y > page_y.1
                     || spots.iter().any(|b| b[0] < page_x.0 || b[1] < page_y.0))
             {
+                let hint = misfit_hint(&nodes, far_x - ox, far_y - oy);
                 fit = Err(format!(
-                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; move the origin up or left, draw it in two calls or shorten the text",
+                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; {hint}",
                     far_x - ox,
                     far_y - oy,
                     page_x.1 - ox,
@@ -1003,6 +1280,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     // group frames go in first, so the members and arrows are drawn over them
     let mut framed: Vec<String> = Vec::new();
     let mut frame_notes: Vec<String> = Vec::new();
+    if !group_frames && asked_frames.is_none() && nodes.iter().any(|n| n.group.is_some()) {
+        frame_notes
+            .push("groups are only tags: group_frames: true draws a frame round each".into());
+    }
     if group_frames {
         let rects = group_rects(&nodes);
         if rects.is_empty() {
@@ -1015,11 +1296,20 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             // the frame goes by its group's name unless the call already uses it
             let taken =
                 |w: &str| at.contains_key(w) || edges.iter().any(|e| e.name.as_deref() == Some(w));
-            let name = if taken(g) || g.starts_with("cyl_") {
-                format!("frame-{}", g.chars().take(34).collect::<String>())
+            let id_of = g.replace([' ', '(', ')'], "-");
+            let mut name = if taken(&id_of) || id_of.starts_with("cyl_") {
+                format!("frame-{}", id_of.chars().take(34).collect::<String>())
             } else {
-                g.clone()
+                id_of
             };
+            // two titles may differ only in what a name cannot hold
+            if framed.contains(&name) {
+                name = format!(
+                    "{}-{}",
+                    name.chars().take(36).collect::<String>(),
+                    framed.len()
+                );
+            }
             if taken(&name) {
                 return Err(format!("group {g}: rename the node or edge called {name}"));
             }
@@ -1081,11 +1371,11 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         frames.push(f);
     }
     // sides first, then spread the arrows that meet one side along it
-    let picked: Vec<(u8, u8)> = edges
+    let mut picked: Vec<(u8, u8)> = edges
         .iter()
         .map(|e| {
             let (a, b) = (&nodes[e.a], &nodes[e.b]);
-            let (sa, sb) = if a.fixed.is_some() || b.fixed.is_some() {
+            let (sa, sb) = if blocked || a.fixed.is_some() || b.fixed.is_some() {
                 placed_sides(a, b)
             } else {
                 let same = a.layer == b.layer;
@@ -1095,6 +1385,41 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             (e.from_side.unwrap_or(sa), e.to_side.unwrap_or(sb))
         })
         .collect();
+    // 4 or more arrows leaving one shape leave by one side, the one toward the middle of where
+    // they go, each whose target lies wholly beyond that side; a pinned side stays
+    for (i, a) in nodes.iter().enumerate().filter(|(_, a)| a.kind != "tri") {
+        let out: Vec<usize> = (0..edges.len())
+            .filter(|&k| edges[k].a == i && edges[k].from_side.is_none())
+            .collect();
+        if out.len() < 4 {
+            continue;
+        }
+        let (dx, dy) = out.iter().fold((0.0, 0.0), |sum, &k| {
+            let b = &nodes[edges[k].b];
+            (
+                sum.0 + (b.x + b.w / 2.0) - (a.x + a.w / 2.0),
+                sum.1 + (b.y + b.h / 2.0) - (a.y + a.h / 2.0),
+            )
+        });
+        let side: u8 = match (f64::abs(dx) >= f64::abs(dy), dx >= 0.0, dy >= 0.0) {
+            (true, true, _) => 1,
+            (true, false, _) => 3,
+            (false, _, true) => 2,
+            (false, _, false) => 0,
+        };
+        for k in out {
+            let b = &nodes[edges[k].b];
+            let beyond = match side {
+                1 => b.x >= a.x + a.w,
+                3 => b.x + b.w <= a.x,
+                2 => b.y >= a.y + a.h,
+                _ => b.y + b.h <= a.y,
+            };
+            if beyond {
+                picked[k].0 = side;
+            }
+        }
+    }
     let mut sp: Vec<look::SpreadEnd> = Vec::new();
     for (e, &(sa, sb)) in edges.iter().zip(&picked) {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
@@ -1159,6 +1484,15 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let mut said: Vec<Value> = Vec::new();
     let mut wanted: Vec<(usize, &str, (f64, f64))> = Vec::new();
     apart_facing(&nodes, &pairs, &picked, &mut ts);
+    // the borders a routed arrow should cross, not run along
+    let mut borders: Vec<[f64; 4]> = nodes
+        .iter()
+        .filter(|n| n.kind == "frame")
+        .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+        .collect();
+    if group_frames {
+        borders.extend(group_rects(&nodes).into_iter().map(|g| g.1));
+    }
     for (k, e) in edges.iter().enumerate() {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
         let (sa, sb) = picked[k];
@@ -1187,7 +1521,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         look::apply(&mut f, &e.style)?;
         // an arrow to or from a placed node bends once by default; a plain straight run would
         // slant across the board when the two are not level
-        let placed = nodes[e.a].fixed.is_some() || nodes[e.b].fixed.is_some();
+        let placed = blocked || nodes[e.a].fixed.is_some() || nodes[e.b].fixed.is_some();
         let route = e
             .style
             .get("route")
@@ -1208,13 +1542,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                         .map(rect)
                         .collect();
                     let avoid = f["sh"].get("av").is_none();
-                    let w = wb_page::route::route(
+                    let w = wb_page::route::route_off(
                         kind,
                         end(a, sa, pa),
                         end(b, sb, pb),
                         &others,
                         &[rect(a), rect(b)],
                         avoid,
+                        &borders,
                     );
                     f["sh"]["rt"] = json!(how);
                     if !w.is_empty() {
@@ -1245,7 +1580,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
         .collect();
     let mut runs: Vec<Vec<(f64, f64)>> = lane_runs.iter().map(|(_, r)| r.clone()).collect();
-    wb_page::lanes::separate(&mut runs, &gaps, &boxes);
+    wb_page::lanes::separate_off(&mut runs, &gaps, &boxes, &borders);
     for ((i, _), run) in lane_runs.iter().zip(runs) {
         // a bend that lies on the line between its neighbours is no bend: a run that
         // levelled out to a straight line keeps no waypoints
@@ -1272,12 +1607,123 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let mut notes = notes_first;
     notes.extend(frame_notes);
     notes.extend(place_labels(&mut frames, &wanted));
+    // where along its line each label starts: the end the caller named, else for a fan-out the
+    // arrow's own last run when the label fits there, clear of the shared trunk
+    let label_faults = |frames: &[Value]| {
+        let mut n: HashMap<String, usize> = HashMap::new();
+        for f in crate::lint::lint(frames, 2000) {
+            let kind = f["lint"].as_str().unwrap_or("");
+            if let (true, Some(id)) = (kind.starts_with("label_"), f["id"].as_str()) {
+                *n.entry(id.to_string()).or_default() += 1;
+            }
+        }
+        n
+    };
+    let before = label_faults(&frames);
+    // the labels moved without being asked, with the place each had
+    let mut moved: Vec<(String, Option<Value>)> = Vec::new();
+    for (e, said) in edges.iter().zip(&mut said) {
+        let id = said["id"].clone();
+        let Some(f) = frames.iter_mut().find(|f| f["sh"]["rf"] == id) else {
+            continue;
+        };
+        if e.label.is_empty() {
+            continue;
+        }
+        let fan = e.label_side.is_none() && edges.iter().filter(|o| o.a == e.a).count() > 1;
+        let by_hand = ["lx", "ly", "ax", "ay", "lt"]
+            .iter()
+            .any(|k| f["sh"].get(*k).is_some());
+        let end = e.label_at.or((fan && !by_hand).then_some(End::Last));
+        let Some(end) = end else { continue };
+        let need = e.label_at.map_or(label_room(&e.label), |_| 0.0);
+        if let Some(t) = run_at(f, end, need) {
+            let old = f["sh"].get("lt").cloned();
+            f["sh"]["lt"] = json!(r(t));
+            if let (None, Some(id)) = (e.label_at, id.as_str()) {
+                moved.push((id.to_string(), old));
+            }
+        }
+    }
+    // a label that met new trouble on its own run goes back where it was
+    if !moved.is_empty() {
+        let after = label_faults(&frames);
+        for (id, old) in moved {
+            if after.get(&id) <= before.get(&id) {
+                continue;
+            }
+            let f = frames.iter_mut().find(|f| f["sh"]["rf"] == id.as_str());
+            if let Some(sh) = f.and_then(|f| f["sh"].as_object_mut()) {
+                match old {
+                    Some(t) => sh.insert("lt".into(), t),
+                    None => sh.remove("lt"),
+                };
+            }
+        }
+    }
+    let boxes = crate::lint::label_boxes(&frames);
+    for said in &mut said {
+        if let Some(b) = said["id"].as_str().and_then(|id| boxes.get(id)) {
+            said["label_box"] = json!(b.map(r));
+        }
+    }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
         nodes: nodes.iter().map(|n| n.name.clone()).chain(framed).collect(),
         edges: said,
         notes,
+    })
+}
+
+/// An end of an arrow's line.
+#[derive(Clone, Copy)]
+enum End {
+    First,
+    Last,
+}
+
+/// The length of line a label needs to sit beside it: its width, at most the usual column, and
+/// some air.
+fn label_room(label: &str) -> f64 {
+    if label.is_empty() {
+        0.0
+    } else {
+        (label.chars().count() as f64 * CHAR_W).min(wb_page::label::EDGE_WIDTH) + 0.02
+    }
+}
+
+/// How far along its route (0 to 1) the middle of an arrow's first or last run lies, when
+/// that run is at least `need` long.
+fn run_at(f: &Value, end: End, need: f64) -> Option<f64> {
+    let at = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let mut route = vec![(at(&f["pts"][0]), at(&f["pts"][1]))];
+    if let Some(w) = f["sh"]["w"].as_array() {
+        route.extend(w.iter().map(|p| (at(&p[0]), at(&p[1]))));
+    }
+    route.push((at(&f["pts"][3]), at(&f["pts"][4])));
+    let runs: Vec<f64> = route
+        .windows(2)
+        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+        .collect();
+    let total: f64 = runs.iter().sum();
+    let run = match end {
+        End::First => *runs.first()?,
+        End::Last => *runs.last()?,
+    };
+    if total <= 0.0 || run < need {
+        return None;
+    }
+    // a straight line is one run: the label goes toward the asked end
+    if runs.len() == 1 {
+        return Some(match end {
+            End::First => 0.35,
+            End::Last => 0.65,
+        });
+    }
+    Some(match end {
+        End::First => run / 2.0 / total,
+        End::Last => 1.0 - run / 2.0 / total,
     })
 }
 
@@ -1464,6 +1910,53 @@ mod tests {
             let v = json!({"nodes":[{"name":"a"},{"name":"b"}],"edges":bad});
             assert!(layout(&v, "t", true).is_err(), "{v}");
         }
+    }
+
+    #[test]
+    fn a_labelled_fan_out_and_label_at_put_labels_on_the_end_run_and_give_their_boxes() {
+        let d = layout(
+            &json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],
+                "edges":[{"from":"a","to":"b","name":"x","label":"reads rows"},
+                    {"from":"a","to":"c","name":"y","label":"writes","label_at":"start"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        let t = |n: &str| {
+            let f = d.frames.iter().find(|f| f["sh"]["rf"] == n).unwrap();
+            f["sh"]["lt"].as_f64().unwrap()
+        };
+        assert!(t("x") > 0.5 && t("y") < 0.5, "{} {}", t("x"), t("y"));
+        assert!(d.edges.iter().all(|e| e["label_box"][2].as_f64().is_some()));
+        assert!(layout(
+            &json!({"nodes":[{"name":"a"},{"name":"b"}],
+                "edges":[{"from":"a","to":"b","label":"l","label_at":"mid"}]}),
+            "t",
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn four_arrows_leaving_one_shape_leave_by_one_side() {
+        let at = |name: &str, x: f64, y: f64| json!({"name":name,"x":x,"y":y,"w":0.2,"h":0.08});
+        let d = layout(
+            &json!({"nodes":[at("s", -0.9, -0.04), at("a", -0.45, -0.5), at("b", -0.45, -0.2),
+                    at("c", -0.45, 0.12), at("e", -0.45, 0.42)],
+                "edges":[{"from":"s","to":"a"},{"from":"s","to":"b"},{"from":"s","to":"c"},
+                    {"from":"s","to":"e"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        let sides: Vec<&Value> = d
+            .frames
+            .iter()
+            .filter(|f| f["sh"]["k"] == "line")
+            .map(|f| &f["sh"]["a"]["s"])
+            .collect();
+        assert_eq!(sides.len(), 4);
+        assert!(sides.iter().all(|s| *s == 1), "{sides:?}");
     }
 
     #[test]
@@ -1664,6 +2157,57 @@ mod tests {
                 .collect();
             assert!(faults.is_empty(), "{dir}: {faults:?}");
         }
+    }
+
+    #[test]
+    fn a_dense_grouped_diagram_gets_a_frame_per_group_and_arrows_that_go_round() {
+        let nodes: Vec<Value> = (0..100)
+            .map(|i| json!({"name":format!("n{i}"),"group":format!("g{}", i / 10)}))
+            .collect();
+        let edges: Vec<Value> = (0..200)
+            .map(|i| {
+                let (from, step) = if i < 100 { (i, 1) } else { (i - 100, 7) };
+                json!({"from":format!("n{from}"),"to":format!("n{}", (from + step) % 100)})
+            })
+            .collect();
+        for dir in ["right", "down"] {
+            let l = layout(
+                &json!({"nodes":nodes,"edges":edges,"direction":dir}),
+                "t",
+                true,
+            )
+            .unwrap();
+            let framed = l.frames.iter().filter(|f| f["sh"]["k"] == "frame").count();
+            assert_eq!(framed, 10, "{dir}: {:?}", l.notes);
+            let through = crate::lint::lint(&l.frames, 2000)
+                .into_iter()
+                .filter(|x| x["lint"] == "arrow_crosses_shape")
+                .count();
+            assert!(through < 20, "{dir}: {through} arrows through shapes");
+        }
+    }
+
+    #[test]
+    fn a_diagram_too_big_for_the_page_says_how_to_make_it_fit() {
+        let nodes: Vec<Value> = (0..40)
+            .map(|i| json!({"name":format!("n{i}"),"text":"a long node title to take room"}))
+            .collect();
+        let edges: Vec<Value> = (1..40)
+            .map(|i| json!({"from":format!("n{}", i - 1),"to":format!("n{i}")}))
+            .collect();
+        let near = json!({"nodes":[{"name":"a"},{"name":"b"}],"edges":[{"from":"a","to":"b"}],
+            "origin":{"x":1.9,"y":0.0}});
+        let said = layout(&near, "t", true).err().unwrap();
+        assert!(said.contains("holds it whole"), "{said}");
+        let said = layout(&json!({"nodes":nodes,"edges":edges}), "t", true).err();
+        assert!(said.is_none_or(|s| s.contains("in another") || s.contains("two calls")));
+    }
+
+    #[test]
+    fn a_group_may_be_titled_with_spaces_and_brackets() {
+        let nodes = json!([{"name":"a","group":"data (hot)"},{"name":"b","group":"data -hot-"}]);
+        let l = layout(&json!({"nodes":nodes,"group_frames":true}), "t", true).unwrap();
+        assert_eq!(l.nodes, ["a", "b", "data--hot-", "data--hot--1"]);
     }
 
     #[test]

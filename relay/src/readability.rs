@@ -20,6 +20,10 @@ use wb_page::svg::BW;
 const MIN_ANGLE: f64 = 60.0;
 /// A route this much longer than the straight line between its ends is a detour.
 const DETOUR: f64 = 1.5;
+/// The most fix ops `checked` tries on a copy of the board in one call (each is a whole edit).
+/// The empty width or height (board px) a frame may keep before it counts as oversize.
+const SPARE: f64 = 200.0;
+const MAX_TRIED: usize = 16;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
@@ -62,6 +66,103 @@ fn gap(a: &Rect, b: &Rect) -> f64 {
 
 fn advice(lint: &str, id: &str, fix: String) -> Value {
     json!({"lint":lint,"id":id,"fix":fix})
+}
+
+/// Advice whose fix is an edit op: `_why` and `_ops` (best first) are for `checked`.
+fn op_advice(lint: &str, id: &str, why: String, ops: Vec<Value>, after: &str) -> Value {
+    let fix = match ops.first() {
+        Some(op) => format!("{why}: {op}{after}"),
+        None => format!("{why}{after}"),
+    };
+    json!({"lint":lint,"id":id,"fix":fix,"_why":why,"_ops":ops})
+}
+
+/// Where arrow segments cross, on the whole board.
+fn crossing_count(items: &[Value]) -> usize {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let lines = arrows(&its, &scene, &HashMap::new());
+    let mut n = 0;
+    for (x, a) in lines.iter().enumerate().take(MAX_PAIRS) {
+        for b in lines.iter().take(MAX_PAIRS).skip(x + 1) {
+            for p in a.route.windows(2) {
+                n += b.route.windows(2).filter(|q| crosses(p, q)).count();
+            }
+        }
+    }
+    n
+}
+
+/// The board as it would be after `op`, if the op changes anything.
+fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
+    let stored: Vec<crate::edit::Item> = items
+        .iter()
+        .filter_map(|v| {
+            Some(crate::edit::Item {
+                id: v.get("id")?.as_str()?.to_string(),
+                json: v.to_string(),
+            })
+        })
+        .collect();
+    let p = crate::edit::plan(&stored, &json!([op]), "v", &Default::default(), true).ok()?;
+    let mut after: Vec<Value> = items
+        .iter()
+        .filter(|v| {
+            v.get("id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !p.undo.iter().any(|u| u == id))
+        })
+        .cloned()
+        .collect();
+    after.extend(p.frames);
+    Some(after)
+}
+
+/// Try each fix op on a copy of the board before it is printed: an op is shown only if it
+/// clears its own fault and adds no crossing, else the next one is tried. With none left the
+/// advice says to move the shapes.
+pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
+    let mut left = MAX_TRIED;
+    let mut before: Option<usize> = None;
+    for f in &mut list {
+        let Some(o) = f.as_object_mut() else {
+            continue;
+        };
+        let (Some(why), Some(ops)) = (o.remove("_why"), o.remove("_ops")) else {
+            continue;
+        };
+        let why = why.as_str().unwrap_or_default().to_string();
+        let mut good = None;
+        let mut all_tried = true;
+        for op in ops.as_array().into_iter().flatten() {
+            if left == 0 {
+                all_tried = false;
+                break;
+            }
+            left -= 1;
+            let Some(after) = applied(items, op) else {
+                continue;
+            };
+            let was = *before.get_or_insert_with(|| crossing_count(items));
+            if crossing_count(&after) <= was
+                && !readability(&after)
+                    .iter()
+                    .any(|g| g["lint"] == o["lint"] && g["id"] == o["id"])
+            {
+                good = Some(op.clone());
+                break;
+            }
+        }
+        let fix = match good {
+            Some(op) => format!("{why}: {op}"),
+            None if all_tried => {
+                format!("{why}: no op clears this without new trouble: move the shapes")
+            }
+            None => format!("{why}: fix the faults above first, then lint again"),
+        };
+        o.insert("fix".into(), Value::String(fix));
+    }
+    list
 }
 
 /// The id an agent knows each item by: its stable reference, else its stroke id.
@@ -166,14 +267,12 @@ fn crossing_angle(lines: &[Arrow], out: &mut Vec<Value>) {
         }
     }
     for ids in restyle.chunks(50) {
-        let list: Vec<String> = ids.iter().map(|i| format!("\"{i}\"")).collect();
-        let mut e = advice(
+        let mut e = op_advice(
             "crossing_angle",
             ids[0],
-            format!(
-                "arrows cross at under {MIN_ANGLE:.0} degrees: {{\"op\":\"set_style\",\"ids\":[{}],\"route\":\"elbow\"}} crosses square",
-                list.join(",")
-            ),
+            format!("arrows cross at under {MIN_ANGLE:.0} degrees"),
+            vec![json!({"op":"set_style","ids":ids,"route":"elbow"})],
+            " crosses square",
         );
         e["ids"] = json!(ids);
         out.push(e);
@@ -213,9 +312,9 @@ fn turns(route: &[P]) -> usize {
         .count()
 }
 
-/// The sides (`from`, `to`) of a straight or one-bend path between two shapes that keeps off
-/// every other shape, if there is one.
-fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Option<(&'static str, &'static str)> {
+/// The sides (`from`, `to`) of the straight or one-bend paths between two shapes that keep off
+/// every other shape, best first.
+fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Vec<(&'static str, &'static str)> {
     let clear = |p: P, q: P| {
         !boxes.iter().any(|o| {
             o.kind != BoxKind::Frame
@@ -228,19 +327,20 @@ fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Option<(&'static str, &'static str)>
     let across = |east: bool| if east { "right" } else { "left" };
     let down = |south: bool| if south { "bottom" } else { "top" };
     let (east, south) = (cb.0 > ca.0, cb.1 > ca.1);
+    let mut out = Vec::new();
     // straight: the shapes face each other with room to run level or plumb
     let (lo, hi) = (a.r[1].max(b.r[1]), a.r[3].min(b.r[3]));
     if hi - lo > 8.0 && (a.r[2] < b.r[0] || b.r[2] < a.r[0]) {
         let y = (lo + hi) / 2.0;
         if clear((ca.0, y), (cb.0, y)) {
-            return Some((across(east), across(!east)));
+            out.push((across(east), across(!east)));
         }
     }
     let (lo, hi) = (a.r[0].max(b.r[0]), a.r[2].min(b.r[2]));
     if hi - lo > 8.0 && (a.r[3] < b.r[1] || b.r[3] < a.r[1]) {
         let x = (lo + hi) / 2.0;
         if clear((x, ca.1), (x, cb.1)) {
-            return Some((down(south), down(!south)));
+            out.push((down(south), down(!south)));
         }
     }
     // one bend: level out of `a` and plumb into `b`, or the other way round
@@ -250,7 +350,7 @@ fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Option<(&'static str, &'static str)>
         && clear(ca, level_first)
         && clear(level_first, cb)
     {
-        return Some((across(east), down(!south)));
+        out.push((across(east), down(!south)));
     }
     let plumb_first = (ca.0, cb.1);
     if !inside(&a.r, plumb_first)
@@ -258,9 +358,44 @@ fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Option<(&'static str, &'static str)>
         && clear(ca, plumb_first)
         && clear(plumb_first, cb)
     {
-        return Some((down(south), across(!east)));
+        out.push((down(south), across(!east)));
     }
-    None
+    out
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// The `repoint` ops for `sides`. With `keep`, every side the caller pinned stays as it is, and
+/// the flag says that a pin ruled one of them out.
+fn repoints(a: &Arrow, sides: &[(&str, &str)], keep: bool) -> (Vec<Value>, bool) {
+    let mut ops = Vec::new();
+    let mut held = false;
+    'next: for &(from, to) in sides {
+        let mut op = json!({"op":"repoint","id":a.name});
+        let mut changes = false;
+        for (k, (key, side)) in [("from_side", from), ("to_side", to)]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(end) = a.ends[k] else {
+                continue 'next;
+            };
+            let same = SIDES.get(usize::from(end.s)) == Some(&side);
+            if keep && end.pin > 0 {
+                if !same {
+                    held = true;
+                    continue 'next;
+                }
+            } else {
+                op[key] = json!(side);
+                changes |= !same;
+            }
+        }
+        if changes {
+            ops.push(op);
+        }
+    }
+    (ops, held)
 }
 
 fn by_node<'a, 'b>(boxes: &'a [Bx<'b>]) -> HashMap<&'a str, &'a Bx<'b>> {
@@ -284,34 +419,50 @@ fn paths(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
             .windows(2)
             .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
             .sum();
+        let end = |k: usize| a.ends[k].and_then(|n| nodes.get(n.n.as_str()).copied());
+        let sides = match (end(0), end(1)) {
+            (Some(from), Some(to)) => simpler(boxes, from, to),
+            _ => Vec::new(),
+        };
+        let (repoint, held) = repoints(a, &sides, true);
+        let pinned = a.ends.iter().flatten().any(|e| e.pin > 0);
+        let unpin = json!({"op":"reroute","ids":[a.name],"unpin":true});
         if length > DETOUR * straight && length - straight > 60.0 {
-            out.push(advice(
+            let mut why = format!(
+                "its path is {:.1} times the straight distance",
+                length / straight.max(1.0)
+            );
+            if pinned {
+                why.push_str(" (a side the caller gave is pinned and may be the cause)");
+            }
+            let mut ops = vec![unpin.clone()];
+            ops.extend(repoint.iter().cloned());
+            out.push(op_advice(
                 "detour",
                 &a.name,
-                format!(
-                    "its path is {:.1} times the straight distance: {{\"op\":\"reroute\",\"ids\":[\"{}\"],\"unpin\":true}}, or move its two shapes closer",
-                    length / straight.max(1.0),
-                    a.name
-                ),
+                why,
+                ops,
+                ", or move its two shapes closer",
             ));
         }
-        if a.item.st.rt == Some(RouteKind::Lazy) || turns(&a.route) < 2 {
+        if a.item.st.rt == Some(RouteKind::Lazy) || turns(&a.route) < 2 || sides.is_empty() {
             continue;
         }
-        let end = |k: usize| a.ends[k].and_then(|n| nodes.get(n.n.as_str()).copied());
-        let (Some(from), Some(to)) = (end(0), end(1)) else {
-            continue;
-        };
-        if let Some((fs, ts)) = simpler(boxes, from, to) {
-            out.push(advice(
-                "bends",
-                &a.name,
-                format!(
-                    "it turns {} times where a path with one bend or none is clear: {{\"op\":\"repoint\",\"id\":\"{}\",\"from_side\":\"{fs}\",\"to_side\":\"{ts}\"}}",
-                    turns(&a.route),
-                    a.name
-                ),
-            ));
+        let mut why = format!(
+            "it turns {} times where a path with one bend or none is clear",
+            turns(&a.route)
+        );
+        let mut ops = repoint;
+        if held && ops.is_empty() {
+            why = format!(
+                "it turns {} times because of a side the caller pinned: keep it, or change it",
+                turns(&a.route)
+            );
+            ops = repoints(a, &sides, false).0;
+            ops.push(unpin);
+        }
+        if !ops.is_empty() {
+            out.push(op_advice("bends", &a.name, why, ops, ""));
         }
     }
 }
@@ -350,16 +501,55 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
             ));
         }
     }
+    // a frame far bigger than what it holds reads as empty space
+    for (f, k) in &kids {
+        let (first, rest) = (&boxes[k[0]].r, &k[1..]);
+        let c = rest.iter().fold(*first, |c, &i| {
+            let r = &boxes[i].r;
+            [
+                c[0].min(r[0]),
+                c[1].min(r[1]),
+                c[2].max(r[2]),
+                c[3].max(r[3]),
+            ]
+        });
+        let r = &boxes[*f].r;
+        let loose = |i: usize| {
+            let (all, held) = (r[i + 2] - r[i], c[i + 2] - c[i]);
+            all > 2.0 * held && all - held > SPARE
+        };
+        if loose(0) || loose(1) {
+            let members: Vec<String> = k
+                .iter()
+                .take(50)
+                .map(|&i| format!("\"{}\"", boxes[i].id))
+                .collect();
+            let id = &boxes[*f].id;
+            out.push(advice(
+                "frame_size",
+                id,
+                format!(
+                    "over twice the size of what it holds: {{\"op\":\"fit_frame\",\"id\":\"{id}\",\"members\":[{}]}}",
+                    members.join(",")
+                ),
+            ));
+        }
+    }
     let frames: Vec<usize> = (0..boxes.len())
         .filter(|&i| boxes[i].kind == BoxKind::Frame)
         .collect();
     let loose = boxes.len() - frames.len();
     if frames.is_empty() && loose > MAX_LOOSE {
+        let tags = if boxes.iter().any(|b| !b.item.st.g.is_empty()) {
+            " (group tags draw none; wb_diagram group_frames: true does)"
+        } else {
+            ""
+        };
         out.push(advice(
             "frame_size",
             &boxes[0].id,
             format!(
-                "{loose} shapes and no frames: group related ones: {{\"op\":\"add_shape\",\"name\":\"group-1\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"group-1\",\"members\":[related shapes]}}"
+                "{loose} shapes and no frames{tags}: group related ones: {{\"op\":\"add_shape\",\"name\":\"group-1\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"group-1\",\"members\":[related shapes]}}"
             ),
         ));
     }
@@ -730,6 +920,34 @@ fn edge_style(lines: &[Arrow], out: &mut Vec<Value>) {
     ));
 }
 
+/// The arrows that start in the last column (row) in the main direction and point back.
+fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> HashSet<&'a str> {
+    let axis = main / 2;
+    let sign = if main.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let at = |r: &Rect| if axis == 0 { centre(r).0 } else { centre(r).1 } * sign;
+    let last = nodes
+        .values()
+        .filter(|b| b.kind != BoxKind::Frame)
+        .map(|b| at(&b.r))
+        .fold(f64::MIN, f64::max);
+    lines
+        .iter()
+        .filter(|a| a.heads == [false, true])
+        .filter(|a| {
+            let (Some(from), Some(to)) = (a.ends[0], a.ends[1]) else {
+                return false;
+            };
+            let (Some(from), Some(to)) = (nodes.get(from.n.as_str()), nodes.get(to.n.as_str()))
+            else {
+                return false;
+            };
+            let half = (from.r[axis + 2] - from.r[axis]) / 2.0;
+            at(&from.r) + half >= last && at(&to.r) < at(&from.r)
+        })
+        .map(|a| a.name.as_str())
+        .collect()
+}
+
 /// `flow`: arrows that point against the way most of them point.
 fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
     let nodes = by_node(boxes);
@@ -760,8 +978,10 @@ fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
         return;
     }
     let way = ["right", "left", "down", "up"][main];
+    // two or more arrows coming back out of the last column are a deliberate inbound column
+    let inbound = inbound(&nodes, lines, main);
     for (id, w) in &ways {
-        if *w == main ^ 1 {
+        if *w == main ^ 1 && !(inbound.len() > 1 && inbound.contains(id)) {
             out.push(advice(
                 "flow",
                 id,

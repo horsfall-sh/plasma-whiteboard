@@ -43,6 +43,14 @@ pub fn valid_id(s: &str) -> bool {
     (1..=40).contains(&s.len()) && url_safe(s)
 }
 
+/// A group is a tag and a frame's title, not an id: it may also hold spaces and parentheses.
+pub fn valid_group(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && !s.trim().is_empty()
+        && s.chars()
+            .all(|c| matches!(c, ' ' | '(' | ')') || url_safe(c.encode_utf8(&mut [0; 4])))
+}
+
 pub fn valid_color(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 7 && b[0] == b'#' && b[1..].iter().all(u8::is_ascii_hexdigit)
