@@ -566,7 +566,7 @@ fn split(boxes: &[Bx], f: usize, kids: &[usize], axis: usize) -> Option<Value> {
         }
         ops.push(json!({"op":"move","ids":ids,dim:more}));
     }
-    let title = boxes[f].item.st.l.as_str();
+    let title = boxes[f].item.st.l.as_deref().unwrap_or_default();
     let taken = |name: &str| boxes.iter().any(|b| b.id == name || b.node == name);
     let mut number = 2;
     for part in 1..parts {
