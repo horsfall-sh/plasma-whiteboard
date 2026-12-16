@@ -233,11 +233,23 @@ fn place_framed(
             b.count += 1;
         }
     }
-    let along = |n: &Node| if right { n.h } else { n.w };
+    // the room a node takes across the flow; going down, an arrow's label sits beside its
+    // line, so a node with a labelled arrow takes at least the label's width
+    let room: Vec<f64> = (0..nodes.len())
+        .map(|i| {
+            if right {
+                return nodes[i].h;
+            }
+            links
+                .iter()
+                .filter(|&&(a, b, chars)| chars > 0 && (a == i || b == i))
+                .map(|&(_, _, chars)| (chars as f64 * CHAR_W).min(0.24) + 0.02)
+                .fold(nodes[i].w, f64::max)
+        })
+        .collect();
     let thick_of = |n: &Node| if right { n.w } else { n.h };
-    let stack = |nodes: &[Node], c: &[usize]| {
-        c.iter().map(|&i| along(&nodes[i])).sum::<f64>()
-            + gap_node * c.len().saturating_sub(1) as f64
+    let stack = |c: &[usize]| {
+        c.iter().map(|&i| room[i]).sum::<f64>() + gap_node * c.len().saturating_sub(1) as f64
     };
     // the air before a block's members: across the flow, then along it
     let head = if right {
@@ -250,11 +262,7 @@ fn place_framed(
         .map(|c| c.iter().map(|&i| thick_of(&nodes[i])).fold(0.0, f64::max))
         .collect();
     for b in &mut blocks {
-        b.len = b
-            .layers
-            .values()
-            .map(|c| stack(nodes, c))
-            .fold(0.0, f64::max);
+        b.len = b.layers.values().map(|c| stack(c)).fold(0.0, f64::max);
         if let Some(g) = &b.group {
             b.len += head + FRAME_PAD;
             if !right {
@@ -297,7 +305,7 @@ fn place_framed(
     } else {
         FRAME_PAD + FRAME_TITLE
     };
-    for li in 0..cols.len() {
+    for (li, &deep) in thick.iter().enumerate() {
         if li > 0 {
             let bound = blocks
                 .iter()
@@ -324,7 +332,7 @@ fn place_framed(
             pos += gap;
         }
         starts.push(pos);
-        pos += thick[li];
+        pos += deep;
     }
     for b in &blocks {
         let run = runs.iter().find(|r| r.0 <= b.lo() && b.lo() <= r.1);
@@ -334,18 +342,19 @@ fn place_framed(
             None => (0.0, b.len),
         };
         for (&li, c) in &b.layers {
-            let mut off = b.off + shift + lead + (inner - stack(nodes, c)) / 2.0;
+            let mut off = b.off + shift + lead + (inner - stack(c)) / 2.0;
             for &i in c {
                 let across = (thick[li] - thick_of(&nodes[i])) / 2.0;
                 let n = &mut nodes[i];
+                let spare = if right { 0.0 } else { (room[i] - n.w) / 2.0 };
                 if right {
                     n.x = origin.0 + starts[li] + across;
                     n.y = origin.1 + off;
                 } else {
-                    n.x = origin.0 + off;
+                    n.x = origin.0 + off + spare;
                     n.y = origin.1 + starts[li] + across;
                 }
-                off += along(n) + gap_node;
+                off += room[i] + gap_node;
             }
         }
     }
