@@ -11,8 +11,9 @@
 //!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
 //!   `run` its length and `gap` the distance, in board px at 1000 px wide).
 //! - `shared_anchor`: two arrows on the same attachment point of a shape (`shape`, `side`).
-//! - `crossings`: one entry, no `id`, when arrows cross each other: how many (`count`) and
-//!   the first pairs (`pairs`). Crossings are not always faults; this is for counting.
+//! - `crossings`: one entry, no `id`, when arrows cross each other: how many segment pairs cross
+//!   (`count`; one pair of arrows can cross more than once) and the first arrow pairs (`pairs`).
+//! - `pair_lints_capped`: more than 500 arrows, so the three lints above looked at the first 500. Crossings are not always faults; this is for counting.
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 

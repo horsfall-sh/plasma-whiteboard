@@ -16,6 +16,19 @@
   and `label_overlap` against other arrows' labels.
 - Wire: optional `lx`, `ly`, `lt` on a line. Old boards load unchanged.
 
+## Unreleased (A-270, review fixes)
+
+- `wb_render` draws text on a machine with no system sans: a bundled DejaVu Sans (Bitstream Vera licence,
+  `relay/fonts/`, see NOTICE) is the fallback. An `<image>` href that is not inline data is never loaded.
+- The local relay's `relay.json` is written through the private writer, which refuses symbolic links.
+- Arrow labels are placed and nudged with one text measure (the canvas's in the page), so a dragged label's
+  ghost is where it lands. A label dropped back on its home spot clears its nudge. `lw` read off the wire is
+  held to 0.05..3.
+- Lints: the list is at most 50 including the arrow-pair lints; `shared_anchor` is reported once per pair and
+  place; the pair lints compare at most 500 arrows (`pair_lints_capped` says so).
+- `layout`: `by` must be `group` or `arrows`; `all` with `tiers` is refused; at most 500 shapes; a frame is
+  refused.
+
 ## Unreleased (A-270, wb_render)
 
 - New local tool `wb_render {board?, region?: {x,y,w,h} | ids?: [..], scale?, max_px?, file?}`: the board's

@@ -33,8 +33,9 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 - Page: x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). A shape
   placed past it is refused with an error that names the shape and the bounds. `wb_read` gives `board.page`.
 - Limits: names and groups 1 to 40 letters, digits, `-` or `_`; `wb_diagram` node text 80 characters and 4
-  lines, edge label 80; `wb_edit` labels and `add_text` 200; `delete` up to 50 ids; up to 100 ops per
-  `wb_edit` call (a request may be up to 512 KiB); 40 nodes and 80 edges per `wb_diagram`. A group draws
+  lines, edge label 80; `wb_edit` labels and `add_text` 200; every op that takes ids (`delete`, `move`, `set_style`, `reroute`, `order`) up to 50
+  per op; up to 100 ops per `wb_edit` call (a request may be up to 512 KiB on this local relay only; a shared board's
+  stays at 8 KiB); 40 nodes and 80 edges per `wb_diagram`. A group draws
   nothing: draw tier frames as `frame` shapes.
 - A refused `wb_edit` changes nothing and says `op N (name): reason`. The result lists `added` (new),
   `changed` (edited) and `removed`.
@@ -42,9 +43,11 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 - `repoint {id, from, to}`: each end is a shape name or `{n, s, t}` (side 0 top, 1 right, 2 bottom, 3 left;
   `t` 0-1 along it). A shape added earlier in the same call can be named. An end given `s` or `t` is pinned
   and survives later moves and resizes; a plain name is free and re-picks its side when a shape moves.
-  `add_line` takes the same per-end form. `reroute {ids | all, unpin?}` re-picks sides and re-routes.
+  `add_line` takes the same per-end form. `reroute {id | ids | all, unpin?}` re-picks sides and re-routes; `id` and `ids` may name arrows or shapes (every
+  arrow on a shape).
   Arrows sharing a side fan out in the order of their far ends; parallel elbow runs keep a gap.
-- `layout {mode: "columns"|"rows", tiers: [[names]..] | by: "group" (+ tier_order) | none (by arrows), ids | all,
+- `layout {mode: "columns"|"rows"|"tiers" (tiers is rows), tiers: [[names]..] | by: "group" (+ tier_order) | "arrows" (the
+  default; any other `by` is refused), ids | all (not with tiers; at most 500 shapes; frames are refused),
   order?, gap?, tier_gap?, align?, x?, y?}` puts shapes in tiers (columns run left to right, rows top to
   bottom), keeps sizes, stays inside the page, re-routes the arrows; one undo step. Do the layout first,
   then pin the arrows you care about.
@@ -65,8 +68,8 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 - `wb_render {region?: {x,y,w,h} | ids?, scale?, max_px?, file?}` returns the board as a PNG image the session
   can look at (MCP image content) and a line with the pixel size and path; the file is `exports/NAME.png`.
   Use it after a big edit. `region` is in board units (page x -1..2, y -0.5625..1.125), `ids` zooms to
-  those items, `max_px` (default 1600, at most 4000) caps the long side. Text uses the system fonts
-  (Helvetica or Arial, else DejaVu or Liberation Sans). It needs the rebuilt binary: `make local`, then
+  those items, `max_px` (an integer 16 to 4000, default 1600) caps the long side; `ids` takes at most 200. Text uses the system fonts
+  (Helvetica or Arial, else DejaVu or Liberation Sans); a machine with none uses a bundled DejaVu Sans. It needs the rebuilt binary: `make local`, then
   restart the MCP server (`/mcp` reconnect).
 - The `crosses_page_line` lint is off; `set_board {lint_page_lines: true}` turns it on for a board.
 
