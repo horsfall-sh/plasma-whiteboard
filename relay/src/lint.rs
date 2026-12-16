@@ -579,12 +579,23 @@ fn invisible_text(v: &Value) -> Option<Value> {
 /// The most fault ids `quality` names for one kind (the counts are never capped).
 const MAX_QUALITY_IDS: usize = 50;
 
+const HEADLINE: [&str; 4] = [
+    "arrow_crosses_shape",
+    "arrow_crosses_frame",
+    "label_overlap",
+    "label_overflow",
+];
+
 /// Fault counts for the whole board: `{total, counts:{kind:n}, ids:{kind:[id]}, crossings}`. The
 /// counts are not capped, and the
 /// `crossings` count and the capped note are not faults, so they are not in `total`.
 pub fn quality(items: &[Value], page_lines: bool) -> Value {
     let all = lint_with(items, usize::MAX, page_lines);
     let mut counts = serde_json::Map::new();
+    // the faults a reader looks for first are listed even when there are none
+    for k in HEADLINE {
+        counts.insert(k.to_string(), json!(0));
+    }
     let mut ids = serde_json::Map::new();
     let mut total = 0u64;
     let mut crossings = 0u64;

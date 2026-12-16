@@ -63,14 +63,63 @@ fn err(id: &Value, code: i64, msg: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}})
 }
 
+/// What `wb_read` was asked to leave out (A-270 r7 130). The read underneath is the same, so
+/// `lint` and `changes` still cover the whole board.
+struct Narrow<'a> {
+    lint_only: bool,
+    kinds: Option<Vec<&'a str>>,
+    ids: Option<Vec<&'a str>>,
+}
+
+impl<'a> Narrow<'a> {
+    fn from_args(args: &'a Value) -> Result<Self, &'static str> {
+        let list = |key: &str| match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_array()
+                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .map(Some)
+                .ok_or("kinds and ids: lists of names"),
+        };
+        let lint_only = match args.get("lint_only") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or("lint_only: true or false")?,
+        };
+        Ok(Narrow {
+            lint_only,
+            kinds: list("kinds")?,
+            ids: list("ids")?,
+        })
+    }
+
+    fn apply(&self, mut read: Value) -> Value {
+        if self.lint_only {
+            if let Some(o) = read.as_object_mut() {
+                o.remove("items");
+            }
+        } else if let Some(items) = read["items"].as_array_mut() {
+            let has = |list: &Option<Vec<&str>>, v: &Value| {
+                list.as_ref()
+                    .is_none_or(|l| v.as_str().is_some_and(|s| l.contains(&s)))
+            };
+            items.retain(|i| has(&self.kinds, &i["kind"]) && has(&self.ids, &i["id"]));
+        }
+        read
+    }
+}
+
 fn tools() -> Value {
     json!({"tools":[{
         "name":"wb_read",
-        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (elbow: square corners, curve: rounded corners, lazy: a smooth spline; all three keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow (a label cut with an ellipsis), label_overflow (one word is wider than its room: kept whole, so it runs over; shorten it or widen the shape), label_overlap (an arrow label still on a shape, frame border, line or another label), arrow_crosses_shape/_frame, collinear_overlap (two arrows' strokes lie on each other for `shared` px; the top fault), jog (an elbow that could be one straight line: its end shapes overlap across the run), facing_heads (two arrowheads point at each other across a gap smaller than both heads), junction (two arrows' runs meet end to end on one line and read as one path; each elbow gets its own channel on reroute), parallel_segments (two arrows run side by side with less than their stroke widths plus a pad between them), short_final_run and end_at_corner (an arrowhead has less straight run behind it than its own length, or lands within a head length of a corner), border_hug (a route runs along a shape's outline, its own end shapes included), shallow_entry (the last run meets its shape's border at under about 30 degrees; end square to it), near_level (a straight run, or a 2-6 px elbow step, off level or plumb; line the ends up), contrast, text_invisible (under 1.5:1), label_detached (a label is over a label height from its own line, or nearer another arrow), frame_title_covered (a shape sits over a frame's title), label_clip (a label box is over a shape outline or an arrow's stroke), label_ambiguous (another arrow runs within a label's height of it), shared_anchor (two arrows on one attachment point), crossings (a fault: a count of arrows crossing each other, with `pairs` naming the arrows and a `fix` line; wb_edit returns the count too), crosses_page_line (off unless the board has set_board lint_page_lines true), and pair_lints_capped (more than 500 arrows: the pair lints looked at the first 500; a note, not a fault); fix them with wb_edit. `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
-        "inputSchema":{"type":"object","properties":{}}
+        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow (a label cut with an ellipsis), label_overflow (one word is wider than its room: kept whole, so it runs over; shorten it or widen the shape), label_overlap (an arrow label still on a shape, frame border, line or another label), arrow_crosses_shape/_frame, collinear_overlap (two arrows' strokes lie on each other for `shared` px), jog (an elbow that could be straight), facing_heads (two arrowheads point at each other across a gap smaller than both heads), junction (two arrows' runs read as one path), parallel_segments (arrows side by side, too close), short_final_run and end_at_corner (an arrowhead has less straight run behind it than its own length, or lands within a head length of a corner), border_hug (a route runs along a shape's outline, its own end shapes included), shallow_entry (last run meets the border under 30 degrees), near_level (a straight run, or a 2-6 px elbow step, off level or plumb; line the ends up), contrast, text_invisible (under 1.5:1), label_detached (a label is over a label height from its own line, or nearer another arrow), frame_title_covered (a shape or arrow over a frame's title), label_clip (a label box is over a shape outline or an arrow's stroke), label_ambiguous (another arrow runs within a label's height of it), shared_anchor (two arrows on one attachment point), crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless the board has set_board lint_page_lines true), and pair_lints_capped (a note: only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice: bends (needless turns), detour (route far longer than straight), frame_size (too many shapes in a frame), flow (arrow against the main direction), crossing_angle (shallow crossing). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (only those items). LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
+        "inputSchema":{"type":"object","properties":{
+            "lint_only":{"type":"boolean"},
+            "kinds":{"type":"array","items":{"type":"string"}},
+            "ids":{"type":"array","items":{"type":"string"}}
+        }}
     },{
         "name":"wb_diagram",
-        "description":"Draw a whole diagram in one call (layout tips: Readable diagrams in the server instructions). nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (fault counts and ids per kind for the whole board; see wb_read lint) and `notes` when something asked for could not be done. A failed call says why. LIMITS (page, names, text, counts): see wb_read.",
+        "description":"Draw a whole diagram in one call (tips: server instructions). nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (whole board: fault counts and ids, `clean`, `readability`; see wb_read) and `notes` when something asked for could not be done. LIMITS (page, names, text, counts): see wb_read.",
         "inputSchema":{"type":"object","properties":{
             "align":{"type":"string"},
             "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
@@ -82,13 +131,16 @@ fn tools() -> Value {
         },"required":["nodes"]}
     },{
         "name":"wb_import",
-        "description":"Import a diagram as editable shapes. Give mermaid: a flowchart (graph/flowchart TD|LR; nodes A[t] A(t) A([t]) A[(t)] A{t}; links --> --- -.-> ==> with |label|; subgraph) or the same nodes/edges/direction/origin as wb_diagram. Up to 200 nodes and 400 edges; no pictures. Returns the node names drawn.",
+        "description":"Import a diagram as editable shapes. Give mermaid: a flowchart (graph/flowchart TD|LR; nodes A[t] A(t) A([t]) A[(t)] A{t}; links --> --- -.-> ==> with |label|; subgraph) or the same nodes/edges/direction/origin as wb_diagram. align, group_frames, groups apply to both; label_side is per edge, so not with mermaid. Up to 200 nodes and 400 edges; no pictures. Returns the node names drawn.",
         "inputSchema":{"type":"object","properties":{
             "mermaid":{"type":"string","maxLength":8000},
             "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
             "edges":{"type":"array","maxItems":400,"items":{"type":"object"}},
             "direction":{"type":"string"},
-            "origin":{"type":"object"}
+            "origin":{"type":"object"},
+            "align":{"type":"string"},
+            "group_frames":{"type":"boolean"},
+            "groups":{"type":"object"}
         }}
     },{
         "name":"wb_edit",
@@ -153,12 +205,17 @@ pub async fn answer(
             let p = req.get("params");
             let name = p.and_then(|p| p.get("name")).and_then(Value::as_str);
             if name == Some("wb_read") {
-                let read = match session(rooms, secret).await {
-                    Some((r, s)) => r.agent_read(s),
-                    None => None,
+                let Some((room, secret)) = session(rooms, secret).await else {
+                    return Some(text(id, NOPE, true));
                 };
-                return Some(match read {
-                    Some(v) => text(id, &v.to_string(), false),
+                // Checked before the read, which moves the "changed since" mark.
+                let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
+                let narrow = match Narrow::from_args(args) {
+                    Ok(n) => n,
+                    Err(why) => return Some(text(id, why, true)),
+                };
+                return Some(match room.agent_read(secret) {
+                    Some(v) => text(id, &narrow.apply(v).to_string(), false),
                     None => text(id, NOPE, true),
                 });
             }
@@ -176,8 +233,10 @@ pub async fn answer(
                         };
                         match crate::import::mermaid_to_args(src) {
                             Ok(mut v) => {
-                                if let Some(o) = args.get("origin") {
-                                    v["origin"] = o.clone();
+                                for k in ["origin", "align", "group_frames", "groups"] {
+                                    if let Some(o) = args.get(k) {
+                                        v[k] = o.clone();
+                                    }
                                 }
                                 converted = Some(v);
                             }
@@ -682,6 +741,82 @@ mod tests {
             Some("ffffffffffffffffffffffffffffffff"),
         );
         assert_eq!(other["result"]["isError"], true);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lint_only_read_of_a_dense_board_is_a_tenth_of_the_full_one() {
+        use crate::db::{Db, Role};
+        use crate::limits::{Bucket, Budget};
+        use std::sync::{Arc, Mutex};
+        let path = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("wb-mcp-narrow-{}.db", std::process::id()));
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        let board = db.create_board([1; 32], [2; 32]).await.unwrap();
+        let rooms = Rooms::new(
+            db.clone(),
+            crate::room::DEFAULT_BOARD_CAP,
+            crate::room::DEFAULT_GLOBAL_CAP,
+        );
+        let secret = "0123456789abcdef0123456789abcdef";
+        rooms.join(&board, Role::Edit).await.add_agent(secret);
+        let mut budget = Budget {
+            conn: Bucket::full(1000, 1000),
+            ip: Arc::new(Mutex::new(Bucket::full(1000, 1000))),
+            board: Arc::new(Mutex::new(Bucket::full(1000, 1000))),
+        };
+        let mut rpc = |name: &str, args: Value| {
+            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}})
+            .to_string();
+            let answer = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(handle(
+                    &rooms,
+                    Some(secret),
+                    1,
+                    &db,
+                    &mut budget,
+                    &req,
+                ))
+            })
+            .unwrap();
+            (
+                answer["result"]["isError"] == true,
+                answer["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        };
+        let nodes: Vec<Value> = (0..80)
+            .map(|i| {
+                json!({"name":format!("n{i}"),"text":format!("n{i}"),
+                    "x":f64::from(i % 10) * 0.095,"y":f64::from(i / 10) * 0.065,"w":0.06,"h":0.04})
+            })
+            .collect();
+        let (bad, drawn) = rpc("wb_diagram", json!({ "nodes": nodes }));
+        assert!(!bad, "{drawn}");
+        let drawn: Value = serde_json::from_str(&drawn).unwrap();
+        assert_eq!(
+            drawn["quality"]["counts"]["arrow_crosses_shape"], 0,
+            "{drawn}"
+        );
+        let (_, full) = rpc("wb_read", json!({}));
+        let (_, short) = rpc("wb_read", json!({"lint_only":true}));
+        assert!(
+            short.len() * 10 < full.len(),
+            "{} {}",
+            short.len(),
+            full.len()
+        );
+        let (_, two) = rpc("wb_read", json!({"ids":["n3","n4"]}));
+        let two: Value = serde_json::from_str(&two).unwrap();
+        assert_eq!(two["items"].as_array().unwrap().len(), 2, "{two}");
+        let (_, none) = rpc("wb_read", json!({"kinds":["arrow"]}));
+        let none: Value = serde_json::from_str(&none).unwrap();
+        assert_eq!(none["items"], json!([]), "{none}");
+        assert!(rpc("wb_read", json!({"ids":"n3"})).0);
         let _ = std::fs::remove_file(path);
     }
 
