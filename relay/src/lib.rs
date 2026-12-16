@@ -7,8 +7,6 @@ pub mod db;
 pub mod diagram;
 pub mod edit;
 pub mod geomlint;
-#[cfg(test)]
-mod golden;
 pub mod history;
 pub mod import;
 pub mod keys;
@@ -1448,3 +1446,6 @@ mod about_tests {
         assert!(!run(&short).status.success());
     }
 }
+
+#[cfg(test)]
+mod golden;

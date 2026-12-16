@@ -20,8 +20,8 @@ fn edge(from: &str, to: &str, label: &str, w: &str) -> Value {
 }
 
 /// The board a diagram call draws, then every arrow rerouted once.
-fn settle(args: Value) -> Vec<Value> {
-    let frames = diagram::layout(&args, "g", true).expect("layout").frames;
+fn settle(args: Value) -> Result<Vec<Value>, String> {
+    let frames = diagram::layout(&args, "g", true)?.frames;
     let mut items: Vec<Item> = frames
         .iter()
         .map(|f| Item {
@@ -42,10 +42,10 @@ fn settle(args: Value) -> Vec<Value> {
         id: f["id"].as_str().unwrap().into(),
         json: f.to_string(),
     }));
-    items
+    Ok(items
         .iter()
         .map(|i| serde_json::from_str(&i.json).unwrap())
-        .collect()
+        .collect())
 }
 
 /// (name, board args)
@@ -123,7 +123,13 @@ fn counts(items: &[Value]) -> Value {
 fn golden_boards_stay_under_their_lint_ceilings() {
     let mut report = String::new();
     for (name, args) in fixtures() {
-        let items = settle(args);
+        let items = match settle(args) {
+            Ok(i) => i,
+            Err(e) => {
+                report.push_str(&format!("\n{name}: LAYOUT REFUSED: {e}"));
+                continue;
+            }
+        };
         if let Ok(d) = std::env::var("WB_GOLDEN_DUMP") {
             let _ = std::fs::write(
                 format!("{d}/{name}.json"),
