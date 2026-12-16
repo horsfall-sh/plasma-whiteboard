@@ -111,6 +111,10 @@ pub(crate) fn one_op_per_arrow(list: &mut [Value]) {
         let Some((at, end, mut op)) = op_in(&fix) else {
             continue;
         };
+        // a list of ops is one fix for a frame, not an op for an arrow
+        if fix[..at].ends_with('[') {
+            continue;
+        }
         let ids: Vec<String> = match op["ids"].as_array() {
             Some(a) => a
                 .iter()

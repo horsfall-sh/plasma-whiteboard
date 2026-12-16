@@ -619,3 +619,39 @@ fn an_arrow_through_a_frames_title_is_found_and_fit_frame_steps_aside() {
         "{said:?}"
     );
 }
+
+#[test]
+fn an_overfull_frame_has_ops_that_split_it() {
+    let nodes: Vec<Value> = (0..12)
+        .map(|i| {
+            json!({"name":format!("n{i}"),"text":format!("Step {i}"),
+                "x":0.05 + 0.2 * f64::from(i % 4),"y":0.1 + 0.11 * f64::from(i / 4),
+                "w":0.15,"h":0.08,"group":"work"})
+        })
+        .collect();
+    let items = settle(json!({"nodes":nodes,"group_frames":true})).unwrap();
+    let said = |v: &[Value]| {
+        crate::readability::checked(v, crate::readability::readability(v))
+            .into_iter()
+            .filter(|f| f["lint"] == "frame_size" || f["lint"] == "group_gap")
+            .collect::<Vec<_>>()
+    };
+    let before = said(&items);
+    assert_eq!(before.len(), 1, "{before:?}");
+    let fix = before[0]["fix"].as_str().unwrap();
+    let ops: Value = serde_json::from_str(&fix[fix.find('[').unwrap()..]).expect(fix);
+    let lists = ops
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["op"] == "fit_frame")
+        .count();
+    assert_eq!(lists, 2, "{fix}");
+    let after = crate::readability::applied(&items, &ops).unwrap();
+    assert!(said(&after).is_empty(), "{:?}", said(&after));
+    assert!(
+        lint::tally(&after, false).0 <= lint::tally(&items, false).0,
+        "{:?}",
+        lint::lint(&after, 50)
+    );
+}
