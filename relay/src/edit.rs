@@ -96,6 +96,35 @@ struct E {
     placed: bool,
 }
 
+/// An item a call rewrote with the content it already had: not one to report as changed.
+fn untouched(e: &E) -> bool {
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Array(x), Value::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y))
+            }
+            (Value::Object(x), Value::Object(y)) => {
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+            }
+            // points are kept to four decimals
+            (Value::Number(x), Value::Number(y)) => {
+                (x.as_f64().unwrap_or(0.0) - y.as_f64().unwrap_or(0.0)).abs() < 2e-4
+            }
+            _ => a == b,
+        }
+    }
+    let was = e
+        .old
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<Value>(j).ok());
+    !e.placed
+        && was.is_some_and(|was| {
+            ["c", "w", "pts", "txt", "sh"]
+                .iter()
+                .all(|k| same(&was[*k], &e.v[*k]))
+        })
+}
+
 fn kind(v: &Value) -> Option<&str> {
     v.pointer("/sh/k").and_then(Value::as_str)
 }
@@ -1822,8 +1851,8 @@ pub fn plan(
     let mut undo = Vec::new();
     let mut frames = Vec::new();
     let mut now = Last::default();
-    // how many leading frames are changed items (the rest are new): see `said` below
-    let mut is_new: Vec<bool> = Vec::new();
+    // per frame: Some(true) new, Some(false) changed, None stored again as it was
+    let mut is_new: Vec<Option<bool>> = Vec::new();
     for e in &c.es {
         let make = |e: &E| {
             let v = &e.v;
@@ -1865,13 +1894,13 @@ pub fn plan(
                 f["id"] = json!(id);
                 now.added.push(id);
                 frames.push(f);
-                is_new.push(false);
+                is_new.push((!untouched(e)).then_some(false));
             }
             (None, false, _) => {
                 now.added
                     .push(e.v["id"].as_str().unwrap_or_default().to_string());
                 frames.push(make(e));
-                is_new.push(true);
+                is_new.push(Some(true));
             }
             _ => {}
         }
@@ -1888,7 +1917,7 @@ pub fn plan(
         frames
             .iter()
             .zip(&is_new)
-            .filter(|(_, n)| **n == new)
+            .filter(|(_, n)| **n == Some(new))
             .map(|(f, _)| reported(&json!({"id":f["id"],"sh":f["sh"]})).to_string())
             .collect()
     };
@@ -2582,6 +2611,19 @@ mod tests {
         let _ = b.go(json!([{"op":"reroute","all":true,"unpin":true}]));
         let e = b.go(json!([{"op":"reroute","id":"nope"}])).err().unwrap();
         assert!(e.contains("not one of your items"), "{e}");
+    }
+
+    /// A-270 93: an arrow that a reroute leaves where it was is not listed as changed.
+    #[test]
+    fn reroute_lists_only_arrows_it_moved() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
+            {"op":"add_line","from":"a","to":"b"}]))
+            .unwrap();
+        let p = b.go(json!([{"op":"reroute","all":true}])).unwrap();
+        assert_eq!(p.said["changed"], json!([]), "{}", p.said);
     }
 
     #[test]
