@@ -103,6 +103,16 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME for any board without opening it; wb_snapshot {all: true, name} keeps every board in one call. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
+Readable diagrams (ranked by measured effect; [..] = the lint that checks it today):\n\
+1. No edge crossings; if one is forced, cross near 90 degrees. [crossings]\n\
+2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog]\n\
+3. Every label touches what it names; no legend lookups. [label_detached, label_ambiguous]\n\
+4. Frame 4-7 related boxes as a group; keep unrelated groups apart.\n\
+5. One flow direction: sources left or top.\n\
+6. Never colour alone: add a word, shape or dash; at most 6 fills, colour-blind safe (no red against green).\n\
+7. Contrast 4.5:1 for text, 3:1 for lines. [text_invisible catches only under 1.5:1]\n\
+8. One label style; highlight only the main path.\n\
+\n\
 Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
 - Names and groups are 1 to 40 letters, digits, - or _. A group is only a tag and draws nothing: draw tier frames yourself (frame shapes). wb_diagram node text is up to 80 characters and 4 lines; wb_edit labels up to 200; every op that takes ids takes up to 50 per op; up to 100 ops per wb_edit call (the request may be 512 KiB on this local relay; a shared board takes 8 KiB).\n\
@@ -116,10 +126,9 @@ How to get a clean diagram with these tools:\n\
 3. Give a hub with many connections room: make it tall, stack its peers beside it with each peer level with a different t on the hub's facing side, then repoint each arrow with both ends given as {n, s, t}. This turns looping, merged lines into separate straight ones.\n\
 4. Use layout for whole tiers, then move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
 5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
-6. Draw an optional feature that touches many flows as an overlay, not as wiring: mark each affected flow's label with a symbol, show the overlay's parts as unconnected boxes with the same symbol and one legend line, and draw the full detail on a separate board.\n\
-7. Make labels readable: arrow labels at size S and bold, text one shade darker than the line, legend text the same size as the labels, short legend lines.\n\
-8. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
-9. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
+6. Make labels readable: arrow labels at size S and bold, text one shade darker than the line.\n\
+7. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
+8. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
 
 // ---------------------------------------------------------------------------------------------
 // The store
