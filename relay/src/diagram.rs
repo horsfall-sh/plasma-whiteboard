@@ -1289,6 +1289,15 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let mut said: Vec<Value> = Vec::new();
     let mut wanted: Vec<(usize, &str, (f64, f64))> = Vec::new();
     apart_facing(&nodes, &pairs, &picked, &mut ts);
+    // the borders a routed arrow should cross, not run along
+    let mut borders: Vec<[f64; 4]> = nodes
+        .iter()
+        .filter(|n| n.kind == "frame")
+        .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+        .collect();
+    if group_frames {
+        borders.extend(group_rects(&nodes).into_iter().map(|g| g.1));
+    }
     for (k, e) in edges.iter().enumerate() {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
         let (sa, sb) = picked[k];
@@ -1338,13 +1347,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                         .map(rect)
                         .collect();
                     let avoid = f["sh"].get("av").is_none();
-                    let w = wb_page::route::route(
+                    let w = wb_page::route::route_off(
                         kind,
                         end(a, sa, pa),
                         end(b, sb, pb),
                         &others,
                         &[rect(a), rect(b)],
                         avoid,
+                        &borders,
                     );
                     f["sh"]["rt"] = json!(how);
                     if !w.is_empty() {
@@ -1375,7 +1385,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
         .collect();
     let mut runs: Vec<Vec<(f64, f64)>> = lane_runs.iter().map(|(_, r)| r.clone()).collect();
-    wb_page::lanes::separate(&mut runs, &gaps, &boxes);
+    wb_page::lanes::separate_off(&mut runs, &gaps, &boxes, &borders);
     for ((i, _), run) in lane_runs.iter().zip(runs) {
         // a bend that lies on the line between its neighbours is no bend: a run that
         // levelled out to a straight line keeps no waypoints

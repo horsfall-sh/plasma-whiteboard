@@ -1592,7 +1592,7 @@ fn reroute(c: &mut Ctx) {
             .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) != Some("frame"))
             .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
             .collect();
-    lanes::separate(&mut runs, &gaps, &boxes);
+    lanes::separate_off(&mut runs, &gaps, &boxes, &borders(c));
     for ((i, how, _), run) in paths.into_iter().zip(runs) {
         let w: Vec<(f64, f64)> = run[1..run.len() - 1]
             .iter()
@@ -1628,6 +1628,14 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
     if let Some(w) = rt_compute(c, i, &how) {
         rt_write(c, i, &how, w);
     }
+}
+
+/// The boxes of the frames, whose borders a route should not run along.
+fn borders(c: &Ctx) -> Vec<[f64; 4]> {
+    c.es.iter()
+        .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) == Some("frame"))
+        .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
+        .collect()
 }
 
 /// The bends the route `how` (elbow, curve or lazy) gives line `i` now.
@@ -1666,7 +1674,7 @@ fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
             .collect();
     let kind_rt =
         wb_page::route::RouteKind::from_key(how).unwrap_or(wb_page::route::RouteKind::Elbow);
-    let w = wb_page::route::route(kind_rt, a, b, &others, &own, avoid);
+    let w = wb_page::route::route_off(kind_rt, a, b, &others, &own, avoid, &borders(c));
     Some(w)
 }
 
