@@ -329,6 +329,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     fit?;
 
     let mut frames: Vec<Value> = Vec::new();
+    let mut lane_runs: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
     let mut k = 0usize;
     let mut id = || {
         k += 1;
@@ -412,6 +413,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     if !w.is_empty() {
                         f["sh"]["w"] =
                             json!(w.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>());
+                        if how == "elbow" {
+                            let mut run = vec![pa];
+                            run.extend(w.iter().copied());
+                            run.push(pb);
+                            lane_runs.push((frames.len(), run));
+                        }
                     }
                 }
                 None if how == "straight" => {}
@@ -419,6 +426,25 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
         }
         frames.push(f);
+    }
+    // elbow runs that share a channel are pulled apart, as a later reroute would
+    let gaps: Vec<f64> = lane_runs
+        .iter()
+        .map(|(i, _)| wb_page::lanes::lane_gap(frames[*i]["w"].as_f64().unwrap_or(LINE_W), None))
+        .collect();
+    let boxes: Vec<[f64; 4]> = nodes
+        .iter()
+        .filter(|n| n.kind != "frame")
+        .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+        .collect();
+    let mut runs: Vec<Vec<(f64, f64)>> = lane_runs.iter().map(|(_, r)| r.clone()).collect();
+    wb_page::lanes::separate(&mut runs, &gaps, &boxes);
+    for ((i, _), run) in lane_runs.iter().zip(runs) {
+        let w: Vec<Value> = run[1..run.len() - 1]
+            .iter()
+            .map(|&(x, y)| json!([r(x), r(y)]))
+            .collect();
+        frames[*i]["sh"]["w"] = Value::Array(w);
     }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
