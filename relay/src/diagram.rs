@@ -37,6 +37,8 @@ struct Node {
     group: Option<String>,
     /// A planned place (`x`, `y` on the node): it keeps it, whatever the layers say.
     fixed: Option<(f64, f64)>,
+    /// Another node of the call to sit level with (centre to centre, across the layers).
+    level_with: Option<String>,
     w: f64,
     h: f64,
     layer: usize,
@@ -159,6 +161,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         Some("down") => false,
         _ => return Err("direction: right or down".into()),
     };
+    let partners = match args.get("align").and_then(Value::as_str) {
+        None => false,
+        Some("partners") => true,
+        Some("none") => false,
+        _ => return Err("align: partners or none".into()),
+    };
     let ox = args
         .pointer("/origin/x")
         .and_then(Value::as_f64)
@@ -250,7 +258,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
             _ => None,
         };
+        let level_with = match n.get("level_with") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(x)) if valid_id(x) => Some(x.clone()),
+            _ => return Err("node level_with: the name of another node of this call".into()),
+        };
         nodes.push(Node {
+            level_with,
             fixed,
             name: name.to_string(),
             text,
@@ -266,6 +280,16 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         });
     }
 
+    let targets: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|n| match &n.level_with {
+            None => Ok(None),
+            Some(t) => match at.get(t) {
+                Some(&j) if t != &n.name => Ok(Some(j)),
+                _ => Err("node level_with: the name of another node of this call".to_string()),
+            },
+        })
+        .collect::<Result<_, _>>()?;
     struct Edge {
         a: usize,
         b: usize,
@@ -396,6 +420,51 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 }
             }
             pos += thick[li] + gap_layer;
+        }
+        if partners || targets.iter().any(Option::is_some) {
+            // line the layers up in order: a node sits level with the node it names, or with
+            // the middle of its partners in the layers before it; then the nodes of a layer are
+            // pushed apart by the gap, going down (or across)
+            let size = |nodes: &[Node], i: usize| if right { nodes[i].h } else { nodes[i].w };
+            let start = |nodes: &[Node], i: usize| if right { nodes[i].y } else { nodes[i].x };
+            let base = if right { oy } else { ox };
+            for (li, c) in cols.iter().enumerate() {
+                let mut want: Vec<(f64, usize)> = Vec::new();
+                for &i in c {
+                    let mut centre = start(&nodes, i) + size(&nodes, i) / 2.0;
+                    let before = |j: usize| nodes[j].layer < li;
+                    if let Some(j) = targets[i].filter(|&j| before(j)) {
+                        centre = start(&nodes, j) + size(&nodes, j) / 2.0;
+                    } else if partners {
+                        let ps: Vec<f64> = edges
+                            .iter()
+                            .filter(|e| e.b == i && before(e.a))
+                            .map(|e| start(&nodes, e.a) + size(&nodes, e.a) / 2.0)
+                            .collect();
+                        if !ps.is_empty() {
+                            centre = ps.iter().sum::<f64>() / ps.len() as f64;
+                        }
+                    }
+                    want.push((centre, i));
+                }
+                want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let mut edge = f64::MIN;
+                let mut tops: Vec<(usize, f64)> = Vec::new();
+                for (centre, i) in want {
+                    let top = (centre - size(&nodes, i) / 2.0).max(edge);
+                    edge = top + size(&nodes, i) + gap_node;
+                    tops.push((i, top));
+                }
+                let lift = tops.iter().map(|t| t.1).fold(f64::MAX, f64::min);
+                let down = if lift < base { base - lift } else { 0.0 };
+                for (i, top) in tops {
+                    if right {
+                        nodes[i].y = top + down;
+                    } else {
+                        nodes[i].x = top + down;
+                    }
+                }
+            }
         }
         for nd in nodes.iter_mut() {
             if let Some((x, y)) = nd.fixed {
@@ -682,6 +751,29 @@ mod tests {
         assert!(bad(json!({"nodes":[{"name":"a","x":0.1}]})).contains("both"));
         assert!(bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("off"));
         assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("node w"));
+    }
+
+    #[test]
+    fn partners_are_levelled_with_the_nodes_they_name_or_the_middle_of_their_sources() {
+        let ymid = |f: &[Value], n: &str| {
+            let p = shape(f, n)["pts"].as_array().unwrap().clone();
+            (p[1].as_f64().unwrap() + p[4].as_f64().unwrap()) / 2.0
+        };
+        let nodes = json!([{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"},{"name":"z"}]);
+        let edges = json!([{"from":"a","to":"d"},{"from":"b","to":"d"},{"from":"c","to":"z"}]);
+        // without it d sits wherever the layer puts it; with it d is between a and b
+        let f = frames(json!({"nodes":nodes,"edges":edges,"align":"partners"}));
+        let want = (ymid(&f, "a") + ymid(&f, "b")) / 2.0;
+        assert!((ymid(&f, "d") - want).abs() < 0.2, "{f:?}");
+        // a named node is level with its partner, to the pixel when nothing is in the way
+        let f = frames(
+            json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c","level_with":"a"}],
+            "edges":[{"from":"a","to":"b"},{"from":"b","to":"c"}]}),
+        );
+        assert!((ymid(&f, "c") - ymid(&f, "a")).abs() < 1e-3, "{f:?}");
+        let bad = |v: Value| layout(&v, "t", true).err().unwrap();
+        assert!(bad(json!({"nodes":[{"name":"a","level_with":"q"}]})).contains("level_with"));
+        assert!(bad(json!({"nodes":[{"name":"a"}],"align":"x"})).contains("align"));
     }
 
     #[test]
