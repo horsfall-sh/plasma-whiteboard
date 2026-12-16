@@ -1308,8 +1308,11 @@ pub fn ripple_h(w: f64, bw: f64) -> f64 {
 }
 
 /// An arrowhead's length in board px.
+/// Capped so a heavy stroke does not get a head bigger than the shapes it joins.
+pub const HEAD_MAX: f64 = 30.0;
+
 pub fn head_len(w: f64, bw: f64) -> f64 {
-    3.0 * line_w(w, bw, 0.5) + 8.0
+    (3.0 * line_w(w, bw, 0.5) + 8.0).min(HEAD_MAX)
 }
 
 /// A shape's path, then fill (and stroke the edge, so a filled shape is the same size as an
@@ -1431,6 +1434,8 @@ pub fn box_ops_r(
                 Op::Bezier(x0, yb + K * ry, cx - K * rx, y1, cx, y1),
                 Op::Bezier(cx + K * rx, y1, x1, yb + K * ry, x1, yb),
                 Op::LineTo(x1, y0 + ry),
+                // close the body so it fills on its own, then the cap is its own sub-path
+                Op::Close,
                 Op::Ellipse(cx, y0 + ry, rx, ry),
             ]);
         }
@@ -1985,6 +1990,31 @@ mod tests {
             ops.iter().filter(|o| matches!(o, Op::Bezier(..))).count(),
             2
         );
+        // the body is closed before the cap, so a fill covers both (1j)
+        let close = ops.iter().position(|o| matches!(o, Op::Close)).unwrap();
+        let cap = ops
+            .iter()
+            .position(|o| matches!(o, Op::Ellipse(..)))
+            .unwrap();
+        assert!(close < cap);
+        let filled = box_ops(
+            BoxKind::Cyl,
+            &bb,
+            true,
+            Some("#336699"),
+            Dash::Solid,
+            0.5,
+            100.0,
+        );
+        assert!(filled.iter().any(|o| matches!(o, Op::FillColor(_))));
+    }
+
+    #[test]
+    fn a_heavy_arrowhead_is_capped() {
+        // 1b: the head grows with the stroke but stops at HEAD_MAX
+        assert!(head_len(1.0, 1000.0) <= HEAD_MAX);
+        assert!(head_len(0.001, 1000.0) < HEAD_MAX);
+        assert!(head_len(3.0, 1000.0) >= head_len(0.5, 1000.0));
     }
 
     #[test]
