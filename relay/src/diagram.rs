@@ -245,8 +245,40 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     for c in &mut cols {
         c.sort_by(|&i, &j| (&nodes[i].group, i).cmp(&(&nodes[j].group, j)));
     }
+    // A layer longer than the page is cut into several columns (rows, going down), so a wide
+    // tier uses the whole page instead of running off it. The nodes take the new layer numbers,
+    // so their arrows leave and enter by the sides that face each other.
+    let along: Vec<f64> = nodes
+        .iter()
+        .map(|n| if right { n.h } else { n.w })
+        .collect();
+    let room = if right { 1.05 - oy } else { 1.9 - ox };
+    let mut cut: Vec<Vec<usize>> = Vec::new();
+    for c in cols {
+        let mut part: Vec<usize> = Vec::new();
+        let mut len = 0.0;
+        for i in c {
+            let add = along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
+            if !part.is_empty() && len + add > room {
+                cut.push(std::mem::take(&mut part));
+                len = 0.0;
+            }
+            len += along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
+            part.push(i);
+        }
+        if !part.is_empty() {
+            cut.push(part);
+        }
+    }
+    let cols = cut;
+    for (li, c) in cols.iter().enumerate() {
+        for &i in c {
+            nodes[i].layer = li;
+        }
+    }
     // Each layer is as thick as its biggest node and as long as its nodes plus gaps; layers
-    // are centred on the longest one.
+    // are centred on the longest one. When the diagram is too big for the page the gaps are
+    // tightened in steps before it is refused.
     let thick: Vec<f64> = cols
         .iter()
         .map(|c| {
@@ -255,41 +287,49 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 .fold(0.0, f64::max)
         })
         .collect();
-    let along: Vec<f64> = nodes
-        .iter()
-        .map(|n| if right { n.h } else { n.w })
-        .collect();
-    let span = |c: &Vec<usize>| -> f64 {
-        c.iter().map(|&i| along[i]).sum::<f64>() + GAP_NODE * (c.len().saturating_sub(1)) as f64
-    };
-    let longest = cols.iter().map(span).fold(0.0, f64::max);
-    let mut pos = 0.0;
-    for (li, c) in cols.iter().enumerate() {
-        let mut off = (longest - span(c)) / 2.0;
-        for &i in c {
-            let (w, h) = (nodes[i].w, nodes[i].h);
-            // Centre each node across its layer's thickness.
-            let across = (thick[li] - if right { w } else { h }) / 2.0;
-            if right {
-                nodes[i].x = ox + pos + across;
-                nodes[i].y = oy + off;
-                off += h + GAP_NODE;
-            } else {
-                nodes[i].x = ox + off;
-                nodes[i].y = oy + pos + across;
-                off += w + GAP_NODE;
+    let mut fit = Err(String::new());
+    for (gap_layer, gap_node) in [(GAP_LAYER, GAP_NODE), (0.08, 0.03), (0.065, 0.025)] {
+        let span = |c: &Vec<usize>| -> f64 {
+            c.iter().map(|&i| along[i]).sum::<f64>() + gap_node * (c.len().saturating_sub(1)) as f64
+        };
+        let longest = cols.iter().map(span).fold(0.0, f64::max);
+        let mut pos = 0.0;
+        for (li, c) in cols.iter().enumerate() {
+            let mut off = (longest - span(c)) / 2.0;
+            for &i in c {
+                let (w, h) = (nodes[i].w, nodes[i].h);
+                // Centre each node across its layer's thickness.
+                let across = (thick[li] - if right { w } else { h }) / 2.0;
+                if right {
+                    nodes[i].x = ox + pos + across;
+                    nodes[i].y = oy + off;
+                    off += h + gap_node;
+                } else {
+                    nodes[i].x = ox + off;
+                    nodes[i].y = oy + pos + across;
+                    off += w + gap_node;
+                }
             }
+            pos += thick[li] + gap_layer;
         }
-        pos += thick[li] + GAP_LAYER;
+        let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
+            (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
+        });
+        if far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45) {
+            fit = Err(format!(
+                "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
+                far_x - ox,
+                far_y - oy
+            ));
+            continue;
+        }
+        fit = Ok(());
+        break;
     }
-    let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
-        (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
-    });
-    if far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45) {
-        return Err("the diagram does not fit on the board; use fewer nodes".into());
-    }
+    fit?;
 
     let mut frames: Vec<Value> = Vec::new();
+    let mut lane_runs: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
     let mut k = 0usize;
     let mut id = || {
         k += 1;
@@ -373,6 +413,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     if !w.is_empty() {
                         f["sh"]["w"] =
                             json!(w.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>());
+                        if how == "elbow" {
+                            let mut run = vec![pa];
+                            run.extend(w.iter().copied());
+                            run.push(pb);
+                            lane_runs.push((frames.len(), run));
+                        }
                     }
                 }
                 None if how == "straight" => {}
@@ -380,6 +426,25 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
         }
         frames.push(f);
+    }
+    // elbow runs that share a channel are pulled apart, as a later reroute would
+    let gaps: Vec<f64> = lane_runs
+        .iter()
+        .map(|(i, _)| wb_page::lanes::lane_gap(frames[*i]["w"].as_f64().unwrap_or(LINE_W), None))
+        .collect();
+    let boxes: Vec<[f64; 4]> = nodes
+        .iter()
+        .filter(|n| n.kind != "frame")
+        .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+        .collect();
+    let mut runs: Vec<Vec<(f64, f64)>> = lane_runs.iter().map(|(_, r)| r.clone()).collect();
+    wb_page::lanes::separate(&mut runs, &gaps, &boxes);
+    for ((i, _), run) in lane_runs.iter().zip(runs) {
+        let w: Vec<Value> = run[1..run.len() - 1]
+            .iter()
+            .map(|&(x, y)| json!([r(x), r(y)]))
+            .collect();
+        frames[*i]["sh"]["w"] = Value::Array(w);
     }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {

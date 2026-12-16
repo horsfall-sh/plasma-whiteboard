@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod db;
 pub mod diagram;
 pub mod edit;
+pub mod geomlint;
 pub mod history;
 pub mod import;
 pub mod keys;
@@ -1650,3 +1651,6 @@ mod about_tests {
         assert!(!run(&short).status.success());
     }
 }
+
+#[cfg(test)]
+mod golden;

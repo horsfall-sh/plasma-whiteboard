@@ -100,7 +100,12 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     }
     // the arrow-pair lints come after the per-item ones, and the cap is applied last so the list
     // is never longer than `max`; the `crossings` count (a summary other tools read) is kept
+    let geo = crate::geomlint::arrows(&its, &scene, &names);
+    let widths = crate::geomlint::node_widths(&its);
     let mut pair = line_lints(&its, &scene, &names);
+    pair.extend(crate::geomlint::end_lints(&geo, &scene));
+    pair.extend(crate::geomlint::hug_lints(&geo, &scene, &widths));
+    pair.extend(crate::geomlint::label_lints(&geo, &scene, &widths));
     let crossings = pair
         .iter()
         .position(|f| f["lint"] == "crossings")
@@ -119,37 +124,30 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out
 }
 
+/// Fault counts for the whole board: `{total, counts:{kind:n}, crossings}`. Not capped, and the
+/// `crossings` count and the capped note are not faults, so they are not in `total`.
+pub fn quality(items: &[Value], page_lines: bool) -> Value {
+    let all = lint_with(items, usize::MAX, page_lines);
+    let mut counts = serde_json::Map::new();
+    let mut total = 0u64;
+    let mut crossings = 0u64;
+    for f in &all {
+        let k = f["lint"].as_str().unwrap_or("");
+        match k {
+            "crossings" => crossings = f["count"].as_u64().unwrap_or(0),
+            "pair_lints_capped" => {}
+            _ => {
+                total += 1;
+                let n = counts.get(k).and_then(Value::as_u64).unwrap_or(0) + 1;
+                counts.insert(k.to_string(), json!(n));
+            }
+        }
+    }
+    json!({"total":total,"counts":counts,"crossings":crossings})
+}
+
 /// The most arrows the pair lints compare (the pairs grow with the square of this).
 const MAX_PAIR_LINES: usize = 500;
-
-/// A segment's direction and length.
-fn dir(a: (f64, f64), b: (f64, f64)) -> ((f64, f64), f64) {
-    let l = (b.0 - a.0).hypot(b.1 - a.1);
-    (
-        if l > 0.0 {
-            ((b.0 - a.0) / l, (b.1 - a.1) / l)
-        } else {
-            (0.0, 0.0)
-        },
-        l,
-    )
-}
-
-/// The length two parallel-ish segments run side by side, and the distance between them, when it
-/// is under `near`: they must point the same way (or opposite) within about a degree.
-fn side_by_side(p: &[(f64, f64)], q: &[(f64, f64)], near: f64) -> Option<(f64, f64)> {
-    let (d1, l1) = dir(p[0], p[1]);
-    let (d2, l2) = dir(q[0], q[1]);
-    if l1 <= 0.0 || l2 <= 0.0 || (d1.0 * d2.1 - d1.1 * d2.0).abs() > 0.02 {
-        return None;
-    }
-    // distance of q's start from p's line, and the overlap along p's direction
-    let off = ((q[0].0 - p[0].0) * -d1.1 + (q[0].1 - p[0].1) * d1.0).abs();
-    let along = |pt: (f64, f64)| (pt.0 - p[0].0) * d1.0 + (pt.1 - p[0].1) * d1.1;
-    let (a, b) = (along(q[0]), along(q[1]));
-    let run = a.max(b).min(l1) - a.min(b).max(0.0);
-    (off <= near && run > 0.0).then_some((run, off))
-}
 
 /// Where segments `p` and `q` cross strictly inside both (a shared end is not a crossing).
 fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
@@ -185,15 +183,12 @@ fn line_lints(
         lines.truncate(MAX_PAIR_LINES);
     }
     let name = |i: &Item| names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
-    let near = 0.006 * BW;
-    let min_run = 0.03 * BW;
     let mut count = 0;
     let mut pairs = Vec::new();
     let mut anchored = std::collections::HashSet::new();
     for (x, (a, ra)) in lines.iter().enumerate() {
         for (b, rb) in lines.iter().skip(x + 1) {
             // the same attachment point: one fault, instead of two runs on top of each other
-            let mut shared = false;
             if let (
                 Some(Shape::Line { a: a1, b: b1, .. }),
                 Some(Shape::Line { a: a2, b: b2, .. }),
@@ -202,7 +197,6 @@ fn line_lints(
                 for e1 in [a1, b1].into_iter().flatten() {
                     for e2 in [a2, b2].into_iter().flatten() {
                         if e1.n == e2.n && e1.s == e2.s && (e1.t - e2.t).abs() < 0.02 {
-                            shared = true;
                             // one fault for the two arrows and the place, however many end pairs meet
                             if !anchored.insert((x, b.id.clone(), e1.n.clone(), e1.s)) {
                                 continue;
@@ -213,16 +207,8 @@ fn line_lints(
                     }
                 }
             }
-            let mut best: Option<(f64, f64)> = None;
             for p in ra.windows(2) {
                 for q in rb.windows(2) {
-                    if !shared {
-                        if let Some((run, gap)) = side_by_side(p, q, near) {
-                            if run >= min_run && best.is_none_or(|b| run > b.0) {
-                                best = Some((run, gap));
-                            }
-                        }
-                    }
                     if crosses(p, q) {
                         count += 1;
                         if pairs.len() < 10 && !pairs.contains(&(name(a), name(b))) {
@@ -231,14 +217,10 @@ fn line_lints(
                     }
                 }
             }
-            if let Some((run, gap)) = best {
-                out.push(
-                    json!({"lint":"parallel_segments","id":name(a),"with":name(b),
-                    "run":run.round(),"gap":(gap * 10.0).round() / 10.0}),
-                );
-            }
         }
     }
+    let geo = crate::geomlint::arrows(its, scene, names);
+    out.extend(crate::geomlint::pair_lints(&geo));
     if count > 0 {
         out.push(json!({"lint":"crossings","count":count,"pairs":pairs}));
     }

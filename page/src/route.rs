@@ -122,7 +122,9 @@ pub fn orthogonal(
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
 }
 
-/// [`orthogonal`], or `None` when no clear path exists.
+/// [`orthogonal`], or `None` when no clear path exists. The straight run out of each end is
+/// never shorter than [`PAD`] (an arrowhead needs that much line behind it) when a path with
+/// such a run exists; a tighter margin only narrows the room round other shapes.
 fn search(
     a: End,
     b: End,
@@ -130,8 +132,24 @@ fn search(
     own: &[[f64; 4]],
     pad: f64,
 ) -> Option<Vec<(f64, f64)>> {
+    if pad < PAD {
+        if let Some(v) = search_stub(a, b, obstacles, own, pad, PAD) {
+            return Some(v);
+        }
+    }
+    search_stub(a, b, obstacles, own, pad, pad)
+}
+
+fn search_stub(
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    pad: f64,
+    stub_len: f64,
+) -> Option<Vec<(f64, f64)>> {
     let stub = |e: &End| match e.out {
-        Some((dx, dy)) => (e.at.0 + dx * pad, e.at.1 + dy * pad),
+        Some((dx, dy)) => (e.at.0 + dx * stub_len, e.at.1 + dy * stub_len),
         None => e.at,
     };
     let (sa, sb) = (stub(&a), stub(&b));
@@ -440,6 +458,22 @@ mod tests {
                 .any(|q| q.0 > 0.6 + PAD * 0.9 || q.0 < 0.4 - PAD * 0.9),
             "{v:?}"
         );
+    }
+
+    #[test]
+    fn the_last_run_into_an_end_is_at_least_a_pad_long_even_with_a_tight_margin() {
+        // 1c: the tight margins of a crowded route must not shorten the run an arrowhead sits on
+        let a = end((0.2, 0.2), (0.0, 1.0));
+        let b = end((0.6, 0.5), (-1.0, 0.0));
+        for pad in [PAD, PAD * 0.5, PAD * 0.2] {
+            let v = orthogonal(a, b, &[], &[], pad);
+            let last = v.last().copied().unwrap_or(a.at);
+            let run = (b.at.0 - last.0).abs() + (b.at.1 - last.1).abs();
+            assert!(run >= PAD - 1e-6, "pad {pad}: {v:?}");
+            let first = v.first().copied().unwrap_or(b.at);
+            let run0 = (a.at.0 - first.0).abs() + (a.at.1 - first.1).abs();
+            assert!(run0 >= PAD - 1e-6, "pad {pad}: {v:?}");
+        }
     }
 
     fn grow(r: &[f64; 4], m: f64) -> [f64; 4] {

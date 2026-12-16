@@ -354,6 +354,9 @@ pub struct Obstacles {
     /// The labels of the arrows placed before this one (their text boxes, board px, with the
     /// id of the arrow): a label keeps off those too.
     pub labels: Vec<([f64; 4], String)>,
+    /// The stroke width of the arrow the label belongs to, board px: the label clears half of
+    /// it as well as the gap (a heavy line otherwise reaches under its own label).
+    pub own_w: f64,
 }
 
 fn rects_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -554,7 +557,7 @@ pub fn on_line(
         } else if ny > 0.0 {
             (nx, ny) = (-nx, -ny);
         }
-        let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO;
+        let off = nx.abs() * (w / 2.0) + ny.abs() * (h / 2.0) + GAP + HALO + obs.own_w / 2.0;
         // close to the line on either side first, then a little further out on either side
         for (side, extra) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 8.0), (-1.0, 8.0)] {
             let o = off + extra;
@@ -744,6 +747,27 @@ mod tests {
             p.font
         );
         assert_eq!(p.align, Align::Right);
+    }
+
+    #[test]
+    fn a_heavy_line_pushes_its_label_off_by_half_its_stroke() {
+        let line = [(0.0, 100.0), (400.0, 100.0)];
+        let at = |w: f64| {
+            let o = Obstacles {
+                own_w: w,
+                ..Default::default()
+            };
+            on_line(&line, &st("sql"), "#000000", 1000.0, &mut m, &o)
+                .unwrap()
+                .bounds
+        };
+        let (thin, heavy) = (at(0.0), at(12.0));
+        assert!(
+            (thin[3] - heavy[3] - 6.0).abs() < 1e-6,
+            "{thin:?} {heavy:?}"
+        );
+        // the label's lower edge clears the stroke's upper edge
+        assert!(heavy[3] < 100.0 - 6.0);
     }
 
     #[test]
