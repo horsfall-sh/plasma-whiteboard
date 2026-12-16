@@ -4,6 +4,7 @@
 //! character, as the SVG export does), so what it reports is what the page draws. Each fault is
 //! `{"lint": kind, "id": item, ...}`:
 //! - `text_overflow`: a label that did not fit and ends in an ellipsis.
+//! - `label_overflow`: one word of a label is wider than its room (kept whole, so it runs over).
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
@@ -62,6 +63,10 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         if let Some(p) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
             if p.cut {
                 out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
+            }
+            if p.over {
+                out.push(json!({"lint":"label_overflow","id":id,"label":it.st.l,
+                    "fix":"a word is wider than the room: shorten it, widen the shape, or lower label_max_width's pressure"}));
             }
             if !p.overlaps.is_empty() {
                 // lines are named by the id an agent knows them by

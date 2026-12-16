@@ -84,6 +84,8 @@ pub struct Placed {
     pub overlaps: Vec<String>,
     /// The text did not fit and ends in an ellipsis.
     pub cut: bool,
+    /// A token is wider than the room it was wrapped to (it is kept whole, so it overflows).
+    pub over: bool,
 }
 
 impl Placed {
@@ -167,8 +169,23 @@ pub fn area(kind: BoxKind, bb: [f64; 4]) -> [f64; 4] {
 /// The words of `para`, with a number kept to its unit ("12 ms") and a short bracketed word
 /// ("(ms)") to the word before it, so a wrap never splits them.
 fn glue(para: &str) -> Vec<String> {
+    let words: Vec<&str> = para.split_whitespace().collect();
     let mut out: Vec<String> = Vec::new();
-    for w in para.split_whitespace() {
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        // a bracketed group of two or three words ("(see the notes)") is one token
+        if w.starts_with('(') && !w.contains(')') {
+            if let Some(n) = (1..=2).find(|&n| words.get(i + n).is_some_and(|x| x.contains(')'))) {
+                let end = words[i + n];
+                if end.ends_with(')') && words[i + 1..i + n].iter().all(|x| !x.contains(')')) {
+                    let g = words[i..=i + n].join(" ");
+                    i += n + 1;
+                    out.push(g);
+                    continue;
+                }
+            }
+        }
         let unit = w.chars().count() <= 4
             && w.chars()
                 .next()
@@ -186,12 +203,13 @@ fn glue(para: &str) -> Vec<String> {
             }
             _ => out.push(w.to_string()),
         }
+        i += 1;
     }
     out
 }
 
 /// Words of `text` broken into lines no wider than `max_w` (px) at `size` px. A word wider
-/// than a line is broken between letters. Paragraphs (newlines) stay apart.
+/// than a line keeps a line of its own, whole. Paragraphs (newlines) stay apart.
 fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Vec<(String, f64)> {
     let space = m(" ") * size / 100.0;
     let mut out: Vec<(String, f64)> = Vec::new();
@@ -210,22 +228,11 @@ fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Ve
             any = true;
             let ww = m(word) * size / 100.0;
             if ww > max_w {
-                // too long for any line: its own lines, cut between letters
+                // wider than any line: it keeps its own line whole (never cut inside a token);
+                // the label then overflows and `label_overflow` says so
                 flush(&mut line, &mut lw, &mut out);
-                let mut piece = String::new();
-                let mut pw = 0.0;
-                for ch in word.chars() {
-                    let cs = ch.to_string();
-                    let cw = m(&cs) * size / 100.0;
-                    if pw + cw > max_w && !piece.is_empty() {
-                        out.push((std::mem::take(&mut piece), pw));
-                        pw = 0.0;
-                    }
-                    piece.push(ch);
-                    pw += cw;
-                }
-                line = piece;
-                lw = pw;
+                line = word.to_string();
+                lw = ww;
                 continue;
             }
             if line.is_empty() {
@@ -265,7 +272,8 @@ fn fit(
     loop {
         let lines = wrap(text, size, aw, m);
         let h = lines.len() as f64 * size * geom::LINE_HEIGHT;
-        if h <= ah + 1e-6 || size <= floor + 1e-9 {
+        let wide = lines.iter().any(|l| l.1 > aw + 1e-6);
+        if (h <= ah + 1e-6 && !wide) || size <= floor + 1e-9 {
             if h <= ah + 1e-6 {
                 return (size, lines);
             }
@@ -348,6 +356,7 @@ pub fn in_box(
     };
     let wmax = lines.iter().map(|l| l.1).fold(0.0, f64::max);
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
+    let over = wmax > aw + 1e-6;
     let placed: Vec<(String, f64, f64)> = lines
         .into_iter()
         .enumerate()
@@ -368,6 +377,7 @@ pub fn in_box(
         size,
         overlaps: Vec::new(),
         cut,
+        over,
     })
 }
 
@@ -553,6 +563,7 @@ pub fn on_line(
         lines.len() as f64 * lh,
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
+    let over = w > cap + 1e-6;
     // the arrow's own route is an obstacle too: a bend of an elbow can pass the label's spot
     let absolute = st.ax.is_some() || st.ay.is_some();
     let manual = st.lx.is_some() || st.ly.is_some() || absolute;
@@ -641,6 +652,7 @@ pub fn on_line(
         size,
         overlaps,
         cut,
+        over,
     })
 }
 
@@ -722,6 +734,41 @@ mod tests {
         let lines = wrap("abcd 12 ms", 10.0, 7.0, &mut m);
         let text: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
         assert_eq!(text, ["abcd", "12 ms"]);
+    }
+
+    #[test]
+    fn a_wrap_never_cuts_inside_a_token_and_a_short_bracket_group_stays_together() {
+        let lines = |t: &str, w: f64| -> Vec<String> {
+            wrap(t, 10.0, w, &mut |s: &str| m(s))
+                .into_iter()
+                .map(|l| l.0)
+                .collect()
+        };
+        // a token wider than the line stays whole on a line of its own
+        let l = lines("see unbreakable_identifier_here now", 60.0);
+        assert!(
+            l.contains(&"unbreakable_identifier_here".to_string()),
+            "{l:?}"
+        );
+        // a bracket group of up to three words is one token
+        let l = lines("sent over the wire (see the notes) today", 100.0);
+        assert!(l.iter().any(|x| x.contains("(see the notes)")), "{l:?}");
+        // and a label with such a token reports the overflow
+        let p = in_box(
+            BoxKind::Rect,
+            [0.0, 0.0, 60.0, 40.0],
+            &st("unbreakable_identifier_here_and_more"),
+            "#000000",
+            1000.0,
+            &mut m,
+        )
+        .unwrap();
+        assert!(p.over);
+        assert!(
+            p.lines.iter().all(|l| !l.0.is_empty()) && p.lines.len() == 1,
+            "{:?}",
+            p.lines
+        );
     }
 
     #[test]
