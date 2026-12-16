@@ -977,10 +977,14 @@ mod tests {
 
     /// One `wb_diagram` call on a board of its own: what it answered.
     async fn drawn(tag: &str, args: Value) -> Value {
+        called(tag, "wb_diagram", args).await
+    }
+
+    async fn called(tag: &str, tool: &str, args: Value) -> Value {
         let secret = "0123456789abcdef0123456789abcdef";
         let (rooms, db, _room, _code, path) = board_with_agent(tag, secret).await;
         let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"wb_diagram","arguments":args}});
+            "params":{"name":tool,"arguments":args}});
         let d = ans(
             b.to_string().as_bytes(),
             Some(secret),
@@ -1018,6 +1022,26 @@ mod tests {
 
     fn link(from: &str, to: &str, route: &str) -> Value {
         json!({"from":from,"to":to,"route":route})
+    }
+
+    /// A-270 95: two boxes, an arrow each way on the facing sides, heads across a small gap.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn arrows_both_ways_across_a_small_gap_are_facing_heads() {
+        let end = |n: &str, s: &str| json!({"n":n,"s":s,"t":0.5});
+        let said = called(
+            "facing",
+            "wb_edit",
+            json!({"ops":[
+                {"op":"add_shape","name":"a","x":0.1,"y":0.2,"w":0.2,"h":0.1},
+                {"op":"add_shape","name":"b","x":0.32,"y":0.2,"w":0.2,"h":0.1},
+                {"op":"add_line","from":end("a","right"),"to":end("b","left")},
+                {"op":"add_line","from":end("b","left"),"to":end("a","right")}]}),
+        )
+        .await;
+        let found = said["lint"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|f| f["lint"] == "facing_heads"));
+        assert!(found, "{said}");
     }
 
     /// A-281: each readability lint, entered through the tool.
