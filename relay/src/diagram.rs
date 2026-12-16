@@ -95,7 +95,7 @@ fn apart_facing(nodes: &[Node], pairs: &[(usize, usize)], picked: &[(u8, u8)], t
             }
             let along = |n: usize, s: u8, t: f64| {
                 let p = mid_t(&nodes[n], s, t);
-                if s % 2 == 0 {
+                if s.is_multiple_of(2) {
                     p.0
                 } else {
                     p.1

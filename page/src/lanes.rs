@@ -165,7 +165,6 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                     w.t[k] = 0.5;
                 }
             }
-            level_run(&mut w.t, &w.s, &w.pin, &w.node);
         }
         ws.push(Some(w));
     }
@@ -179,6 +178,21 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                 Some(g) => g.1.push((i, k)),
                 None => groups.push((key, vec![(i, k)])),
             }
+        }
+    }
+    // a run is levelled only when both of its ends are alone on their side
+    for (i, w) in ws.iter_mut().enumerate() {
+        let Some(w) = w else { continue };
+        if !w.touched {
+            continue;
+        }
+        let alone = |k: usize| {
+            groups
+                .iter()
+                .any(|g| g.0 == (w.name[k].clone(), w.s[k]) && g.1.len() == 1 && g.1[0] == (i, k))
+        };
+        if alone(0) && alone(1) {
+            level_run(&mut w.t, &w.s, &w.pin, &w.node);
         }
     }
     for (_, g) in &groups {
