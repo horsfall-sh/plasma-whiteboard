@@ -2492,6 +2492,7 @@ mod bridge_tests {
         assert!(ins.contains("Never ask the user for a code or a key"));
         assert!(ins.contains("wb_save"));
         assert!(ins.contains("Readable diagrams"));
+        assert!(ins.contains("Guidance, not limits"));
         let tools = b
             .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
             .await
