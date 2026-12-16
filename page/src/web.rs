@@ -1663,6 +1663,7 @@ impl Page {
                 listen(&b, "click", |_| create_board());
                 let _ = m.append_child(&b);
             }
+            Then::Stay => {}
             Then::Private => {
                 let a = el("a", None, Some("Back to your board"));
                 attr(&a, "href", "/");
@@ -2763,6 +2764,10 @@ impl net::Host for Page {
         self.show_message(text, then);
     }
 
+    fn hide_message(&mut self) {
+        self.d.msg.set_hidden(true);
+    }
+
     fn forget_local(&mut self, kept: &[Item]) {
         let mut b = Board::default();
         for i in kept {
@@ -3262,6 +3267,10 @@ impl App {
             }
         }
         page.hidden = local::parse_hidden(page.ls_get(&local::hide_key(k)).as_deref());
+        conn.loopback = matches!(
+            win().location().hostname().as_deref(),
+            Ok("127.0.0.1" | "localhost" | "[::1]")
+        );
         if let Some(n) = conn.start(page, k) {
             page.open_socket(n);
         }

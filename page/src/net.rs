@@ -45,7 +45,14 @@ pub enum Then {
     Retry,
     /// A link back to the private board at `/`.
     Private,
+    /// Words only: nothing on this page would help.
+    Stay,
 }
+
+/// What a page served by a relay on this machine says when its board is not there to reach.
+pub const NOT_LIVE: &str = "This board is not live; reopen it from your session.";
+/// How many sockets in a row may close unanswered before the page says so.
+const NOT_LIVE_AFTER: u32 = 3;
 
 /// The connection's view of the page, and its effects.
 pub trait Host {
@@ -92,6 +99,7 @@ pub trait Host {
     fn toast(&mut self, text: &str, undo: Option<Out>, ms: u32);
     /// `showMessage`.
     fn message(&mut self, text: &str, then: Then);
+    fn hide_message(&mut self);
     /// The private board is on the relay now: write [`crate::local::Local::after_share`] to
     /// `LOCAL_KEY`, which keeps the shelf, and remove `SHARING_KEY`. `kept` are the items the
     /// relay refused (a full board or storage): they stay on the private board, never lost.
@@ -131,6 +139,10 @@ pub struct Conn {
     pub key: String,
     /// A private board: only in this browser, nothing sent.
     pub local: bool,
+    /// The page came from a relay on this machine, which does not come back on the same port.
+    pub loopback: bool,
+    /// Sockets in a row that closed with nothing said.
+    misses: u32,
     /// The number of the current socket (0: none yet).
     sock: u64,
     pub retry: u32,
@@ -166,6 +178,8 @@ impl Default for Conn {
         Conn {
             key: String::new(),
             local: false,
+            loopback: false,
+            misses: 0,
             sock: 0,
             retry: RETRY_MIN,
             stopped: false,
@@ -283,7 +297,15 @@ impl Conn {
         if self.stopped {
             return;
         }
-        self.show_status(h, "reconnecting");
+        self.misses = self.misses.saturating_add(1);
+        if self.loopback && self.misses >= NOT_LIVE_AFTER {
+            if self.misses == NOT_LIVE_AFTER {
+                h.message(NOT_LIVE, Then::Stay);
+            }
+            self.show_status(h, "board not live");
+        } else {
+            self.show_status(h, "reconnecting");
+        }
         h.schedule(self.retry, Timer::Reconnect);
         self.retry = (self.retry * 2).min(RETRY_MAX);
     }
@@ -456,6 +478,10 @@ impl Conn {
         shelf: Vec<ShelfEntry>,
     ) {
         self.asked.clear(); // preview requests sent on the old socket are gone
+        if self.loopback && self.misses >= NOT_LIVE_AFTER {
+            h.hide_message();
+        }
+        self.misses = 0;
         self.edit = edit;
         self.me = if edit { me } else { None };
         self.view_key = view;
@@ -679,10 +705,16 @@ impl Conn {
             h.share_lost();
             return;
         }
+        // the relay answered: it is there
+        self.misses = 0;
         match code {
             "gone" => {
                 self.stopped = true;
-                h.message("This board doesn't exist or has expired.", Then::NewBoard);
+                if self.loopback {
+                    h.message(NOT_LIVE, Then::Stay);
+                } else {
+                    h.message("This board doesn't exist or has expired.", Then::NewBoard);
+                }
                 self.show_status(h, "no such board");
             }
             "bad" => {
@@ -899,6 +931,9 @@ mod tests {
         fn set_drawing(&mut self, on: bool) {
             self.log.push(format!("drawing {on}"));
         }
+        fn hide_message(&mut self) {
+            self.log.push("hide_message".into());
+        }
         fn set_status(&mut self, text: String) {
             self.log.push(format!("status {text}"));
         }
@@ -1050,6 +1085,39 @@ mod tests {
             c.retry, RETRY_MIN,
             "a socket that stayed ready resets the wait"
         );
+    }
+
+    #[test]
+    fn a_dead_local_link_says_so_and_takes_it_back() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = Conn {
+            loopback: true,
+            ..Conn::default()
+        };
+        let mut sock = c.start(&mut h, "KEY").unwrap();
+        for n in 1..=NOT_LIVE_AFTER {
+            c.closed(&mut h, &mut inp, sock);
+            let said = h.take().iter().any(|l| l.contains(NOT_LIVE));
+            assert_eq!(said, n == NOT_LIVE_AFTER, "close {n}");
+            sock = c.connect().unwrap();
+        }
+        assert_eq!(c.net, "board not live");
+        c.frame(&mut h, &mut inp, sock, HELLO_EDIT);
+        assert!(h.take().contains(&"hide_message".to_string()));
+        assert_eq!(c.net, "connected");
+    }
+
+    #[test]
+    fn a_hosted_page_keeps_reconnecting() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = Conn::default();
+        let mut sock = c.start(&mut h, "KEY").unwrap();
+        for _ in 0..5 {
+            c.closed(&mut h, &mut inp, sock);
+            sock = c.connect().unwrap();
+        }
+        assert_eq!(c.net, "reconnecting");
+        assert!(!h.take().iter().any(|l| l.contains(NOT_LIVE)));
     }
 
     #[test]
