@@ -194,3 +194,69 @@ fn golden_boards_stay_under_their_lint_ceilings() {
     }
     assert!(over.is_empty(), "GOLDEN OVER CEILING{over}\nREPORT{report}");
 }
+
+/// One hand-built defect board per lint that once went unflagged (R56-R60): each must fire its
+/// lint, and the repaired twin of the board must not. R58 (number and unit never split) is held
+/// by the `glue` test in the page crate.
+fn rect(id: &str, kind: &str, p: [f64; 4], text: Option<&str>) -> Value {
+    let mut sh = json!({"k":kind,"n":id,"f":false});
+    if let Some(t) = text {
+        sh["l"] = json!(t);
+    }
+    json!({"id":id,"l":1,"q":1,"c":"#1f2937","w":0.003,
+        "pts":[p[0],p[1],0.5,p[2],p[3],0.5],"sh":sh})
+}
+
+fn run(id: &str, p: [f64; 4], label: Option<&str>) -> Value {
+    let mut sh = json!({"k":"line","h":"end"});
+    if let Some(l) = label {
+        sh["l"] = json!(l);
+    }
+    json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":0.003,
+        "pts":[p[0],p[1],0.5,p[2],p[3],0.5],"sh":sh})
+}
+
+fn fires(items: &[Value], kind: &str) -> bool {
+    lint::lint_with(items, usize::MAX, true)
+        .iter()
+        .any(|f| f["lint"] == kind)
+}
+
+#[test]
+fn golden_defect_boards_fire_their_lint() {
+    // R56: a route along the border of its own end shape.
+    let hug = |y: f64| {
+        let mut l = run("l", [0.2, y, 0.48, y], None);
+        l["sh"]["b"] = json!({"n":"h","s":0,"t":0.9});
+        vec![rect("h", "rect", [0.3, 0.2, 0.5, 0.4], None), l]
+    };
+    assert!(fires(&hug(0.2), "border_hug"));
+    assert!(!fires(&hug(0.1), "border_hug"));
+    // R57: the last run meets the border at a shallow angle.
+    let entry = |x: f64| {
+        let mut l = run("l", [x, 0.1, 0.6, 0.3], None);
+        l["sh"]["b"] = json!({"n":"b","s":1,"t":0.5});
+        vec![rect("b", "rect", [0.4, 0.25, 0.6, 0.35], None), l]
+    };
+    assert!(fires(&entry(0.62), "shallow_entry"));
+    assert!(!fires(&entry(0.9), "shallow_entry"));
+    // R59: a shape over a frame's title.
+    let title = |y: f64| {
+        vec![
+            rect("f", "frame", [0.1, 0.1, 0.5, 0.4], Some("Zone title")),
+            rect("m", "rect", [0.12, y, 0.3, y + 0.08], Some("M")),
+        ]
+    };
+    assert!(fires(&title(0.1), "frame_title_covered"));
+    assert!(!fires(&title(0.2), "frame_title_covered"));
+    // R60: a label far from its own line.
+    let label = |ly: f64| {
+        let mut a = run("m", [0.1, 0.3, 0.5, 0.3], Some("calls"));
+        a["sh"]["lx"] = json!(0.0);
+        a["sh"]["ly"] = json!(ly);
+        a["sh"]["lt"] = json!(0.5);
+        vec![a]
+    };
+    assert!(fires(&label(-0.12), "label_detached"));
+    assert!(!fires(&label(0.0), "label_detached"));
+}
