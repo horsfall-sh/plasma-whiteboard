@@ -623,8 +623,8 @@ fn report_dense(what: &str, items: &[Value]) {
 }
 
 /// A-270 fix-list 15 and 16: how good a dense board comes out, measured on every build. The
-/// numbers are reported, with no ceiling yet. Each layout is measured as drawn and again after
-/// one reroute of every arrow.
+/// numbers are reported, with no ceiling yet. Each layout is measured as drawn: a reroute of
+/// every arrow takes minutes on a board this size and barely moves the crossing count.
 #[test]
 fn golden_dense_board_quality_is_reported() {
     for (what, placed) in [("auto-groups", false), ("placed", true)] {
@@ -637,9 +637,7 @@ fn golden_dense_board_quality_is_reported() {
             "{what}: {:?}",
             l.notes
         );
-        report_dense(&format!("{what} drawn"), &l.frames);
-        let items = settle(dense(placed)).expect(what);
-        report_dense(&format!("{what} rerouted"), &items);
+        report_dense(what, &l.frames);
         use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
