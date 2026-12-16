@@ -2662,6 +2662,42 @@ mod bridge_tests {
         json!({ "ops": ops })
     }
 
+    /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
+    /// arrow down each column, drawn in one wb_diagram call. The board must come back with no
+    /// lint and no crossings. (Group-is-kept and unknown-keys-refused join this once F1 lands.)
+    #[tokio::test]
+    async fn a_fresh_agent_shop_diagram_has_no_lint_and_no_crossings() {
+        let root = store_dir("shop");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("shop"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"shop"})).await;
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for (tier, n) in [("a", 6), ("b", 7), ("c", 7)] {
+            for i in 0..n {
+                nodes.push(json!({"name":format!("{tier}{i}"),"text":format!("Step {tier}{i}"),"shape":"rrect"}));
+            }
+        }
+        for i in 0..6 {
+            edges.push(json!({"from":format!("a{i}"),"to":format!("b{i}")}));
+        }
+        for i in 0..7 {
+            edges.push(json!({"from":format!("b{i}"),"to":format!("c{i}")}));
+        }
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":nodes,"edges":edges,"direction":"down"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 20, "{t}");
+        assert_eq!(v["quality"]["total"], 0, "{t}");
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+    }
+
     #[tokio::test]
     async fn wb_load_of_a_board_the_relay_holds_returns_the_live_board_and_wb_open_agrees() {
         let root = store_dir("liveload");
@@ -2855,6 +2891,20 @@ mod bridge_tests {
             "{line}"
         );
         assert_eq!(std::fs::read(root.join("exports/look.png")).unwrap(), bytes);
+        // a zoomed picture with the same stable name does not replace the full one
+        let (zw, _, zbytes) = png_size(
+            &render(
+                &mut b,
+                json!({"file":"look","region":{"x":0.0,"y":0.0,"w":0.5,"h":0.3}}),
+            )
+            .await,
+        );
+        assert!(zw > 0);
+        assert_eq!(std::fs::read(root.join("exports/look.png")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(root.join("exports/look-region.png")).unwrap(),
+            zbytes
+        );
         // max_px caps the long side; a region is a smaller picture; ids give the box of those items
         let (cw, ch, _) = png_size(&render(&mut b, json!({"max_px":300})).await);
         assert_eq!(cw.max(ch), 300);
