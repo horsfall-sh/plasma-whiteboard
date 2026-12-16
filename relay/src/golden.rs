@@ -142,6 +142,12 @@ fn golden_boards_stay_under_their_lint_ceilings() {
             );
         }
         report.push_str(&format!("\n{name}: {}", counts(&items)));
+        if name.starts_with("3-") {
+            for it in &items {
+                let j = it.to_string();
+                report.push_str(&format!("\n        {}", &j[..j.len().min(420)]));
+            }
+        }
         for f in lint::lint_with(&items, usize::MAX, true) {
             let t = f.to_string();
             report.push_str(&format!("\n    {}", &t[..t.len().min(230)]));
