@@ -540,6 +540,13 @@ fn place_blocks(
     origin: (f64, f64),
 ) -> Result<(), String> {
     let list = clusters(nodes, pairs);
+    // the block each node is in
+    let mut of = vec![0; nodes.len()];
+    for (k, (c, _)) in list.iter().enumerate() {
+        for &i in &c.members {
+            of[i] = k;
+        }
+    }
     let (wide, high) = (
         crate::edit::PAGE_X.1 - origin.0,
         crate::edit::PAGE_Y.1 - origin.1,
@@ -573,67 +580,112 @@ fn place_blocks(
                 .collect();
             // layer by layer first, then packed without regard to the layers
             for by_layer in [true, false] {
-                // columns of blocks, each with its thickness and length
-                let mut cols: Vec<(Vec<usize>, f64, f64)> = Vec::new();
-                let mut used = 0.0;
-                let mut over = None;
-                for (k, (c, layer)) in list.iter().enumerate() {
-                    let (deep, len) = flip(sizes[k].3, sizes[k].4);
-                    let fits = cols.last().is_some_and(|col| {
-                        col.2 + apart + len <= cross && (!by_layer || list[col.0[0]].1 == *layer)
-                    });
-                    if fits {
-                        let col = cols.last_mut().expect("fits a column");
-                        col.0.push(k);
-                        used += (deep - col.1).max(0.0);
-                        col.1 = col.1.max(deep);
-                        col.2 += apart + len;
-                    } else {
-                        used += deep + if cols.is_empty() { 0.0 } else { apart };
-                        cols.push((vec![k], deep, len));
-                    }
-                    if len > cross || used > long {
-                        over = Some(
-                            c.group
-                                .clone()
-                                .unwrap_or_else(|| nodes[c.members[0]].name.clone()),
-                        );
-                        break;
-                    }
-                }
-                if let Some(name) = over {
-                    short = name;
-                    continue;
-                }
-                let longest = cols.iter().map(|c| c.2).fold(0.0, f64::max);
-                let mut along = 0.0;
-                for (ks, deep, len) in &cols {
-                    let mut across = (longest - len) / 2.0;
-                    for &k in ks {
-                        let (c, (per, cw, ch, w, h)) = (&list[k].0, sizes[k]);
-                        let (bdeep, blen) = flip(w, h);
-                        let (bx, by) = flip(along + (deep - bdeep) / 2.0, across);
-                        let inner = per as f64 * cw + (per - 1) as f64 * gutter;
-                        let (lead, top) = match c.group {
-                            Some(_) => ((w - inner) / 2.0, FRAME_PAD + FRAME_TITLE),
-                            None => (0.0, 0.0),
-                        };
-                        for (at, &i) in c.members.iter().enumerate() {
-                            let n = &mut nodes[i];
-                            n.x = origin.0
-                                + bx
-                                + lead
-                                + (at % per) as f64 * (cw + gutter)
-                                + (cw - n.w) / 2.0;
-                            n.y = origin.1
-                                + by
-                                + top
-                                + (at / per) as f64 * (ch + gutter)
-                                + (ch - n.h) / 2.0;
+                // where each block goes when they are packed in this order, or the block that
+                // did not fit
+                let pack = |order: &[usize]| -> Result<Vec<(f64, f64)>, usize> {
+                    // columns of blocks, each with its thickness and length
+                    let mut cols: Vec<(Vec<usize>, f64, f64)> = Vec::new();
+                    let mut used = 0.0;
+                    for &k in order {
+                        let layer = list[k].1;
+                        let (deep, len) = flip(sizes[k].3, sizes[k].4);
+                        let fits = cols.last().is_some_and(|col| {
+                            col.2 + apart + len <= cross && (!by_layer || list[col.0[0]].1 == layer)
+                        });
+                        if fits {
+                            let col = cols.last_mut().expect("fits a column");
+                            col.0.push(k);
+                            used += (deep - col.1).max(0.0);
+                            col.1 = col.1.max(deep);
+                            col.2 += apart + len;
+                        } else {
+                            used += deep + if cols.is_empty() { 0.0 } else { apart };
+                            cols.push((vec![k], deep, len));
                         }
-                        across += blen + apart;
+                        if len > cross || used > long {
+                            return Err(k);
+                        }
                     }
-                    along += deep + apart;
+                    let longest = cols.iter().map(|c| c.2).fold(0.0, f64::max);
+                    let mut at = vec![(0.0, 0.0); list.len()];
+                    let mut along = 0.0;
+                    for (ks, deep, len) in &cols {
+                        let mut across = (longest - len) / 2.0;
+                        for &k in ks {
+                            let (bdeep, blen) = flip(sizes[k].3, sizes[k].4);
+                            at[k] = flip(along + (deep - bdeep) / 2.0, across);
+                            across += blen + apart;
+                        }
+                        along += deep + apart;
+                    }
+                    Ok(at)
+                };
+                let mut order: Vec<usize> = (0..list.len()).collect();
+                let mut at = match pack(&order) {
+                    Ok(at) => at,
+                    Err(k) => {
+                        let c = &list[k].0;
+                        short = c
+                            .group
+                            .clone()
+                            .unwrap_or_else(|| nodes[c.members[0]].name.clone());
+                        continue;
+                    }
+                };
+                // on a dense board, blocks with many arrows between them are brought together
+                if pairs.len() > BIG && 2 * pairs.len() > 3 * nodes.len() {
+                    let length = |at: &[(f64, f64)]| -> f64 {
+                        let mid =
+                            |k: usize| (at[k].0 + sizes[k].3 / 2.0, at[k].1 + sizes[k].4 / 2.0);
+                        pairs
+                            .iter()
+                            .map(|&(a, b)| {
+                                let (p, q) = (mid(of[a]), mid(of[b]));
+                                (p.0 - q.0).abs() + (p.1 - q.1).abs()
+                            })
+                            .sum()
+                    };
+                    let mut best = length(&at);
+                    for _round in 0..8 {
+                        let mut better = false;
+                        for x in 0..order.len() {
+                            for y in x + 1..order.len() {
+                                order.swap(x, y);
+                                match pack(&order) {
+                                    Ok(next) if length(&next) < best - 1e-9 => {
+                                        best = length(&next);
+                                        at = next;
+                                        better = true;
+                                    }
+                                    _ => order.swap(x, y),
+                                }
+                            }
+                        }
+                        if !better {
+                            break;
+                        }
+                    }
+                }
+                for (k, &(bx, by)) in at.iter().enumerate() {
+                    let (c, (per, cw, ch, w, _)) = (&list[k].0, sizes[k]);
+                    let inner = per as f64 * cw + (per - 1) as f64 * gutter;
+                    let (lead, top) = match c.group {
+                        Some(_) => ((w - inner) / 2.0, FRAME_PAD + FRAME_TITLE),
+                        None => (0.0, 0.0),
+                    };
+                    for (m, &i) in c.members.iter().enumerate() {
+                        let n = &mut nodes[i];
+                        n.x = origin.0
+                            + bx
+                            + lead
+                            + (m % per) as f64 * (cw + gutter)
+                            + (cw - n.w) / 2.0;
+                        n.y = origin.1
+                            + by
+                            + top
+                            + (m / per) as f64 * (ch + gutter)
+                            + (ch - n.h) / 2.0;
+                    }
                 }
                 return Ok(());
             }
