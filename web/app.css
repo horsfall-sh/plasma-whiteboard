@@ -83,6 +83,12 @@ body.drawing #bar, body.drawing .pg, body.drawing #nav { opacity: .12; pointer-e
 /* the bar stays out of reach until the board says whether it can be edited, so the tools
    appearing cannot shift the buttons under a pointer that is already aimed at them */
 body:not(.ready) #bar { visibility: hidden; pointer-events: none; }
+#loading {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
+  color: #9aa3ad; font-size: 16px; pointer-events: none;
+}
+#loading[hidden], body.ready #loading,
+#msg:not([hidden]) ~ #loading, .needs:not([hidden]) ~ #loading { display: none; }
 #bar .tools { display: none; }
 body.edit #bar .tools { display: inline-block; }
 #colorPair { position: relative; display: block; width: 28px; height: 28px; }

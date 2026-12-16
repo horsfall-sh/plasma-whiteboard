@@ -1,4 +1,6 @@
 import init, { start, history_row, history_diff } from './page.js';
+// something to look at from the first moment until the board is ready (app.css takes it away)
+document.getElementById('loading').hidden = false;
 init().then(start, () => { document.getElementById('needsWasm').hidden = false; });
 
 // The board owner's Agent access menu. The relay sends {"t":"adm"} to the owner alone; every
