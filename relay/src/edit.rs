@@ -194,7 +194,41 @@ impl Ctx {
         format!("{}{}", self.nonce, self.k)
     }
     /// A live item of yours by its id: the stable one `wb_read` gives, or a stroke id.
+    /// The one live arrow from shape `from` to shape `to`, for an id written `from>to`.
+    fn between(&self, from: &str, to: &str) -> Result<usize, String> {
+        let is = |v: &Value, k: &str, name: &str| {
+            v.pointer(k)
+                .and_then(Value::as_str)
+                .is_some_and(|n| n == name || n.strip_prefix("cyl_") == Some(name))
+        };
+        let hit: Vec<usize> = (0..self.es.len())
+            .filter(|&i| {
+                let e = &self.es[i];
+                !e.dead
+                    && kind(&e.v) == Some("line")
+                    && is(&e.v, "/sh/a/n", from)
+                    && is(&e.v, "/sh/b/n", to)
+            })
+            .collect();
+        match hit.as_slice() {
+            [i] => Ok(*i),
+            [] => Err(format!(
+                "{from}>{to}: no arrow of yours from {from} to {to}"
+            )),
+            _ => {
+                let ids: Vec<&str> = hit.iter().map(|&i| reported(&self.es[i].v)).collect();
+                Err(format!(
+                    "{from}>{to}: {} arrows; give one id: {}",
+                    ids.len(),
+                    ids.join(", ")
+                ))
+            }
+        }
+    }
     fn find(&self, id: &str) -> Result<usize, String> {
+        if let Some((from, to)) = id.split_once('>') {
+            return self.between(from.trim(), to.trim());
+        }
         let hit = |by_ref: bool| {
             self.es.iter().position(|e| {
                 !e.dead
@@ -258,6 +292,13 @@ impl Ctx {
         }
         if self.es.iter().any(|e| !e.dead && node(&e.v) == Some(name)) {
             return Err(format!("{name}: a shape of yours already has that name"));
+        }
+        if self
+            .es
+            .iter()
+            .any(|e| !e.dead && kind(&e.v) == Some("line") && reported(&e.v) == name)
+        {
+            return Err(format!("{name}: an arrow of yours already has that name"));
         }
         Ok(())
     }
@@ -346,7 +387,7 @@ fn heads_of(o: &Value) -> Result<Option<&str>, String> {
 }
 
 /// A side as an agent may give it: 0 top, 1 right, 2 bottom, 3 left, or the word.
-fn side_val(v: &Value, what: &str) -> Result<u8, String> {
+pub(crate) fn side_val(v: &Value, what: &str) -> Result<u8, String> {
     let bad = || format!("{what}: 0 top, 1 right, 2 bottom, 3 left (or top, right, bottom, left)");
     match v {
         Value::String(w) => match w.as_str() {

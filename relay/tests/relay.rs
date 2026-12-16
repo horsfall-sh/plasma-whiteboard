@@ -2900,6 +2900,69 @@ mod bridge_tests {
     }
 
     #[tokio::test]
+    async fn an_arrow_is_fixed_by_name_and_every_edit_returns_the_whole_lint_list() {
+        let root = store_dir("edgenames");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("edgenames"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"edgenames"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],
+              "edges":[{"from":"a","to":"b","name":"ab"},{"from":"b","to":"c"}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["edges"][0]["id"], "ab", "{t}");
+        assert!(v["edges"][1]["id"].is_string(), "{t}");
+        // a name already on the board is refused, and nothing is drawn
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[{"name":"d"},{"name":"e"}],
+              "edges":[{"from":"d","to":"e","name":"ab"}]}),
+        )
+        .await;
+        assert!(bad && t.contains("ab"), "{t}");
+        // by name, then by the shapes it joins
+        for id in ["ab", "b>c"] {
+            let (t, bad) = tool(
+                &mut b,
+                "wb_edit",
+                json!({"ops":[{"op":"set_style","id":id,"style":{"stroke":"blue"}}]}),
+            )
+            .await;
+            assert!(!bad, "{id}: {t}");
+            let v: Value = serde_json::from_str(&t).unwrap();
+            assert!(v["lint"].is_array(), "{t}");
+        }
+        // two boxes over each other: the fault stays listed after an edit that does not touch it
+        let over = json!({"ops":[
+            {"op":"add_rect","name":"p","x":0.1,"y":1.5,"w":0.3,"h":0.2},
+            {"op":"add_rect","name":"q","x":0.2,"y":1.55,"w":0.3,"h":0.2}]});
+        let (t, bad) = tool(&mut b, "wb_edit", over).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"set_style","id":"ab","style":{"stroke":"red"}}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let first = v["lint"].as_array().and_then(|l| l.first()).unwrap();
+        let kind = first["lint"].as_str().unwrap();
+        assert!(
+            v["quality"]["ids"][kind]
+                .as_array()
+                .is_some_and(|l| l.contains(&first["id"])),
+            "{t}"
+        );
+    }
+
+    #[tokio::test]
     async fn wb_load_of_a_board_the_relay_holds_returns_the_live_board_and_wb_open_agrees() {
         let root = store_dir("liveload");
         let dirs = Dirs::prepare(&root).unwrap();

@@ -253,11 +253,16 @@ fn invisible_text(v: &Value) -> Option<Value> {
     )
 }
 
-/// Fault counts for the whole board: `{total, counts:{kind:n}, crossings}`. Not capped, and the
+/// The most fault ids `quality` names for one kind (the counts are never capped).
+const MAX_QUALITY_IDS: usize = 50;
+
+/// Fault counts for the whole board: `{total, counts:{kind:n}, ids:{kind:[id]}, crossings}`. The
+/// counts are not capped, and the
 /// `crossings` count and the capped note are not faults, so they are not in `total`.
 pub fn quality(items: &[Value], page_lines: bool) -> Value {
     let all = lint_with(items, usize::MAX, page_lines);
     let mut counts = serde_json::Map::new();
+    let mut ids = serde_json::Map::new();
     let mut total = 0u64;
     let mut crossings = 0u64;
     for f in &all {
@@ -269,10 +274,14 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
                 total += 1;
                 let n = counts.get(k).and_then(Value::as_u64).unwrap_or(0) + 1;
                 counts.insert(k.to_string(), json!(n));
+                let list = ids.entry(k).or_insert_with(|| json!([]));
+                if let Some(a) = list.as_array_mut().filter(|a| a.len() < MAX_QUALITY_IDS) {
+                    a.push(f["id"].clone());
+                }
             }
         }
     }
-    json!({"total":total,"counts":counts,"crossings":crossings})
+    json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings})
 }
 
 /// The most arrows the pair lints compare (the pairs grow with the square of this).
