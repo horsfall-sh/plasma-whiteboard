@@ -353,3 +353,49 @@ fn golden_elbows_from_one_side_get_their_own_channel() {
     assert!(!fires(&items, "junction"));
     assert!(!fires(&items, "collinear_overlap"));
 }
+
+/// A-270 round 3, H1: the real paths level free ends. A hub with four targets at distinct heights
+/// to its right, and a two-target fan-out, drawn through the diagram entry and then rerouted:
+/// every run is straight (the ends at one height, no bends) when the target's centre lies within
+/// the hub's side.
+#[test]
+fn golden_hub_fan_out_runs_are_straight() {
+    let planned = |name: &str, p: [f64; 4]| {
+        json!({"name":name,"text":name,"shape":"rect",
+            "x":p[0],"y":p[1],"w":p[2],"h":p[3]})
+    };
+    let args = json!({"nodes":[
+        planned("hub",[0.0,0.0,0.2,0.5]),
+        planned("t1",[0.6,0.05,0.2,0.08]),
+        planned("t2",[0.6,0.15,0.2,0.08]),
+        planned("t3",[0.6,0.25,0.2,0.08]),
+        planned("t4",[0.6,0.40,0.2,0.08]),
+        planned("h2",[0.0,0.7,0.2,0.3]),
+        planned("u1",[0.6,0.72,0.2,0.08]),
+        planned("u2",[0.6,0.88,0.2,0.08])],
+        "edges":[
+        {"from":"hub","to":"t1","style":{"route":"elbow"}},
+        {"from":"hub","to":"t2","style":{"route":"elbow"}},
+        {"from":"hub","to":"t3","style":{"route":"elbow"}},
+        {"from":"hub","to":"t4","style":{"route":"elbow"}},
+        {"from":"h2","to":"u1","style":{"route":"elbow"}},
+        {"from":"h2","to":"u2","style":{"route":"elbow"}}]});
+    let drawn = diagram::layout(&args, "g", true).unwrap().frames;
+    for (what, items) in [("drawn", drawn), ("rerouted", settle(args).unwrap())] {
+        let arrows: Vec<&Value> = items.iter().filter(|i| i["sh"]["k"] == "line").collect();
+        assert_eq!(arrows.len(), 6, "{what}");
+        for a in arrows {
+            let p = a["pts"].as_array().unwrap();
+            let (y0, y1) = (p[1].as_f64().unwrap(), p[4].as_f64().unwrap());
+            assert!(
+                (y0 - y1).abs() < 0.002,
+                "{what}: not level {y0} vs {y1}: {a}"
+            );
+            let bends = a["sh"]["w"].as_array().map_or(0, Vec::len);
+            assert_eq!(
+                bends, 0,
+                "{what}: a jog in a run that could be straight: {a}"
+            );
+        }
+    }
+}

@@ -91,6 +91,7 @@ fn apart_facing(nodes: &[Node], pairs: &[(usize, usize)], picked: &[(u8, u8)], t
         for i in 0..j {
             let ((ni, si, ki), (nj, sj, kj)) = (ends[i], ends[j]);
             if ni == nj
+                || ki / 2 == kj / 2
                 || nodes[ni].kind == "tri"
                 || nodes[nj].kind == "tri"
                 || si % 4 != (sj + 2) % 4
@@ -578,6 +579,59 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         sp.push((b.name.clone(), sb, look::along_side(sb, pa), None));
     }
     let mut ts = look::spread(&sp);
+    // the page's own planner levels the free ends: a run whose partner lies across the side
+    // meets it straight, and the ends that then collide move apart by the least gap
+    {
+        use wb_page::lanes::{replan, LEnd, Ln};
+        use wb_page::shape::{BoxKind, Node as PNode};
+        let mut pn: std::collections::HashMap<String, PNode> = std::collections::HashMap::new();
+        for n in nodes.iter().filter(|n| n.kind != "frame") {
+            if let Some(kind) = BoxKind::from_key(n.kind) {
+                pn.insert(
+                    n.name.clone(),
+                    PNode {
+                        kind,
+                        bb: [n.x, n.y, n.x + n.w, n.y + n.h],
+                    },
+                );
+            }
+        }
+        let lns: Vec<Ln> = edges
+            .iter()
+            .zip(&picked)
+            .enumerate()
+            .map(|(k, (e, &(sa, sb)))| Ln {
+                id: k.to_string(),
+                a: LEnd {
+                    n: nodes[e.a].name.clone(),
+                    s: sa,
+                    t: ts[2 * k],
+                    pin: 1,
+                },
+                b: LEnd {
+                    n: nodes[e.b].name.clone(),
+                    s: sb,
+                    t: ts[2 * k + 1],
+                    pin: 1,
+                },
+                p: [f64::MAX; 4],
+                force: true,
+            })
+            .collect();
+        // replan answers for the arrows whose ends are both known shapes, in order
+        let known: Vec<usize> = (0..edges.len())
+            .filter(|&k| {
+                pn.contains_key(&nodes[edges[k].a].name) && pn.contains_key(&nodes[edges[k].b].name)
+            })
+            .collect();
+        let sel: Vec<Ln> = known.iter().map(|&k| lns[k].clone()).collect();
+        for (&k, d) in known.iter().zip(replan(&pn, &sel)) {
+            if d.a.0 == picked[k].0 && d.b.0 == picked[k].1 {
+                ts[2 * k] = d.a.1;
+                ts[2 * k + 1] = d.b.1;
+            }
+        }
+    }
     let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
     apart_facing(&nodes, &pairs, &picked, &mut ts);
     for (k, e) in edges.iter().enumerate() {

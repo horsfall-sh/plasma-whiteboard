@@ -211,6 +211,45 @@ pub fn pair_lints(ar: &[Arrow]) -> Vec<Value> {
             }
         }
     }
+    out.extend(facing_heads(ar));
+    out
+}
+
+/// Two arrowheads that point at each other across a gap too small to hold both: each arrow
+/// ends at its own shape, on facing borders, and the tips lie within the two head lengths.
+fn facing_heads(ar: &[Arrow]) -> Vec<Value> {
+    let mut out = Vec::new();
+    // (arrow index, tip, unit direction into the tip) for every drawn head
+    let mut tips: Vec<(usize, (f64, f64), (f64, f64))> = Vec::new();
+    for (i, a) in ar.iter().enumerate() {
+        let n = a.route.len();
+        if n < 2 {
+            continue;
+        }
+        if a.heads[1] {
+            tips.push((i, a.route[n - 1], dir(a.route[n - 2], a.route[n - 1]).0));
+        }
+        if a.heads[0] {
+            tips.push((i, a.route[0], dir(a.route[1], a.route[0]).0));
+        }
+    }
+    for (x, t) in tips.iter().enumerate() {
+        for u in tips.iter().skip(x + 1) {
+            if t.0 == u.0 {
+                continue;
+            }
+            let (a, b) = (&ar[t.0], &ar[u.0]);
+            let facing = t.2 .0 * u.2 .0 + t.2 .1 * u.2 .1 < -0.9;
+            let d = (t.1 .0 - u.1 .0).hypot(t.1 .1 - u.1 .1);
+            let reach = a.hl + b.hl;
+            // one point is the "two heads at one point" case, not this one
+            if facing && d > 0.5 && d < reach {
+                out.push(json!({"lint":"facing_heads","id":a.name,"with":b.name,
+                    "gap":d.round(),"need":reach.round(),
+                    "fix":"widen the gap between the two shapes, or end one arrow elsewhere"}));
+            }
+        }
+    }
     out
 }
 
@@ -543,6 +582,21 @@ mod tests {
             50,
         );
         assert!(!has(&f, "parallel_segments"), "{f:?}");
+    }
+
+    #[test]
+    fn two_heads_pointing_at_each_other_across_a_small_gap_are_facing_heads() {
+        let at = |tip: f64| {
+            lint(
+                &[
+                    free("p", 0.003, [0.1, 0.3, 0.3, 0.3], None),
+                    free("q", 0.003, [0.7, 0.3, tip, 0.3], None),
+                ],
+                50,
+            )
+        };
+        assert!(has(&at(0.304), "facing_heads"), "{:?}", at(0.304));
+        assert!(!has(&at(0.5), "facing_heads"), "{:?}", at(0.5));
     }
 
     #[test]
