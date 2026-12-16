@@ -300,3 +300,23 @@ fn golden_free_ends_level_and_facing_sides() {
     assert_eq!(a["sh"]["a"]["s"], 1, "{a}");
     assert_eq!(a["sh"]["b"]["s"], 3, "{a}");
 }
+
+/// A-270 round 3, item 70: a wrap never cuts inside a token; a token wider than its room is kept
+/// whole and the board says so with `label_overflow`.
+#[test]
+fn golden_wrap_keeps_tokens_whole_and_flags_the_overflow() {
+    let tight = vec![rect(
+        "b",
+        "rect",
+        [0.1, 0.1, 0.2, 0.16],
+        Some("calls unbreakable_identifier_value (see the notes) twice"),
+    )];
+    assert!(fires(&tight, "label_overflow"));
+    let roomy = vec![rect(
+        "b",
+        "rect",
+        [0.1, 0.1, 0.9, 0.4],
+        Some("calls unbreakable_identifier_value (see the notes) twice"),
+    )];
+    assert!(!fires(&roomy, "label_overflow"));
+}

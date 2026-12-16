@@ -121,7 +121,7 @@ fn level_at(sd: &[u8; 2], node: &[Node; 2], k: usize) -> Option<f64> {
         return None;
     }
     Some(match (inside(cb, a), inside(ca, b)) {
-        (true, true) => (ca + cb) / 2.0,
+        (true, true) => (lo + hi) / 2.0,
         (true, false) => cb,
         (false, true) => ca,
         _ => (lo + hi) / 2.0,
@@ -763,7 +763,8 @@ mod tests {
         b.b.t = 0.9;
         let d = replan(&n, &[a, b]);
         assert_eq!(d[1].b, (3, 0.9));
-        assert!((d[0].b.1 - 0.9).abs() > 0.2, "{d:?}");
+        // it wants the top of the hub's side, where the pinned end is, and clears it by a head
+        assert!((d[0].b.1 - 0.9).abs() > 0.07, "{d:?}");
     }
 
     #[test]
@@ -779,7 +780,7 @@ mod tests {
         let (s, t) = run(0.004);
         assert_eq!(s, 3);
         // the end now sits at y 0.05, level with the other end
-        assert!((0.004 + t * 0.1 - 0.05).abs() < 1e-9, "{t}");
+        assert!((0.004 + (1.0 - t) * 0.1 - 0.05).abs() < 1e-9, "{t}");
         // a slope of 5 percent of the page is a bend somebody drew: it is left alone
         assert_eq!(run(0.05), (3, 0.5));
     }

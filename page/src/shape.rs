@@ -2391,7 +2391,7 @@ mod tests {
         assert_eq!(
             o[i - 2..i + 3],
             [
-                Op::MoveTo(0.0, 500.0),
+                Op::MoveTo(2.0, 500.0), // a heavy start is drawn half a width in (R61)
                 Op::LineTo(489.0, 500.0),
                 Op::Bezier(494.5, 500.0, 494.5, 495.5, 500.0, 495.5),
                 Op::Bezier(505.5, 495.5, 505.5, 500.0, 511.0, 500.0),
