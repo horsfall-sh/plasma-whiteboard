@@ -870,7 +870,7 @@ fn edge_style(lines: &[Arrow], out: &mut Vec<Value>) {
 /// The arrows that start in the last column (row) in the main direction and point back.
 fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> HashSet<&'a str> {
     let axis = main / 2;
-    let sign = if main % 2 == 0 { 1.0 } else { -1.0 };
+    let sign = if main.is_multiple_of(2) { 1.0 } else { -1.0 };
     let at = |r: &Rect| if axis == 0 { centre(r).0 } else { centre(r).1 } * sign;
     let last = nodes
         .values()
