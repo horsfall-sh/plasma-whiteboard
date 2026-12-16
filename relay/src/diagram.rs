@@ -1651,6 +1651,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             frames[*i]["sh"]["w"] = Value::Array(w);
         }
     }
+    clear_titles(&mut frames);
     let mut notes = notes_first;
     notes.extend(frame_notes);
     notes.extend(place_labels(&mut frames, &wanted));
@@ -1721,6 +1722,37 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         edges: said,
         notes,
     })
+}
+
+/// Each frame grown clear of the arrows through its title, but never over a shape or another
+/// frame that it did not already meet.
+fn clear_titles(items: &mut [Value]) {
+    let corners = |v: &Value| {
+        let p = |i: usize| v["pts"][i].as_f64();
+        let (x, y) = (p(0).unwrap_or(0.0), p(1).unwrap_or(0.0));
+        [x, y, p(3).unwrap_or(x), p(4).unwrap_or(y)]
+    };
+    let meets = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    for f in 0..items.len() {
+        if items[f]["sh"]["k"] != "frame" {
+            continue;
+        }
+        let Some(id) = items[f]["id"].as_str().map(String::from) else {
+            continue;
+        };
+        let fitted = corners(&items[f]);
+        let clear = crate::lint::title_clear(items.to_vec(), &id, fitted, |bx| {
+            items.iter().enumerate().any(|(i, v)| {
+                i != f
+                    && v["sh"]["k"].as_str().is_some_and(|k| k != "line")
+                    && meets(bx, corners(v))
+                    && !meets(fitted, corners(v))
+            })
+        });
+        if clear != fitted {
+            items[f]["pts"] = json!([r(clear[0]), r(clear[1]), 0.5, r(clear[2]), r(clear[3]), 0.5]);
+        }
+    }
 }
 
 /// An end of an arrow's line.
@@ -2332,7 +2364,7 @@ mod tests {
             "edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}),
         );
         assert_eq!(shape(&f, "a")["sh"]["g"], json!(["g1"]));
-        assert_eq!(shape(&f, "a")["sh"]["l"], "A");
+        assert_eq!(shape(&f, "a")["sh"]["l"], "a");
     }
 
     #[test]

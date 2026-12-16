@@ -81,6 +81,37 @@ pub(crate) fn title_run(items: &[Value], id: &str) -> Option<TitleRun> {
         })
 }
 
+/// The box of frame `id`, `fitted`, grown left or up until no arrow of `items` runs through its
+/// title. `fitted` again when that takes more than three steps, leaves the page, or gives a box
+/// that `blocked` refuses.
+pub(crate) fn title_clear(
+    mut items: Vec<Value>,
+    id: &str,
+    fitted: [f64; 4],
+    blocked: impl Fn([f64; 4]) -> bool,
+) -> [f64; 4] {
+    const AIR: f64 = 0.008;
+    let Some(f) = items.iter().position(|v| v["id"] == id) else {
+        return fitted;
+    };
+    let mut bx = fitted;
+    for _ in 0..4 {
+        items[f]["pts"] = json!([bx[0], bx[1], 0.5, bx[2], bx[3], 0.5]);
+        let Some((t, p, q)) = title_run(&items, id) else {
+            return bx;
+        };
+        if (p.0 - q.0).abs() < (p.1 - q.1).abs() {
+            bx[0] -= t[2] - p.0.min(q.0) + AIR;
+        } else {
+            bx[1] -= t[3] - p.1.min(q.1) + AIR;
+        }
+        if blocked(bx) || bx[0] < -1.0 || bx[1] < -0.5625 {
+            break;
+        }
+    }
+    fitted
+}
+
 /// The most ops tried to find one that removes a crossing.
 const MAX_CROSS_TRIED: usize = 64;
 

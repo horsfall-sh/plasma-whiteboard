@@ -644,51 +644,30 @@ fn fitted_later(o: &Value, later: &[Value]) -> Option<Value> {
     })
 }
 
-/// Frame `f`'s box, grown left or up until no arrow runs through its title. The box as fitted
-/// when that takes more than three steps, leaves the page, or takes in a shape that is not a
-/// member.
-fn title_clear(c: &mut Ctx, f: usize, members: &[&str], fitted: [f64; 4]) -> [f64; 4] {
-    const AIR: f64 = 0.008;
-    let Some(id) = c.es[f]
-        .v
-        .get("id")
-        .and_then(Value::as_str)
-        .map(String::from)
-    else {
+/// Frame `f`'s box, grown clear of the arrows through its title, but never over a shape that
+/// was outside it and is not a member (frames may nest).
+fn title_clear(c: &Ctx, f: usize, members: &[&str], fitted: [f64; 4]) -> [f64; 4] {
+    let Some(id) = c.es[f].v.get("id").and_then(Value::as_str) else {
         return fitted;
     };
     let mine: Vec<usize> = members.iter().filter_map(|n| c.shape(n).ok()).collect();
     let meets =
         |a: [f64; 4], b: (f64, f64, f64, f64)| a[0] < b.2 && b.0 < a[2] && a[1] < b.3 && b.1 < a[3];
-    let mut bx = fitted;
-    for _ in 0..4 {
-        set_pts(c.edit(f), &[bx[0], bx[1], 0.5, bx[2], bx[3], 0.5]);
-        let live: Vec<Value> =
-            c.es.iter()
-                .filter(|e| !e.dead)
-                .map(|e| e.v.clone())
-                .collect();
-        let Some((t, p, q)) = crate::lint::title_run(&live, &id) else {
-            return bx;
-        };
-        if (p.0 - q.0).abs() < (p.1 - q.1).abs() {
-            bx[0] -= t[2] - p.0.min(q.0) + AIR;
-        } else {
-            bx[1] -= t[3] - p.1.min(q.1) + AIR;
-        }
-        let takes_in = c.es.iter().enumerate().any(|(i, e)| {
+    let live: Vec<Value> =
+        c.es.iter()
+            .filter(|e| !e.dead)
+            .map(|e| e.v.clone())
+            .collect();
+    crate::lint::title_clear(live, id, fitted, |bx| {
+        c.es.iter().enumerate().any(|(i, e)| {
             i != f
                 && !e.dead
                 && !mine.contains(&i)
                 && is_shape(&e.v)
                 && kind(&e.v) != Some("frame")
                 && bbox(&e.v).is_some_and(|b| meets(bx, b) && !meets(fitted, b))
-        });
-        if takes_in || bx[0] < -1.0 || bx[1] < -0.5625 {
-            break;
-        }
-    }
-    fitted
+        })
+    })
 }
 
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {

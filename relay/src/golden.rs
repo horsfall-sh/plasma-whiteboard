@@ -546,21 +546,31 @@ fn golden_printed_fixes_work_when_applied_once() {
 
 #[test]
 fn the_crossing_line_has_an_op_that_removes_one() {
-    let at =
-        |name: &str, x: f64, y: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":0.2,"h":0.1});
-    let items = settle(json!({
-        "nodes":[at("a", 0.0, 0.0), at("b", 0.6, 0.0), at("c", 0.0, 0.3), at("d", 0.6, 0.3)],
+    let at = |name: &str, x: f64, y: f64, w: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":w,"h":0.08});
+    let fix_of = |items: &[Value]| {
+        let said = lint::printed(items, 50, false);
+        let fix = said.iter().find(|f| f["lint"] == "crossings").unwrap()["fix"].clone();
+        fix.as_str().unwrap().to_string()
+    };
+    // two diagonals of a rectangle: no choice of sides parts them, and the line says so
+    let x = settle(json!({
+        "nodes":[at("a", 0.0, 0.0, 0.2), at("b", 0.6, 0.0, 0.2), at("c", 0.0, 0.3, 0.2),
+            at("d", 0.6, 0.3, 0.2)],
         "edges":[{"from":"a","to":"d","name":"ad","style":{"route":"straight"}},
                  {"from":"c","to":"b","name":"cb","style":{"route":"straight"}}]
     }))
     .unwrap();
+    assert!(fix_of(&x).contains("removes a crossing"), "{}", fix_of(&x));
+    // an arrow to a wide shape can end at its far side and go round the other arrow
+    let items = settle(json!({
+        "nodes":[at("l", 0.0, 0.2, 0.2), at("r", 0.85, 0.2, 0.2), at("p", 0.45, 0.0, 0.1),
+            at("q", 0.0, 0.4, 1.9)],
+        "edges":[{"from":"l","to":"r","name":"lr"}, {"from":"p","to":"q","name":"pq"}]
+    }))
+    .unwrap();
     let (faults, crossings) = lint::tally(&items, false);
-    assert!(crossings > 0, "the two diagonals cross");
-    let said = lint::printed(&items, 50, false);
-    let fix = said.iter().find(|f| f["lint"] == "crossings").unwrap()["fix"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert!(crossings > 0, "pq runs through lr");
+    let fix = fix_of(&items);
     let at = fix
         .find("{\"op\"")
         .unwrap_or_else(|| panic!("no op: {fix}"));
