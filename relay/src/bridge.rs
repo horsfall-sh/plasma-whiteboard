@@ -103,15 +103,16 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME for any board without opening it; wb_snapshot {all: true, name} keeps every board in one call. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
-Readable diagrams (ranked by measured effect; [..] = the lint that checks it today):\n\
+Readable diagrams (ranked by measured effect; [lint that checks it], else by eye):\n\
 1. No edge crossings; if one is forced, cross near 90 degrees. [crossings]\n\
 2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog]\n\
 3. Every label touches what it names; no legend lookups. [label_detached, label_ambiguous]\n\
-4. Frame 4-7 related boxes as a group; keep unrelated groups apart.\n\
-5. One flow direction: sources left or top.\n\
-6. Never colour alone: add a word, shape or dash; at most 6 fills, colour-blind safe (no red against green).\n\
+4. Frame 4-7 related boxes as a group; keep unrelated groups apart. (by eye)\n\
+5. One flow direction: sources left or top. (by eye)\n\
+6. Never colour alone: add a word, shape or dash; at most 6 fills, from the safe-* colours. (by eye)\n\
 7. Contrast 4.5:1 for text, 3:1 for lines. [text_invisible catches only under 1.5:1]\n\
-8. One label style; highlight only the main path.\n\
+8. One label style; emphasis on the main path only. (by eye)\n\
+9. No shadow, gradient or decoration that says nothing. (by eye)\n\
 \n\
 Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\

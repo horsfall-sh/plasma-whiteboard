@@ -250,7 +250,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some("text") => ("text", None),
             Some(k) => look::kind(k).ok_or(format!("shape: {}, text", look::KINDS))?,
         };
-        let style = look::requested(n)?;
+        let mut style = look::requested(n)?;
+        look::emphasise(n, &mut style)?;
         let group = match s(n, "group") {
             None => None,
             Some(g) if valid_id(g) => Some(g.to_string()),
@@ -395,7 +396,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some("none") => "none",
             _ => return Err("dir: forward, back, both or none".into()),
         };
-        let style = look::requested(e)?;
+        let mut style = look::requested(e)?;
+        look::emphasise(e, &mut style)?;
         let name = match e.get("name").filter(|v| !v.is_null()) {
             None => None,
             Some(v) => {
@@ -1029,6 +1031,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.notes.len(), 1, "{:?}", d.notes);
+    }
+
+    #[test]
+    fn emphasis_marks_a_node_and_an_edge_and_leaves_the_rest() {
+        let f = frames(json!({"nodes":[{"name":"a","emphasis":true},{"name":"b","emphasis":false},
+                {"name":"c","emphasis":true,"style":{"stroke":"safe-vermillion"}}],
+            "edges":[{"from":"a","to":"b","emphasis":true},{"from":"b","to":"c"}]}));
+        let (a, b, c) = (shape(&f, "a"), shape(&f, "b"), shape(&f, "c"));
+        assert_eq!(a["c"], "#0072b2");
+        assert_eq!(a["w"], 0.006);
+        assert_eq!(b["c"], INK);
+        assert_eq!(b["w"], LINE_W);
+        assert_eq!(c["c"], "#d55e00");
+        assert_eq!(c["w"], 0.006);
+        let lines: Vec<&Value> = f.iter().filter(|x| x["sh"]["k"] == "line").collect();
+        assert_eq!((&lines[0]["c"], &lines[0]["w"]), (&json!("#0072b2"), &json!(0.006)));
+        assert_eq!(lines[1]["c"], INK);
+        assert!(layout(&json!({"nodes":[{"name":"a","emphasis":"yes"}]}), "n", true)
+            .err()
+            .unwrap()
+            .contains("emphasis"));
     }
 
     #[test]
