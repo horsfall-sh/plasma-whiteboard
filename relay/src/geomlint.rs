@@ -322,9 +322,12 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             });
             if let (true, [Some(x), Some(y)]) = (level || plumb, boxes) {
                 let (i0, i1) = if level { (1, 3) } else { (0, 2) };
-                let room = x[i1].min(y[i1]) - x[i0].max(y[i0]);
+                // a straight run keeps a head length clear of each shape's corners, so the
+                // room that counts is the overlap of the two shapes' middles
+                let m = 0.032 * BW;
+                let room = x[i1].min(y[i1]) - x[i0].max(y[i0]) - 2.0 * m;
                 let jog = if level { s1.1.abs() } else { s1.0.abs() };
-                if jog > 0.5 && room > 0.032 * BW {
+                if jog > 0.5 && room > 0.01 * BW {
                     out.push(json!({"lint":"jog","id":a.name,"jog":jog.round(),
                         "fix":"the ends overlap across the run: line the two shapes up (align or level_with) or repoint the free ends so the run is straight"}));
                 }
