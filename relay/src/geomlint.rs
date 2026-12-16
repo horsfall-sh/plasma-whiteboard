@@ -811,6 +811,9 @@ mod tests {
                 a["sh"]["rt"] = json!("elbow");
                 a
             };
+            use super::BW;
+            use wb_page::proto::Item;
+            use wb_page::shape::Scene;
             let items = [elbow("p", 0.2), elbow("q", 0.4)];
             let f = lint(&items, 50);
             let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
