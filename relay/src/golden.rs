@@ -124,14 +124,28 @@ fn counts(items: &[Value]) -> Value {
     lint::quality(items, true)
 }
 
+/// (fixture, lint findings, crossings): the counts at the head that recorded them. A ceiling only
+/// goes down; a board that lints worse than its ceiling fails.
+const CEILINGS: [(&str, u64, u64); 8] = [
+    ("1-thick-elbow-two-line-label", 1, 0),
+    ("2-heavy-arrow-at-a-corner", 0, 0),
+    ("3-stacked-boxes-narrow-gaps", 1, 1),
+    ("4-two-arrows-end-at-one-point", 0, 0),
+    ("5-thin-beside-thick", 0, 1),
+    ("6-routes-near-a-frame", 0, 0),
+    ("7-pipeline", 4, 4),
+    ("8-three-line-label-on-a-short-box", 0, 0),
+];
+
 #[test]
 fn golden_boards_stay_under_their_lint_ceilings() {
     let mut report = String::new();
+    let mut over = String::new();
     for (name, args) in fixtures() {
         let items = match settle(args) {
             Ok(i) => i,
             Err(e) => {
-                report.push_str(&format!("\n{name}: LAYOUT REFUSED: {e}"));
+                over.push_str(&format!("\n{name}: LAYOUT REFUSED: {e}"));
                 continue;
             }
         };
@@ -141,7 +155,21 @@ fn golden_boards_stay_under_their_lint_ceilings() {
                 Value::Array(items.clone()).to_string(),
             );
         }
-        report.push_str(&format!("\n{name}: {}", counts(&items)));
+        let q = counts(&items);
+        report.push_str(&format!("\n{name}: {q}"));
+        let (total, crossings) = (
+            q["total"].as_u64().unwrap(),
+            q["crossings"].as_u64().unwrap(),
+        );
+        if let Some(&(_, t, x)) = CEILINGS.iter().find(|c| c.0 == name) {
+            if total > t || crossings > x {
+                over.push_str(&format!(
+                    "\n{name}: {total} findings (ceiling {t}), {crossings} crossings (ceiling {x})"
+                ));
+            }
+        } else {
+            over.push_str(&format!("\n{name}: no ceiling recorded"));
+        }
         if name.starts_with("3-") {
             for it in &items {
                 let j = it.to_string();
@@ -164,6 +192,5 @@ fn golden_boards_stay_under_their_lint_ceilings() {
             }
         }
     }
-    // first run on the unfixed layout: the report is the record of the "before" counts
-    assert!(report.is_empty(), "GOLDEN BEFORE{report}");
+    assert!(over.is_empty(), "GOLDEN OVER CEILING{over}\nREPORT{report}");
 }
