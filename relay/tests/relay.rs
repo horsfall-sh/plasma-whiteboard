@@ -2763,6 +2763,93 @@ mod bridge_tests {
         assert!(bad && t.contains("is not a key"), "{t}");
     }
 
+    /// A-270 r4 (76, 77): three arrows from one side whose partners overlap in x go straight,
+    /// with no jog and no lint, from wb_diagram with no reroute.
+    #[tokio::test]
+    async fn overlapping_partners_draw_straight_arrows_with_no_jog() {
+        let root = store_dir("r4straight");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4straight"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"st"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"s0","text":"S0","x":0.0,"y":0.0},{"name":"s1","text":"S1","x":0.35,"y":0.0},
+                {"name":"s2","text":"S2","x":0.7,"y":0.0},
+                {"name":"t0","text":"T0","x":0.05,"y":0.5},{"name":"t1","text":"T1","x":0.4,"y":0.5},
+                {"name":"t2","text":"T2","x":0.75,"y":0.5}],
+                "edges":[{"from":"s0","to":"t0"},{"from":"s1","to":"t1"},{"from":"s2","to":"t2"}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["quality"]["total"], 0, "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(!r.contains("jog") && !r.contains("bent"), "{r}");
+        s.stop().await;
+    }
+
+    /// A-270 r4 (80, 81): a 0.003 shift reads as near_level, and a white outline with no fill
+    /// is flagged or made readable.
+    #[tokio::test]
+    async fn near_level_and_invisible_white_outline_are_reported() {
+        let root = store_dir("r4lint");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4lint"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"nl"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"p","x":0.1,"y":0.1,"w":0.1,"h":0.06,"text":"P"},
+                {"op":"add_shape","name":"q","x":0.5,"y":0.103,"w":0.1,"h":0.06,"text":"Q"},
+                {"op":"add_line","from":"p","to":"q"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        assert!(t.contains("near_level"), "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"w","x":0.1,"y":0.4,"w":0.1,"h":0.06,"text":"White"},
+                {"op":"set_style","id":"w","style":{"color":"#ffffff","fill":"none"}}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        assert!(
+            t.contains("text_invisible") || !t.contains("#ffffff"),
+            "{t}"
+        );
+        s.stop().await;
+    }
+
+    /// A-270 r4 (79): 37 nodes with explicit x,y go through in one wb_diagram call.
+    #[tokio::test]
+    async fn thirty_seven_placed_nodes_go_in_one_call() {
+        let root = store_dir("r4big");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4big"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"big"})).await;
+        let nodes: Vec<Value> = (0..37)
+            .map(|i| {
+                json!({"name":format!("n{i}"),"text":format!("N{i}"),
+                "x":0.05 + 0.2 * (i % 8) as f64,"y":0.05 + 0.12 * (i / 8) as f64})
+            })
+            .collect();
+        let (t, bad) = tool(&mut b, "wb_diagram", json!({"nodes":nodes,"edges":[]})).await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 37, "{t}");
+        s.stop().await;
+    }
+
     #[tokio::test]
     async fn two_elbows_from_one_side_to_targets_at_different_heights_make_no_junction() {
         let root = store_dir("elbows");
