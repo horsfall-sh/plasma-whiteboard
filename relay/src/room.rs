@@ -1500,6 +1500,26 @@ impl Room {
         {
             said["crossings"] = serde_json::json!(n);
         }
+        // where each labelled arrow this call added or changed put its label (page units
+        // [x0, y0, x1, y1]), so a label can be placed, and checked, in one edit
+        let boxes = {
+            let st = self.st.lock().unwrap();
+            let raw: Vec<serde_json::Value> = st
+                .strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect();
+            crate::lint::label_boxes(&raw)
+        };
+        let label_box: serde_json::Map<String, serde_json::Value> = mine
+            .iter()
+            .filter_map(|i| boxes.get(i.as_str()).map(|b| (i.clone(), serde_json::json!(b))))
+            .collect();
+        if !label_box.is_empty() {
+            said["label_box"] = serde_json::Value::Object(label_box);
+        }
         said["quality"] = self.quality_board();
         Ok(said)
     }

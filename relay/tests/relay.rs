@@ -2662,6 +2662,48 @@ mod bridge_tests {
         json!({ "ops": ops })
     }
 
+    /// A-270 r3 (72, 75): wb_edit returns label_box for each labelled arrow it added or changed,
+    /// and wb_boards marks the open board.
+    #[tokio::test]
+    async fn wb_edit_returns_label_boxes_and_wb_boards_marks_the_open_board() {
+        let root = store_dir("labelbox");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("labelbox"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"lb"})).await;
+        tool(&mut b, "wb_create", json!({"name":"other"})).await;
+        tool(&mut b, "wb_open", json!({"name":"lb"})).await;
+        let (t, _) = tool(&mut b, "wb_boards", json!({})).await;
+        assert!(t.contains("lb (open)") && !t.contains("other (open)"), "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"p","x":0.1,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_shape","name":"q","x":0.6,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_line","from":"p","to":"q","label":"go"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let boxes = v["label_box"].as_object().expect("label_box");
+        assert_eq!(boxes.len(), 1, "{t}");
+        let bx = boxes.values().next().unwrap().as_array().unwrap();
+        assert_eq!(bx.len(), 4, "{t}");
+        assert!(bx[2].as_f64().unwrap() > bx[0].as_f64().unwrap(), "{t}");
+        // changing the arrow brings its label box back too
+        let aid = boxes.keys().next().unwrap().clone();
+        let (t, _) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"set_text","id":aid,"text":"go on"}])),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!(v["label_box"].as_object().is_some_and(|m| !m.is_empty()), "{t}");
+    }
+
     /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
     /// arrow down each column, drawn in one wb_diagram call. The board must come back with no
     /// lint and no crossings. It also checks a group is kept and an unknown key refused.
