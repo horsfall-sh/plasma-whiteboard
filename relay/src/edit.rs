@@ -1516,7 +1516,8 @@ fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
                 let p = kept.last().copied().unwrap_or(a);
                 let n = w.get(k + 1).copied().unwrap_or(b);
                 let q = w[k];
-                if ((q.0 - p.0) * (n.1 - q.1) - (q.1 - p.1) * (n.0 - q.0)).abs() > 1e-6 {
+                let cross = (q.0 - p.0) * (n.1 - q.1) - (q.1 - p.1) * (n.0 - q.0);
+                if cross.abs() > 5e-4 * (n.0 - p.0).hypot(n.1 - p.1) {
                     kept.push(q);
                 }
             }

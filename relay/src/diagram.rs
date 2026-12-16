@@ -717,7 +717,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         for k in 1..run.len() - 1 {
             let (p, q, n) = (*kept.last().unwrap(), run[k], run[k + 1]);
             let cross = (q.0 - p.0) * (n.1 - q.1) - (q.1 - p.1) * (n.0 - q.0);
-            if cross.abs() > 1e-6 {
+            if cross.abs() > 5e-4 * (n.0 - p.0).hypot(n.1 - p.1) {
                 kept.push(q);
             }
         }
