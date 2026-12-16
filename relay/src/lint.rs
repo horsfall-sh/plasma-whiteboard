@@ -65,9 +65,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         match sh {
             Shape::Line { .. } => {
                 let Some(s) = scene.seg(&it.id) else { continue };
-                let mut route = vec![(s.p[0] * BW, s.p[1] * BW)];
-                route.extend(s.bends.iter().map(|&(x, y)| (x * BW, y * BW)));
-                route.push((s.p[2] * BW, s.p[3] * BW));
+                let route = s.route(BW);
                 let own = s.attached();
                 for (name, nd) in &scene.nodes {
                     if nd.kind == BoxKind::Frame || own.contains(&Some(name.as_str())) {
@@ -99,10 +97,22 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
             break;
         }
     }
+    // the arrow-pair lints come after the per-item ones, and the cap is applied last so the list
+    // is never longer than `max`; the `crossings` count (a summary other tools read) is kept
+    let mut pair = line_lints(&its, &scene, &names);
+    let crossings = pair
+        .iter()
+        .position(|f| f["lint"] == "crossings")
+        .map(|i| pair.remove(i));
+    out.extend(pair);
+    out.truncate(max.saturating_sub(usize::from(crossings.is_some())));
+    out.extend(crossings);
     out.truncate(max);
-    out.extend(line_lints(&its, &scene, &names));
     out
 }
+
+/// The most arrows the pair lints compare (the pairs grow with the square of this).
+const MAX_PAIR_LINES: usize = 500;
 
 /// A segment's direction and length.
 fn dir(a: (f64, f64), b: (f64, f64)) -> ((f64, f64), f64) {
@@ -156,16 +166,22 @@ fn line_lints(
     names: &std::collections::HashMap<String, String>,
 ) -> Vec<Value> {
     let mut out = Vec::new();
-    let lines: Vec<(&Item, Vec<(f64, f64)>)> = its
+    let mut lines: Vec<(&Item, Vec<(f64, f64)>)> = its
         .iter()
         .filter(|i| matches!(i.sh, Some(Shape::Line { .. })))
         .filter_map(|i| scene.seg(&i.id).map(|s| (i, s.route(BW))))
         .collect();
+    if lines.len() > MAX_PAIR_LINES {
+        out.push(json!({"lint":"pair_lints_capped","arrows":lines.len(),"compared":MAX_PAIR_LINES,
+            "note":"parallel_segments, shared_anchor and crossings looked at the first arrows only"}));
+        lines.truncate(MAX_PAIR_LINES);
+    }
     let name = |i: &Item| names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
     let near = 0.006 * BW;
     let min_run = 0.03 * BW;
     let mut count = 0;
     let mut pairs = Vec::new();
+    let mut anchored = std::collections::HashSet::new();
     for (x, (a, ra)) in lines.iter().enumerate() {
         for (b, rb) in lines.iter().skip(x + 1) {
             // the same attachment point: one fault, instead of two runs on top of each other
@@ -179,6 +195,10 @@ fn line_lints(
                     for e2 in [a2, b2].into_iter().flatten() {
                         if e1.n == e2.n && e1.s == e2.s && (e1.t - e2.t).abs() < 0.02 {
                             shared = true;
+                            // one fault for the two arrows and the place, however many end pairs meet
+                            if !anchored.insert((x, b.id.clone(), e1.n.clone(), e1.s)) {
+                                continue;
+                            }
                             out.push(json!({"lint":"shared_anchor","id":name(a),"with":name(b),
                                 "shape":e1.n,"side":e1.s}));
                         }
@@ -319,6 +339,106 @@ mod tests {
         let f = lint(&[a, b], 50);
         assert!(
             !f.iter()
+                .any(|x| x["lint"] == "label_overlap" && x["with"].to_string().contains("label")),
+            "{f:?}"
+        );
+    }
+
+    fn free(id: &str, p: [f64; 4]) -> Value {
+        json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[p[0],p[1],0.5,p[2],p[3],0.5],
+            "sh":{"k":"line","h":"end"}})
+    }
+
+    #[test]
+    fn a_short_run_and_an_opposite_run_are_judged_by_length_not_direction() {
+        // side by side but only 0.02 of the board long: under the 0.03 minimum run
+        assert!(lint(
+            &[
+                free("p", [0.1, 0.3, 0.12, 0.3]),
+                free("q", [0.1, 0.304, 0.12, 0.304])
+            ],
+            50
+        )
+        .is_empty());
+        // the same 0.3-long pair, one drawn the other way, is still a merged run
+        let f = lint(
+            &[
+                free("p", [0.1, 0.3, 0.4, 0.3]),
+                free("q", [0.4, 0.304, 0.1, 0.304]),
+            ],
+            50,
+        );
+        assert!(
+            kinds(&f).contains(&"parallel_segments".to_string()),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn a_shared_anchor_hides_the_parallel_run_and_is_reported_once() {
+        // two arrows leave one point of one shape and run side by side for a while
+        let mut items = vec![shape("a", "a", "rect", [0.1, 0.30, 0.25, 0.40], None)];
+        for (id, to, y) in [("l1", "z1", 0.350), ("l2", "z2", 0.352)] {
+            items.push(arrow(id, "a", to, [0.25, 0.35, 0.7, y], ""));
+        }
+        let k = kinds(&lint(&items, 50));
+        assert_eq!(
+            k.iter().filter(|x| *x == "shared_anchor").count(),
+            1,
+            "{k:?}"
+        );
+        assert!(!k.contains(&"parallel_segments".to_string()), "{k:?}");
+    }
+
+    #[test]
+    fn the_list_never_passes_max_and_keeps_the_crossings_count() {
+        // many shapes cut by page lines, plus a crossing pair: capped at 5, crossings kept
+        let mut items: Vec<Value> = (0..12)
+            .map(|i| {
+                shape(
+                    &format!("w{i}"),
+                    &format!("w{i}"),
+                    "rect",
+                    [0.9, 0.01 * i as f64, 1.1, 0.01 * i as f64 + 0.008],
+                    None,
+                )
+            })
+            .collect();
+        items.push(json!({"id":"x","l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.2,0.1,0.5,0.3,0.5,0.5],"sh":{"k":"line","h":"end"}}));
+        items.push(json!({"id":"y","l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.2,0.5,0.5,0.3,0.1,0.5],"sh":{"k":"line","h":"end"}}));
+        let f = lint(&items, 5);
+        assert_eq!(f.len(), 5, "{f:?}");
+        assert!(kinds(&f).contains(&"crossings".to_string()), "{f:?}");
+    }
+
+    #[test]
+    fn a_board_with_too_many_arrows_says_the_pair_lints_were_capped() {
+        let items: Vec<Value> = (0..MAX_PAIR_LINES + 3)
+            .map(|i| {
+                free(
+                    &format!("l{i}"),
+                    [0.1, 0.0001 * i as f64, 0.2, 0.0001 * i as f64],
+                )
+            })
+            .collect();
+        let f = lint(&items, 50);
+        let c = f
+            .iter()
+            .find(|x| x["lint"] == "pair_lints_capped")
+            .expect("capped");
+        assert_eq!(c["compared"], MAX_PAIR_LINES);
+    }
+
+    #[test]
+    fn two_labels_that_cannot_be_apart_are_reported_as_overlapping() {
+        // both labels are placed by hand on the same spot of the same route
+        let mk = |id: &str| {
+            json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":0.003,"pts":[0.1,0.3,0.5,0.5,0.3,0.5],
+                "sh":{"k":"line","h":"end","l":"calls","lx":0.0,"ly":0.0,"lt":0.5}})
+        };
+        let f = lint(&[mk("m"), mk("n")], 50);
+        assert!(
+            f.iter()
                 .any(|x| x["lint"] == "label_overlap" && x["with"].to_string().contains("label")),
             "{f:?}"
         );
