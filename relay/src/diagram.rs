@@ -243,7 +243,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
         let (kind, rr) = match s(n, "shape") {
             None => ("rect", None),
-            Some(k) => look::kind(k).ok_or(format!("shape: {}", look::KINDS))?,
+            Some("text") => ("text", None),
+            Some(k) => look::kind(k).ok_or(format!("shape: {}, text", look::KINDS))?,
         };
         let style = look::requested(n)?;
         let group = match s(n, "group") {
@@ -367,6 +368,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let (Some(a), Some(b)) = (a, b) else {
             return Err("edge: from and to must name nodes of this call".into());
         };
+        if nodes[a].kind == "text" || nodes[b].kind == "text" {
+            return Err("edge: a text node is free text and takes no arrow; use a shape".into());
+        }
         if a == b {
             return Err("edge: from and to must differ".into());
         }
@@ -564,6 +568,15 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         format!("{nonce}{k}")
     };
     for nd in &nodes {
+        if nd.kind == "text" {
+            // a free text: no outline, ink text; it takes part in the layout like a shape
+            let i = id();
+            let mut f = json!({"t":"s","id":i,"c":INK,"w":0.02,"txt":nd.text,
+                "sh":{"k":"text","rf":i},"pts":[r(nd.x),r(nd.y),0.5]});
+            look::apply(&mut f, &nd.style)?;
+            frames.push(f);
+            continue;
+        }
         let mut sh = json!({"k":nd.kind,"n":nd.name,"f":false,"l":nd.text});
         if let Some(rr) = nd.rr {
             sh["rr"] = json!(rr);
@@ -897,7 +910,9 @@ mod tests {
         assert_eq!([v[0], v[1], v[3], v[4]], [0.1, 0.2, 0.4, 0.3]);
         let bad = |v: Value| layout(&v, "t", true).err().unwrap();
         assert!(bad(json!({"nodes":[{"name":"a","x":0.1}]})).contains("both"));
-        assert!(bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("off"));
+        assert!(
+            bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("past the page")
+        );
         assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("node w"));
     }
 
@@ -985,7 +1000,7 @@ mod tests {
         assert!(ok.is_ok(), "{:?}", ok.err());
         // the origin may be the page corner
         assert!(layout(
-            &json!({"origin":{"x":-1.0,"y":-0.5625},"nodes":[{"name":"a"}]}),
+            &json!({"origin":{"x":-1.0,"y":-0.5625},"nodes":[{"name":"a","x":-1.0,"y":-0.5625,"w":0.2,"h":0.1}]}),
             "t",
             true
         )
@@ -1019,5 +1034,20 @@ mod tests {
             Ok(l) => assert!(l.frames.len() <= 256),
             Err(e) => assert!(e.contains("fit")),
         }
+    }
+    #[test]
+    fn a_text_node_is_free_text_and_takes_no_arrow() {
+        let v = json!({"nodes":[{"name":"a","text":"A"},
+            {"name":"t","shape":"text","text":"note","x":0.5,"y":0.3}]});
+        let f = layout(&v, "n", true).unwrap();
+        let t = f
+            .frames
+            .iter()
+            .find(|f| f["txt"] == "note")
+            .expect("text item");
+        assert_eq!(t["sh"]["k"], "text");
+        let bad = json!({"nodes":[{"name":"a","text":"A"},{"name":"t","shape":"text"}],
+            "edges":[{"from":"a","to":"t"}]});
+        assert!(layout(&bad, "n", true).err().unwrap().contains("text node"));
     }
 }

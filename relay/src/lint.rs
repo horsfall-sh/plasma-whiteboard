@@ -137,6 +137,12 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
             break;
         }
     }
+    // text that cannot be read: its colour is within 1.5:1 of what it sits on
+    for v in items {
+        if let Some(f) = invisible_text(v) {
+            out.push(f);
+        }
+    }
     // the arrow-pair lints come after the per-item ones, and the cap is applied last so the list
     // is never longer than `max`; the `crossings` count (a summary other tools read) is kept
     let geo = crate::geomlint::arrows(&its, &scene, &names);
@@ -161,6 +167,90 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out.extend(crossings);
     out.truncate(max);
     out
+}
+
+/// The relative luminance of `#rrggbb` (WCAG 2), or `None` for any other colour string.
+fn lum(hex: &str) -> Option<f64> {
+    let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let ch = |i: usize| -> Option<f64> {
+        let c = f64::from(u8::from_str_radix(&h[i..i + 2], 16).ok()?) / 255.0;
+        Some(if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        })
+    };
+    Some(0.2126 * ch(0)? + 0.7152 * ch(2)? + 0.0722 * ch(4)?)
+}
+
+/// `text_invisible`: a free text, or a shape's label, whose colour is under about 1.5:1 against
+/// what it sits on (the fill blended over the white board, or the board itself).
+fn invisible_text(v: &Value) -> Option<Value> {
+    let sh = v.get("sh")?;
+    let k = sh.get("k").and_then(Value::as_str)?;
+    let (fg, bg, what) = if k == "text" {
+        let t = v.get("txt").and_then(Value::as_str).unwrap_or("");
+        if t.trim().is_empty() {
+            return None;
+        }
+        (
+            v.get("c").and_then(Value::as_str)?.to_string(),
+            None,
+            "text",
+        )
+    } else if crate::room::is_box_kind(k)
+        && sh
+            .get("l")
+            .and_then(Value::as_str)
+            .is_some_and(|l| !l.is_empty())
+    {
+        let fg = sh
+            .get("tc")
+            .and_then(Value::as_str)
+            .unwrap_or(crate::look::INK);
+        (
+            fg.to_string(),
+            sh.get("fc").and_then(Value::as_str),
+            "label",
+        )
+    } else {
+        return None;
+    };
+    let o = sh.get("o").and_then(Value::as_f64).unwrap_or(1.0);
+    let bg_l = match bg {
+        Some(f) => {
+            let h = f.strip_prefix('#').filter(|h| h.len() == 6)?;
+            let mut blended = String::from("#");
+            for i in [0, 2, 4] {
+                let c = f64::from(u8::from_str_radix(&h[i..i + 2], 16).ok()?);
+                blended.push_str(&format!(
+                    "{:02x}",
+                    (c * o + 255.0 * (1.0 - o)).round() as u8
+                ));
+            }
+            lum(&blended)?
+        }
+        None => 1.0,
+    };
+    let fg_l = lum(&fg)?;
+    let (hi, lo) = if fg_l > bg_l {
+        (fg_l, bg_l)
+    } else {
+        (bg_l, fg_l)
+    };
+    let ratio = (hi + 0.05) / (lo + 0.05);
+    if ratio >= 1.5 {
+        return None;
+    }
+    let id = sh
+        .get("rf")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("id").and_then(Value::as_str))
+        .unwrap_or("");
+    Some(
+        json!({"lint":"text_invisible","id":id,"colour":fg,"contrast":(ratio*100.0).round()/100.0,
+        "fix":format!("the {what} colour is almost the colour behind it: set a text_color that reads (ink or white)")}),
+    )
 }
 
 /// Fault counts for the whole board: `{total, counts:{kind:n}, crossings}`. Not capped, and the
@@ -510,5 +600,16 @@ mod tests {
                     || (x["id"] == "n" && x["with"].to_string().contains("label m")))),
             "{f:?}"
         );
+    }
+    #[test]
+    fn text_the_colour_of_its_background_is_text_invisible() {
+        let white = json!({"t":"s","id":"a1","c":"#ffffff","w":0.02,"txt":"hi","sh":{"k":"text"},"pts":[0.1,0.1,0.5]});
+        let ink = json!({"t":"s","id":"a2","c":"#1f2937","w":0.02,"txt":"hi","sh":{"k":"text"},"pts":[0.1,0.2,0.5]});
+        let on_blue = json!({"t":"s","id":"a3","c":"#000000","w":0.003,"pts":[0.3,0.3,0.5,0.5,0.4,0.5],
+            "sh":{"k":"rect","n":"b","f":false,"l":"x","rf":"a3","fc":"#1e3a8a","tc":"#1f2937"}});
+        let found = |v: &Value| invisible_text(v).is_some();
+        assert!(found(&white));
+        assert!(!found(&ink));
+        assert!(found(&on_blue));
     }
 }
