@@ -2491,6 +2491,8 @@ mod bridge_tests {
         let ins = init["result"]["instructions"].as_str().unwrap();
         assert!(ins.contains("Never ask the user for a code or a key"));
         assert!(ins.contains("wb_save"));
+        assert!(ins.contains("Readable diagrams"));
+        assert!(ins.contains("Guidance, not limits"));
         let tools = b
             .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
             .await
@@ -2660,6 +2662,307 @@ mod bridge_tests {
 
     fn edit_ops(ops: Value) -> Value {
         json!({ "ops": ops })
+    }
+
+    /// A-270 r3 (72, 75): wb_edit returns label_box for each labelled arrow it added or changed,
+    /// and wb_boards marks the open board.
+    #[tokio::test]
+    async fn wb_edit_returns_label_boxes_and_wb_boards_marks_the_open_board() {
+        let root = store_dir("labelbox");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("labelbox"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"lb"})).await;
+        tool(&mut b, "wb_create", json!({"name":"other"})).await;
+        tool(&mut b, "wb_open", json!({"name":"lb"})).await;
+        let (t, _) = tool(&mut b, "wb_boards", json!({})).await;
+        assert!(
+            t.contains("lb (open)") && !t.contains("other (open)"),
+            "{t}"
+        );
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"p","x":0.1,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_shape","name":"q","x":0.6,"y":0.1,"w":0.1,"h":0.06},
+                {"op":"add_line","from":"p","to":"q","label":"go"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let boxes = v["label_box"].as_object().expect("label_box");
+        assert_eq!(boxes.len(), 1, "{t}");
+        let bx = boxes.values().next().unwrap().as_array().unwrap();
+        assert_eq!(bx.len(), 4, "{t}");
+        assert!(bx[2].as_f64().unwrap() > bx[0].as_f64().unwrap(), "{t}");
+        // changing the arrow brings its label box back too
+        let aid = boxes.keys().next().unwrap().clone();
+        let (t, _) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"set_text","id":aid,"text":"go on"}])),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!(
+            v["label_box"].as_object().is_some_and(|m| !m.is_empty()),
+            "{t}"
+        );
+    }
+
+    /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
+    /// arrow down each column, drawn in one wb_diagram call. The board must come back with no
+    /// lint and no crossings. It also checks a group is kept and an unknown key refused.
+    #[tokio::test]
+    async fn a_fresh_agent_shop_diagram_has_no_lint_and_no_crossings() {
+        let root = store_dir("shop");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("shop"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"shop"})).await;
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for (tier, n) in [("a", 6), ("b", 7), ("c", 7)] {
+            for i in 0..n {
+                nodes.push(json!({"name":format!("{tier}{i}"),"text":format!("Step {tier}{i}"),"shape":"rrect"}));
+            }
+        }
+        for i in 0..6 {
+            edges.push(json!({"from":format!("a{i}"),"to":format!("b{i}")}));
+        }
+        for i in 0..7 {
+            edges.push(json!({"from":format!("b{i}"),"to":format!("c{i}")}));
+        }
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":nodes,"edges":edges,"direction":"down"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 20, "{t}");
+        assert_eq!(v["quality"]["total"], 0, "{t}");
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+        // F1: a group on add_shape is kept, a key no op takes is refused and changes nothing
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"extra","x":0.4,"y":0.45,"group":"tier-9"}])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("tier-9"), "{r}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([{"op":"add_shape","name":"oops","x":0.5,"y":0.45,"grp":"x"}])),
+        )
+        .await;
+        assert!(bad && t.contains("is not a key"), "{t}");
+    }
+
+    /// A-270 r4 (76, 77): three arrows from one side whose partners overlap in x go straight,
+    /// with no jog and no lint, from wb_diagram with no reroute.
+    #[tokio::test]
+    async fn overlapping_partners_draw_straight_arrows_with_no_jog() {
+        let root = store_dir("r4straight");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4straight"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"st"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"s0","text":"S0","x":0.0,"y":0.0},{"name":"s1","text":"S1","x":0.35,"y":0.0},
+                {"name":"s2","text":"S2","x":0.7,"y":0.0},
+                {"name":"t0","text":"T0","x":0.05,"y":0.5},{"name":"t1","text":"T1","x":0.4,"y":0.5},
+                {"name":"t2","text":"T2","x":0.75,"y":0.5}],
+                "edges":[{"from":"s0","to":"t0"},{"from":"s1","to":"t1"},{"from":"s2","to":"t2"}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["quality"]["total"], 0, "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(!r.contains("jog") && !r.contains("bent"), "{r}");
+        s.stop().await;
+    }
+
+    /// A-270 r4 (80, 81): a 0.003 shift reads as near_level, and a white outline with no fill
+    /// is flagged or made readable.
+    #[tokio::test]
+    async fn near_level_and_invisible_white_outline_are_reported() {
+        let root = store_dir("r4lint");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4lint"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"nl"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"p","x":0.1,"y":0.1,"w":0.1,"h":0.06,"text":"P"},
+                {"op":"add_shape","name":"q","x":0.5,"y":0.103,"w":0.1,"h":0.06,"text":"Q"},
+                {"op":"add_line","from":"p","to":"q"}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        assert!(t.contains("near_level"), "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            edit_ops(json!([
+                {"op":"add_shape","name":"w","x":0.1,"y":0.4,"w":0.1,"h":0.06,"text":"White"},
+                {"op":"set_style","id":"w","style":{"stroke":"#ffffff","text_color":"#ffffff","fill":"none"}}
+            ])),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        assert!(
+            t.contains("text_invisible") || !t.contains("#ffffff"),
+            "{t}"
+        );
+        s.stop().await;
+    }
+
+    /// A-270 r4 (79): 37 nodes with explicit x,y go through in one wb_diagram call.
+    #[tokio::test]
+    async fn thirty_seven_placed_nodes_go_in_one_call() {
+        let root = store_dir("r4big");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("r4big"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"big"})).await;
+        let nodes: Vec<Value> = (0..37)
+            .map(|i| {
+                json!({"name":format!("n{i}"),"text":format!("N{i}"),
+                "x":0.05 + 0.2 * (i % 8) as f64,"y":0.05 + 0.12 * (i / 8) as f64})
+            })
+            .collect();
+        let (t, bad) = tool(&mut b, "wb_diagram", json!({"nodes":nodes,"edges":[]})).await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 37, "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn two_elbows_from_one_side_to_targets_at_different_heights_make_no_junction() {
+        let root = store_dir("elbows");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("elbows"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"elbows"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"src","text":"Source","shape":"rrect"},
+                {"name":"hi","text":"High target","shape":"rrect"},
+                {"name":"lo","text":"Low target","shape":"rrect"}],
+              "edges":[{"from":"src","to":"hi"},{"from":"src","to":"lo"}],
+              "direction":"right"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        for kind in ["junction", "collinear_overlap"] {
+            assert!(v["quality"]["counts"].get(kind).is_none(), "{kind}: {t}");
+        }
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+    }
+
+    #[tokio::test]
+    async fn bracketed_groups_and_slash_tokens_in_labels_draw_without_lint_noise() {
+        let root = store_dir("tokens");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("tokens"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"tokens"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"a","text":"read (cache/hot) [fast path]","shape":"rrect"},
+                {"name":"b","text":"write path/to/file.ext (sync)","shape":"rrect"}],
+              "edges":[{"from":"a","to":"b","label":"/api/v1/items (bulk)"}],
+              "direction":"right"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+        assert!(v["quality"]["counts"].get("junction").is_none(), "{t}");
+    }
+
+    #[tokio::test]
+    async fn an_arrow_is_fixed_by_name_and_every_edit_returns_the_whole_lint_list() {
+        let root = store_dir("edgenames");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("edgenames"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"edgenames"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],
+              "edges":[{"from":"a","to":"b","name":"ab"},{"from":"b","to":"c"}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["edges"][0]["id"], "ab", "{t}");
+        assert!(v["edges"][1]["id"].is_string(), "{t}");
+        // a name already on the board is refused, and nothing is drawn
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[{"name":"d"},{"name":"e"}],
+              "edges":[{"from":"d","to":"e","name":"ab"}]}),
+        )
+        .await;
+        assert!(bad && t.contains("ab"), "{t}");
+        // by name, then by the shapes it joins
+        for id in ["ab", "b>c"] {
+            let (t, bad) = tool(
+                &mut b,
+                "wb_edit",
+                json!({"ops":[{"op":"set_style","id":id,"style":{"stroke":"blue"}}]}),
+            )
+            .await;
+            assert!(!bad, "{id}: {t}");
+            let v: Value = serde_json::from_str(&t).unwrap();
+            assert!(v["lint"].is_array(), "{t}");
+        }
+        // a label nobody can see: the fault stays listed after an edit that does not touch it
+        let ghost = json!({"ops":[{"op":"add_shape","name":"p","x":0.1,"y":0.8,"w":0.3,"h":0.1,
+            "text":"ghost","style":{"text_color":"white"}}]});
+        let (t, bad) = tool(&mut b, "wb_edit", ghost).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"set_style","id":"ab","style":{"stroke":"red"}}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let kept = v["lint"]
+            .as_array()
+            .and_then(|l| l.iter().find(|f| f["lint"] == "text_invisible"))
+            .unwrap_or_else(|| panic!("{t}"));
+        assert!(
+            v["quality"]["ids"]["text_invisible"]
+                .as_array()
+                .is_some_and(|l| l.contains(&kept["id"])),
+            "{t}"
+        );
     }
 
     #[tokio::test]
@@ -2855,6 +3158,20 @@ mod bridge_tests {
             "{line}"
         );
         assert_eq!(std::fs::read(root.join("exports/look.png")).unwrap(), bytes);
+        // a zoomed picture with the same stable name does not replace the full one
+        let (zw, _, zbytes) = png_size(
+            &render(
+                &mut b,
+                json!({"file":"look","region":{"x":0.0,"y":0.0,"w":0.5,"h":0.3}}),
+            )
+            .await,
+        );
+        assert!(zw > 0);
+        assert_eq!(std::fs::read(root.join("exports/look.png")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(root.join("exports/look-region.png")).unwrap(),
+            zbytes
+        );
         // max_px caps the long side; a region is a smaller picture; ids give the box of those items
         let (cw, ch, _) = png_size(&render(&mut b, json!({"max_px":300})).await);
         assert_eq!(cw.max(ch), 300);

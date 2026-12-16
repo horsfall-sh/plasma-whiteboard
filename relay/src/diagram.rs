@@ -50,6 +50,10 @@ struct Node {
 pub struct Laid {
     pub frames: Vec<Value>,
     pub nodes: Vec<String>,
+    /// Each arrow as `{from, to, id, name}`, in the order of the call.
+    pub edges: Vec<Value>,
+    /// What was asked for and could not be done.
+    pub notes: Vec<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -246,7 +250,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some("text") => ("text", None),
             Some(k) => look::kind(k).ok_or(format!("shape: {}, text", look::KINDS))?,
         };
-        let style = look::requested(n)?;
+        let mut style = look::requested(n)?;
+        look::emphasise(n, &mut style)?;
         let group = match s(n, "group") {
             None => None,
             Some(g) if valid_id(g) => Some(g.to_string()),
@@ -360,6 +365,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         label: String,
         heads: &'static str,
         style: serde_json::Map<String, Value>,
+        name: Option<String>,
+        /// The sides the caller chose (0 top, 1 right, 2 bottom, 3 left): pinned.
+        from_side: Option<u8>,
+        to_side: Option<u8>,
+        /// Which side of its line the caller wants the label on, as a unit direction.
+        label_side: Option<(&'static str, (f64, f64))>,
     }
     let mut edges: Vec<Edge> = Vec::new();
     for e in edges_in {
@@ -385,13 +396,50 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some("none") => "none",
             _ => return Err("dir: forward, back, both or none".into()),
         };
-        let style = look::requested(e)?;
+        let mut style = look::requested(e)?;
+        look::emphasise(e, &mut style)?;
+        let name = match e.get("name").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => {
+                let n = v
+                    .as_str()
+                    .filter(|n| valid_id(n) && !n.starts_with("cyl_"))
+                    .ok_or("edge name: letters, digits, - and _, up to 40")?;
+                if at.contains_key(n) || edges.iter().any(|x| x.name.as_deref() == Some(n)) {
+                    return Err(format!(
+                        "edge name {n}: already a node or edge of this call"
+                    ));
+                }
+                Some(n.to_string())
+            }
+        };
+        let side = |k: &str| {
+            e.get(k)
+                .filter(|v| !v.is_null())
+                .map(|v| crate::edit::side_val(v, k))
+                .transpose()
+        };
+        let (from_side, to_side) = (side("from_side")?, side("to_side")?);
+        let label_side = match e.get("label_side").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(match v.as_str() {
+                Some("above" | "top") => ("above", (0.0, -1.0)),
+                Some("below" | "bottom") => ("below", (0.0, 1.0)),
+                Some("left") => ("left", (-1.0, 0.0)),
+                Some("right") => ("right", (1.0, 0.0)),
+                _ => return Err("label_side: above, below, left or right".into()),
+            }),
+        };
         edges.push(Edge {
             a,
             b,
             label,
             heads,
             style,
+            name,
+            from_side,
+            to_side,
+            label_side,
         });
     }
 
@@ -599,12 +647,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .iter()
         .map(|e| {
             let (a, b) = (&nodes[e.a], &nodes[e.b]);
-            if a.fixed.is_some() || b.fixed.is_some() {
-                return placed_sides(a, b);
-            }
-            let same = a.layer == b.layer;
-            let forward = a.layer < b.layer || (same && e.a < e.b);
-            sides(a, b, right, forward, same)
+            let (sa, sb) = if a.fixed.is_some() || b.fixed.is_some() {
+                placed_sides(a, b)
+            } else {
+                let same = a.layer == b.layer;
+                let forward = a.layer < b.layer || (same && e.a < e.b);
+                sides(a, b, right, forward, same)
+            };
+            (e.from_side.unwrap_or(sa), e.to_side.unwrap_or(sb))
         })
         .collect();
     let mut sp: Vec<look::SpreadEnd> = Vec::new();
@@ -669,6 +719,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
     }
     let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
+    let mut said: Vec<Value> = Vec::new();
+    let mut wanted: Vec<(usize, &str, (f64, f64))> = Vec::new();
     apart_facing(&nodes, &pairs, &picked, &mut ts);
     for (k, e) in edges.iter().enumerate() {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
@@ -680,8 +732,19 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         if !e.label.is_empty() {
             sh["l"] = json!(e.label);
         }
+        for (end, side) in [("a", e.from_side), ("b", e.to_side)] {
+            if side.is_some() {
+                sh[end]["p"] = json!(1);
+            }
+        }
         let i = id();
-        sh["rf"] = json!(i);
+        // a named arrow is known by its name from the start
+        let known = e.name.clone().unwrap_or_else(|| i.clone());
+        sh["rf"] = json!(known);
+        said.push(json!({"from":a.name,"to":b.name,"id":known,"name":e.name}));
+        if let Some((word, dir)) = e.label_side {
+            wanted.push((frames.len(), word, dir));
+        }
         let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
@@ -769,11 +832,109 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             frames[*i]["sh"]["w"] = Value::Array(w);
         }
     }
+    let notes = place_labels(&mut frames, &wanted);
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
         nodes: nodes.iter().map(|n| n.name.clone()).collect(),
+        edges: said,
+        notes,
     })
+}
+
+/// A run of an arrow: its length, its midpoint, its normal on the asked side.
+type LabelRun = (f64, (f64, f64), (f64, f64));
+
+/// Put each wanted arrow label on the asked side of its line: at the middle of the longest run
+/// that has that side. The place is kept as a nudge, so it follows the arrow; where a nudge
+/// does not land there, as an exact place. Gives a note for each label it could not place.
+fn place_labels(frames: &mut [Value], wanted: &[(usize, &str, (f64, f64))]) -> Vec<String> {
+    const CLEAR: f64 = 0.008;
+    let mut notes = Vec::new();
+    let mut todo = Vec::new();
+    for &(i, word, dir) in wanted {
+        let sh = &mut frames[i]["sh"];
+        let id = sh["rf"].as_str().unwrap_or("").to_string();
+        if sh.get("l").is_none() {
+            notes.push(format!("{id}: label_side needs a label"));
+        } else if ["lx", "ly", "ax", "ay"]
+            .iter()
+            .any(|k| sh.get(*k).is_some())
+        {
+            notes.push(format!("{id}: label_side ignored, label_dx/dy/x/y given"));
+        } else {
+            sh["lx"] = json!(0.0);
+            sh["ly"] = json!(0.0);
+            todo.push((i, id, word, dir));
+        }
+    }
+    if todo.is_empty() {
+        return notes;
+    }
+    let home = crate::lint::label_boxes(frames);
+    let mut aimed = Vec::new();
+    for (i, id, word, dir) in todo {
+        let f = &frames[i];
+        let at = |v: &Value| v.as_f64().unwrap_or(0.0);
+        let mut run = vec![(at(&f["pts"][0]), at(&f["pts"][1]))];
+        if let Some(w) = f["sh"]["w"].as_array() {
+            run.extend(w.iter().map(|p| (at(&p[0]), at(&p[1]))));
+        }
+        run.push((at(&f["pts"][3]), at(&f["pts"][4])));
+        // the longest run whose own side faces the asked way, and that side's direction
+        let mut best: Option<LabelRun> = None;
+        for p in run.windows(2) {
+            let (dx, dy) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            let len = dx.hypot(dy);
+            if len < 1e-6 {
+                continue;
+            }
+            let mut n = (-dy / len, dx / len);
+            if n.0 * dir.0 + n.1 * dir.1 < 0.0 {
+                n = (-n.0, -n.1);
+            }
+            if n.0 * dir.0 + n.1 * dir.1 >= 0.7 && best.is_none_or(|b| len > b.0) {
+                let mid = ((p[0].0 + p[1].0) / 2.0, (p[0].1 + p[1].1) / 2.0);
+                best = Some((len, mid, n));
+            }
+        }
+        match (best, home.get(&id)) {
+            (Some((_, mid, n)), Some(b)) => {
+                let (w, h) = (b[2] - b[0], b[3] - b[1]);
+                let off = n.0.abs() * w / 2.0 + n.1.abs() * h / 2.0 + CLEAR;
+                let to = (mid.0 + n.0 * off, mid.1 + n.1 * off);
+                let c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+                let sh = &mut frames[i]["sh"];
+                sh["lx"] = json!(r((to.0 - c.0).clamp(-1.5, 1.5)));
+                sh["ly"] = json!(r((to.1 - c.1).clamp(-1.5, 1.5)));
+                aimed.push((i, id, to));
+            }
+            _ => {
+                notes.push(format!(
+                    "{id}: label_side {word} not used, no run of this arrow has that side"
+                ));
+                if let Some(sh) = frames[i]["sh"].as_object_mut() {
+                    sh.remove("lx");
+                    sh.remove("ly");
+                }
+            }
+        }
+    }
+    let now = crate::lint::label_boxes(frames);
+    for (i, id, to) in aimed {
+        let off = now
+            .get(&id)
+            .is_none_or(|b| ((b[0] + b[2]) / 2.0 - to.0).hypot((b[1] + b[3]) / 2.0 - to.1) > 0.004);
+        if off {
+            if let Some(sh) = frames[i]["sh"].as_object_mut() {
+                sh.remove("lx");
+                sh.remove("ly");
+                sh.insert("ax".into(), json!(r(to.0)));
+                sh.insert("ay".into(), json!(r(to.1)));
+            }
+        }
+    }
+    notes
 }
 
 #[cfg(test)]
@@ -801,6 +962,103 @@ mod tests {
         assert!(tone("b") <= 24, "near-black on light blue");
         let off = layout(&v, "t", false).unwrap().frames;
         assert!(shape(&off, "a")["sh"].get("tc").is_none());
+    }
+
+    #[test]
+    fn an_edge_name_and_chosen_sides_are_kept_and_reported() {
+        let d = layout(
+            &json!({"nodes":[{"name":"a"},{"name":"b"}],
+                "edges":[{"from":"a","to":"b","name":"uses","from_side":"top","to_side":"top"},
+                    {"from":"b","to":"a"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        let line = d.frames.iter().find(|f| f["sh"]["rf"] == "uses").unwrap();
+        for end in ["a", "b"] {
+            assert_eq!(line["sh"][end]["s"], 0, "{line}");
+            assert_eq!(line["sh"][end]["p"], 1, "{line}");
+        }
+        assert_eq!(
+            d.edges[0],
+            json!({"from":"a","to":"b","id":"uses","name":"uses"})
+        );
+        assert!(d.edges[1]["name"].is_null() && d.edges[1]["id"].is_string());
+        for bad in [
+            json!([{"from":"a","to":"b","name":"a"}]),
+            json!([{"from":"a","to":"b","name":"x>y"}]),
+            json!([{"from":"a","to":"b","name":"n"},{"from":"b","to":"a","name":"n"}]),
+            json!([{"from":"a","to":"b","label_side":"middle"}]),
+        ] {
+            let v = json!({"nodes":[{"name":"a"},{"name":"b"}],"edges":bad});
+            assert!(layout(&v, "t", true).is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn label_side_puts_the_label_on_the_asked_side_of_its_line() {
+        for (direction, side) in [
+            ("right", "above"),
+            ("right", "below"),
+            ("down", "left"),
+            ("down", "right"),
+        ] {
+            let d = layout(
+                &json!({"direction":direction,"nodes":[{"name":"a"},{"name":"b"}],
+                    "edges":[{"from":"a","to":"b","name":"e","label":"calls","label_side":side}]}),
+                "t",
+                true,
+            )
+            .unwrap();
+            assert!(d.notes.is_empty(), "{:?}", d.notes);
+            let line = d.frames.iter().find(|f| f["sh"]["rf"] == "e").unwrap();
+            let at = |i: usize| line["pts"][i].as_f64().unwrap();
+            let b = crate::lint::label_boxes(&d.frames)["e"];
+            let ok = match side {
+                "above" => b[3] <= at(1).min(at(4)),
+                "below" => b[1] >= at(1).max(at(4)),
+                "left" => b[2] <= at(0).min(at(3)),
+                _ => b[0] >= at(0).max(at(3)),
+            };
+            assert!(ok, "{side}: {b:?} {line}");
+        }
+        // a straight level arrow has no left side: said, not refused
+        let d = layout(
+            &json!({"direction":"right","nodes":[{"name":"a"},{"name":"b"}],
+                "edges":[{"from":"a","to":"b","label":"calls","label_side":"left"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        assert_eq!(d.notes.len(), 1, "{:?}", d.notes);
+    }
+
+    #[test]
+    fn emphasis_marks_a_node_and_an_edge_and_leaves_the_rest() {
+        let f = frames(
+            json!({"nodes":[{"name":"a","emphasis":true},{"name":"b","emphasis":false},
+                {"name":"c","emphasis":true,"style":{"stroke":"safe-vermillion"}}],
+            "edges":[{"from":"a","to":"b","emphasis":true},{"from":"b","to":"c"}]}),
+        );
+        let (a, b, c) = (shape(&f, "a"), shape(&f, "b"), shape(&f, "c"));
+        assert_eq!(a["c"], "#0072b2");
+        assert_eq!(a["w"], 0.006);
+        assert_eq!(b["c"], INK);
+        assert_eq!(b["w"], LINE_W);
+        assert_eq!(c["c"], "#d55e00");
+        assert_eq!(c["w"], 0.006);
+        let lines: Vec<&Value> = f.iter().filter(|x| x["sh"]["k"] == "line").collect();
+        assert_eq!(
+            (&lines[0]["c"], &lines[0]["w"]),
+            (&json!("#0072b2"), &json!(0.006))
+        );
+        assert_eq!(lines[1]["c"], INK);
+        assert!(
+            layout(&json!({"nodes":[{"name":"a","emphasis":"yes"}]}), "n", true)
+                .err()
+                .unwrap()
+                .contains("emphasis")
+        );
     }
 
     #[test]

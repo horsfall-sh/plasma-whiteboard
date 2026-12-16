@@ -30,6 +30,15 @@ pub const PALETTE: &[(&str, &str)] = &[
     ("light-purple", "#ede9fe"),
     ("light-teal", "#ccfbf1"),
     ("light-grey", "#f3f4f6"),
+    // Okabe-Ito: eight colours that stay apart under colour blindness
+    ("safe-black", "#000000"),
+    ("safe-orange", "#e69f00"),
+    ("safe-sky", "#56b4e9"),
+    ("safe-green", "#009e73"),
+    ("safe-yellow", "#f0e442"),
+    ("safe-blue", "#0072b2"),
+    ("safe-vermillion", "#d55e00"),
+    ("safe-purple", "#cc79a7"),
 ];
 
 /// A colour by name (`blue`, `light-blue`, `blue-light`, `gray`) or `#rrggbb` / `#rgb`, as
@@ -208,6 +217,20 @@ pub fn requested(o: &Value) -> Result<Map<String, Value>, String> {
         }
     }
     Ok(m)
+}
+
+/// `emphasis: true` on a node or edge marks the main path: a thick stroke in the accent colour,
+/// which reads as text too (over 4.5:1 on the board). A `stroke` or `stroke_width` of its own wins.
+pub fn emphasise(o: &Value, st: &mut Map<String, Value>) -> Result<(), String> {
+    match o.get("emphasis") {
+        None | Some(Value::Null) => {}
+        Some(v) if truth(v, "emphasis")? => {
+            st.entry("stroke").or_insert_with(|| json!("safe-blue"));
+            st.entry("stroke_width").or_insert_with(|| json!("thick"));
+        }
+        Some(_) => {}
+    }
+    Ok(())
 }
 
 /// Where side `side` of a shape of wire kind `kind` meets its box `b` (x0, y0, x1, y1), at the
