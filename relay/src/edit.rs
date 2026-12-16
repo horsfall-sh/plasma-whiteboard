@@ -207,18 +207,47 @@ impl Ctx {
         };
         hit(true)
             .or_else(|| hit(false))
-            .ok_or_else(|| format!("{id}: not one of your items (or already gone)"))
+            .or_else(|| self.shape_idx(id))
+            .ok_or_else(|| {
+                format!(
+                    "{id}: not one of your items (or already gone); {}",
+                    self.known()
+                )
+            })
     }
     /// A live shape of yours by its name (a cylinder of the old kind, a rect named `cyl_...`,
     /// is also found by the name without the prefix).
     fn shape(&self, name: &str) -> Result<usize, String> {
-        let cyl = format!("cyl_{name}");
-        self.es
-            .iter()
-            .position(|e| {
-                !e.dead && is_shape(&e.v) && node(&e.v).is_some_and(|n| n == name || n == cyl)
+        self.shape_idx(name)
+            .or_else(|| {
+                self.es.iter().position(|e| {
+                    !e.dead
+                        && is_shape(&e.v)
+                        && (e.v.get("id").and_then(Value::as_str) == Some(name)
+                            || e.v.pointer("/sh/rf").and_then(Value::as_str) == Some(name))
+                })
             })
-            .ok_or_else(|| format!("{name}: not a shape of yours"))
+            .ok_or_else(|| format!("{name}: not a shape of yours; {}", self.known()))
+    }
+    fn shape_idx(&self, name: &str) -> Option<usize> {
+        let cyl = format!("cyl_{name}");
+        self.es.iter().position(|e| {
+            !e.dead && is_shape(&e.v) && node(&e.v).is_some_and(|n| n == name || n == cyl)
+        })
+    }
+    /// What a name or id may be, for an error: the first few shape names.
+    fn known(&self) -> String {
+        let names: Vec<&str> = self
+            .es
+            .iter()
+            .filter(|e| !e.dead && is_shape(&e.v))
+            .filter_map(|e| node(&e.v))
+            .take(12)
+            .collect();
+        format!(
+            "expected a name or an id; known shapes: {}",
+            names.join(", ")
+        )
     }
     fn name_free(&self, name: &str) -> Result<(), String> {
         if !valid_id(name) {
@@ -402,10 +431,57 @@ fn end_json(n: &str, s: u8, t: f64, pin: u8) -> Value {
     e
 }
 
+/// Refuse a key an op does not take, naming the valid ones: a dropped key must not pass
+/// silently (`group` once did).
+fn only_keys(o: &Value, op: &str, own: &[&str]) -> Result<(), String> {
+    if let Some(m) = o.as_object() {
+        for k in m.keys() {
+            if k != "op" && !own.contains(&k.as_str()) && !look::STYLE_KEYS.contains(&k.as_str()) {
+                let valid: Vec<&str> = own.iter().chain(look::STYLE_KEYS).copied().collect();
+                return Err(format!(
+                    "{op}: `{k}` is not a key of this op; valid keys: {}",
+                    valid.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A group tag from an op: 1 to 40 letters, digits, - or _; null clears it.
+fn group_of(o: &Value) -> Result<Option<Option<String>>, String> {
+    match o.get("group") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(g)) if valid_id(g) => Ok(Some(Some(g.clone()))),
+        Some(_) => Err("group: letters, digits, - and _, up to 40 (null clears)".into()),
+    }
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
+        "set_group" => {
+            only_keys(o, op, &["id", "ids", "group"])?;
+            let g = group_of(o)?.ok_or("group: needed (a name, or null to clear)")?;
+            for id in ids_of(o)? {
+                let i = c.find(&id)?;
+                match &g {
+                    Some(g) => c.edit(i)["sh"]["g"] = json!([g]),
+                    None => {
+                        if let Some(sh) = c.edit(i)["sh"].as_object_mut() {
+                            sh.remove("g");
+                        }
+                    }
+                }
+            }
+        }
         "add_shape" => {
+            only_keys(
+                o,
+                op,
+                &["name", "kind", "x", "y", "w", "h", "text", "label", "group", "style"],
+            )?;
             let name = o.get("name").and_then(Value::as_str).unwrap_or("");
             let kname = o.get("kind").and_then(Value::as_str).unwrap_or("rect");
             let (k, rr) = look::kind(kname).ok_or(format!("kind: {}", look::KINDS))?;
@@ -423,6 +499,9 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             if let Some(t) = label_of(o)? {
                 sh["l"] = json!(t);
             }
+            if let Some(Some(g)) = group_of(o)? {
+                sh["g"] = json!([g]);
+            }
             let i = c.add(
                 json!({"c":INK,"w":LINE_W,"pts":[r(x),r(y),0.5,r(x+w),r(y+h),0.5],"sh":sh}),
             );
@@ -436,6 +515,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             style_item(c, i, o)?;
         }
         "add_line" => {
+            only_keys(o, op, &["from", "to", "heads", "label", "text", "style"])?;
             let name = |k: &str| match o.get(k) {
                 Some(Value::Object(m)) => m.get("n").and_then(Value::as_str).unwrap_or(""),
                 v => v.and_then(Value::as_str).unwrap_or(""),
@@ -1662,6 +1742,28 @@ mod tests {
 
     fn run(ops: Value) -> Result<Plan, String> {
         plan(&mine(), &ops, "n", &Last::default(), true)
+    }
+
+    #[test]
+    fn a_shape_is_taken_by_name_or_id_and_an_unknown_key_is_refused() {
+        // F3: move and set_group take the shape's name as well as its id
+        assert!(run(json!([{"op":"move","id":"mine","dx":0.1}])).is_ok());
+        assert!(run(json!([{"op":"move","id":"a1","dx":0.1}])).is_ok());
+        let e = run(json!([{"op":"move","id":"nope","dx":0.1}])).unwrap_err();
+        assert!(e.contains("expected a name or an id"), "{e}");
+        // F1: group on add_shape and set_group work; a key no op takes is refused
+        assert!(
+            run(json!([{"op":"add_shape","name":"g1","x":0.4,"y":0.4,"group":"tier-1"}])).is_ok()
+        );
+        assert!(run(json!([{"op":"set_group","id":"mine","group":"tier-2"}])).is_ok());
+        assert!(run(json!([{"op":"set_group","ids":["a1"],"group":null}])).is_ok());
+        let e = run(json!([{"op":"set_group","id":"a1","group":"bad name"}])).unwrap_err();
+        assert!(e.contains("group:"), "{e}");
+        let e = run(json!([{"op":"add_shape","name":"g2","x":0.4,"y":0.4,"grp":"x"}])).unwrap_err();
+        assert!(
+            e.contains("`grp` is not a key") && e.contains("group"),
+            "{e}"
+        );
     }
 
     #[test]
