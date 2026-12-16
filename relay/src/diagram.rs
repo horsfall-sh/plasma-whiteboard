@@ -317,7 +317,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         });
         if far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45) {
             fit = Err(format!(
-                "the diagram needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
+                "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
                 far_x - ox,
                 far_y - oy
             ));
