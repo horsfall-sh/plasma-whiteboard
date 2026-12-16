@@ -326,6 +326,17 @@ fn golden_wrap_keeps_tokens_whole_and_flags_the_overflow() {
     assert!(!fires(&roomy, "label_overflow"));
 }
 
+/// A-270 item 20: text pushed out of its box is `text_overflow`, also when no ellipsis says so.
+#[test]
+fn golden_text_pushed_out_of_its_box_is_flagged() {
+    let boxed = |h: f64| vec![rect("b", "rect", [0.1, 0.1, 0.4, 0.1 + h], Some("svc-a"))];
+    // one short line in a box lower than the smallest text: it runs over, nothing is cut
+    assert!(fires(&boxed(0.012), "text_overflow"));
+    // a box with no room for text at all: the label is not drawn
+    assert!(fires(&boxed(0.006), "text_overflow"));
+    assert!(!fires(&boxed(0.08), "text_overflow"));
+}
+
 /// A-270 round 3, item 69: elbows leaving one side must not share one jog x, or their vertical
 /// runs touch end to end and read as one path. Each gets its own channel; `junction` flags it
 /// where two runs still meet on one line.
@@ -539,5 +550,102 @@ fn golden_printed_fixes_work_when_applied_once() {
             assert!(crossings(&after) <= before, "{name}: {f} adds a crossing");
             assert!(!faults(&after).contains(&f), "{name}: {f} came back");
         }
+    }
+}
+
+/// A seeded generator, so the dense board is the same on every build.
+struct Seeded(u64);
+
+impl Seeded {
+    fn below(&mut self, n: usize) -> usize {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+const DENSE_SHAPES: usize = 80;
+const DENSE_GROUPS: usize = 9;
+const DENSE_ARROWS: usize = 150;
+
+/// 80 shapes in 9 groups with 150 arrows, two in three inside a group. `placed` gives every
+/// shape a place: the groups in a 3 by 3 grid, the members of each in 3 columns.
+fn dense(placed: bool) -> Value {
+    let mut members = vec![Vec::new(); DENSE_GROUPS];
+    let nodes: Vec<Value> = (0..DENSE_SHAPES)
+        .map(|i| {
+            let g = i * DENSE_GROUPS / DENSE_SHAPES;
+            let k = members[g].len();
+            members[g].push(i);
+            let mut n = json!({"name":format!("s{i}"),"group":format!("group {}", g + 1)});
+            if placed {
+                n["x"] = json!(-0.87 + (g % 3) as f64 * 0.98 + (k % 3) as f64 * 0.30);
+                n["y"] = json!(-0.41 + (g / 3) as f64 * 0.53 + (k / 3) as f64 * 0.14);
+                n["w"] = json!(0.16);
+                n["h"] = json!(0.07);
+            }
+            n
+        })
+        .collect();
+    let mut rnd = Seeded(0x0270_0720);
+    let mut seen = std::collections::HashSet::new();
+    let mut edges = Vec::new();
+    while edges.len() < DENSE_ARROWS {
+        let a = rnd.below(DENSE_SHAPES);
+        let b = if rnd.below(3) < 2 {
+            let m = &members[a * DENSE_GROUPS / DENSE_SHAPES];
+            m[rnd.below(m.len())]
+        } else {
+            rnd.below(DENSE_SHAPES)
+        };
+        if a != b && seen.insert((a.min(b), a.max(b))) {
+            edges.push(json!({"from":format!("s{a}"),"to":format!("s{b}"),
+                "style":{"route":"elbow"}}));
+        }
+    }
+    json!({"nodes":nodes,"edges":edges,"group_frames":true})
+}
+
+/// Written past the test harness's capture, so a passing build's log carries the numbers.
+fn report_dense(what: &str, items: &[Value]) {
+    use std::io::Write;
+    let q = lint::quality(items, true);
+    let n = |k: &str| q["counts"][k].as_u64().unwrap_or(0);
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what}: crossings={} border_hug={} collinear_overlap={}",
+        q["crossings"],
+        n("border_hug"),
+        n("collinear_overlap")
+    );
+}
+
+/// A-270 fix-list 15 and 16: how good a dense board comes out, measured on every build. The
+/// numbers are reported, with no ceiling yet. Each layout is measured as drawn and again after
+/// one reroute of every arrow.
+#[test]
+fn golden_dense_board_quality_is_reported() {
+    for (what, placed) in [("auto-groups", false), ("placed", true)] {
+        let t = std::time::Instant::now();
+        let l = diagram::layout(&dense(placed), "d", true).expect(what);
+        let count = |k: &str| l.frames.iter().filter(|f| f["sh"]["k"] == k).count();
+        assert_eq!(
+            (count("rect"), count("frame"), count("line")),
+            (DENSE_SHAPES, DENSE_GROUPS, DENSE_ARROWS),
+            "{what}: {:?}",
+            l.notes
+        );
+        report_dense(&format!("{what} drawn"), &l.frames);
+        let items = settle(dense(placed)).expect(what);
+        report_dense(&format!("{what} rerouted"), &items);
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what}: took {:?}, notes {:?}",
+            t.elapsed(),
+            l.notes
+        );
     }
 }

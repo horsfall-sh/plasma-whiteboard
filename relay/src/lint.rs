@@ -3,7 +3,8 @@
 //! It runs the page's own label layout over the stored items (text measured at 0.55 em a
 //! character, as the SVG export does), so what it reports is what the page draws. Each fault is
 //! `{"lint": kind, "id": item, ...}`:
-//! - `text_overflow`: a label that did not fit and ends in an ellipsis.
+//! - `text_overflow`: a shape's text is pushed out of its box: cut to end in an ellipsis, taller
+//!   than the room even at the smallest size, or not drawn because the box holds no text at all.
 //! - `label_overflow`: one word of a label is wider than its room (kept whole, so it runs over).
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
@@ -113,6 +114,18 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out
 }
 
+/// A box's text taller than the room its shape gives it, so it runs out of the shape. (Too
+/// wide is `label_overflow`.)
+fn spills(it: &Item, sh: &Shape, p: &wb_page::label::Placed) -> bool {
+    let Shape::Box { kind, .. } = sh else {
+        return false;
+    };
+    wb_page::shape::norm_box(&it.pts).is_some_and(|bb| {
+        let a = wb_page::label::area(*kind, bb.map(|v| v * BW));
+        p.bounds[3] - p.bounds[1] > a[3] - a[1] + 0.5
+    })
+}
+
 /// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
 /// printed has no use for it, so a board reports it only when asked).
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
@@ -153,7 +166,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         let Some(sh) = it.sh.as_ref() else { continue };
         let id = named(it);
         if let Some(p) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
-            if p.cut {
+            if p.cut || spills(it, sh, &p) {
                 out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
             }
             if p.over {
@@ -195,6 +208,10 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     .collect();
                 out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":with}));
             }
+        } else if matches!(sh, Shape::Box { .. })
+            && it.st.l.as_deref().is_some_and(|l| !l.trim().is_empty())
+        {
+            out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
         }
         match sh {
             Shape::Line { .. } => {
