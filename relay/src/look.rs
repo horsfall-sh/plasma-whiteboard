@@ -849,6 +849,8 @@ mod tests {
         assert_eq!(colour(&json!("light-blue"), "c").unwrap(), "#dbeafe");
         assert_eq!(colour(&json!("Blue-Light"), "c").unwrap(), "#dbeafe");
         assert_eq!(colour(&json!("gray"), "c").unwrap(), "#6b7280");
+        // the light safe tints are names of their own, not the light of a plain colour
+        assert_eq!(colour(&json!("light-safe-orange"), "c").unwrap(), "#fae8bf");
         assert_eq!(colour(&json!("#ABC"), "c").unwrap(), "#aabbcc");
         assert_eq!(colour(&json!("#12ab34"), "c").unwrap(), "#12ab34");
         for bad in [json!("mauve"), json!("#12"), json!("#12345g"), json!(3)] {

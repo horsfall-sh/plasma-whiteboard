@@ -61,6 +61,10 @@ const FRAME_PAD: f64 = 4.0;
 pub const FLOOR: f64 = 0.007;
 /// The widest an arrow's label grows before it wraps, board units.
 pub const EDGE_WIDTH: f64 = 0.16;
+/// The steepest piece of a line (rise over run) that still widens its label, and how wide it
+/// may make it, board units.
+const SLOPE: f64 = 0.35;
+const SLOPED_WIDTH: f64 = 0.3;
 /// The halo behind an arrow's label, around the text, board px.
 const HALO: f64 = 3.0;
 /// The gap between an arrow's label and the line, board px.
@@ -554,7 +558,8 @@ fn along(pts: &[(f64, f64)], f: f64) -> Option<((f64, f64), (f64, f64))> {
 /// The widest an arrow's label may be (board px), and where along the route (as a fraction of
 /// its length) the middle of the run it was widened for lies. `lw` (a share of the board width)
 /// sets the width outright; otherwise it is the usual column, or the longest horizontal run
-/// less the label's halo, when that is wider (never past 0.6 of the board).
+/// less the label's halo, when that is wider (never past 0.6 of the board). A gently sloped
+/// piece widens it too, up to `SLOPED_WIDTH`.
 fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
     let usual = EDGE_WIDTH * bw;
     let total: f64 = route
@@ -586,7 +591,7 @@ fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
         before += l;
     }
     let mid = |b: (f64, f64)| (total > 0.0).then_some(b.1 / total);
-    match (st.lw, best) {
+    let widened = match (st.lw, best) {
         (Some(lw), b) => {
             let cap = lw * bw;
             (cap, b.filter(|b| cap > usual && b.0 > usual).and_then(mid))
@@ -602,7 +607,24 @@ fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
             (cap, (cap > usual).then(|| mid(b)).flatten())
         }
         (None, None) => (usual, None),
+    };
+    if st.lw.is_some() {
+        return widened;
     }
+    // A-270 94: a gently sloped piece has room beside it too. It widens the label by less than
+    // a level run does, so that the label does not stand far off the slope.
+    let mut before = 0.0;
+    let mut out = widened;
+    for w in route.windows(2) {
+        let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+        let l = dx.hypot(dy);
+        let want = (dx.abs() - 2.0 * (HALO + GAP)).min(SLOPED_WIDTH * bw);
+        if dy.abs() <= SLOPE * dx.abs() && want > out.0 {
+            out = (want, mid((l, before + l / 2.0)));
+        }
+        before += l;
+    }
+    out
 }
 
 /// The label of an arrow whose route (ends and bend nodes, board px) is `route`. It starts at
@@ -1198,6 +1220,16 @@ mod tests {
         let (cap, mid) = widest(&cut, &st, 1000.0);
         assert!(cap > 250.0, "{cap}");
         assert!(mid.is_some_and(|m| (m - 0.5).abs() < 0.05), "{mid:?}");
+    }
+
+    #[test]
+    fn a_gently_sloped_run_widens_the_label_and_a_steep_one_does_not() {
+        let st = Style::default();
+        let (cap, mid) = widest(&[(0.0, 0.0), (500.0, 125.0)], &st, 1000.0);
+        assert!((cap - 300.0).abs() < 1e-9, "{cap}");
+        assert!(mid.is_some_and(|m| (m - 0.5).abs() < 0.01), "{mid:?}");
+        let (cap, _) = widest(&[(0.0, 0.0), (500.0, 500.0)], &st, 1000.0);
+        assert!((cap - 160.0).abs() < 1e-9, "{cap}");
     }
 
     #[test]
