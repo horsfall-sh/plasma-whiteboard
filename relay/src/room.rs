@@ -568,8 +568,8 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
     Some(out)
 }
 
-/// Deepest nesting of groups an item can be in.
-pub const MAX_GROUP_DEPTH: usize = 8;
+/// Deepest nesting of groups an item can be in (the page's own limit).
+pub use wb_page::shape::MAX_GROUP_DEPTH;
 /// Most changes one batch (`x`) may carry.
 pub const MAX_BATCH: usize = 256;
 

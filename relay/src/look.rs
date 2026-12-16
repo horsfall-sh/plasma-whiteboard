@@ -227,17 +227,22 @@ pub fn anchor_t(kind: &str, b: (f64, f64, f64, f64), side: u8, t: f64) -> (f64, 
     )
 }
 
-/// Where along its side each arrow end meets a shape. `ends` are `(shape, side, coordinate of
-/// the arrow's other end across that side)`. Ends alone on a side stay in the middle; several
-/// on one side are spread at 1/(n+1), 2/(n+1) ... in the order that keeps them from crossing.
-pub fn spread(ends: &[(String, u8, f64)]) -> Vec<f64> {
-    let mut t = vec![0.5; ends.len()];
+/// One arrow end for [`spread`]: the shape, the side, the coordinate of the arrow's other end
+/// across that side, and the `t` the end was pinned at (`None`: free).
+pub type SpreadEnd = (String, u8, f64, Option<f64>);
+
+/// Where along its side each arrow end meets a shape. Ends alone on a side stay in the middle;
+/// several on one side are spread at 1/(n+1), 2/(n+1) ... in the order that keeps them from
+/// crossing. A pinned end keeps its `t` and takes the slot nearest it; the free ends take the rest
+/// (as the page's own planner, `wb_page::lanes`, does).
+pub fn spread(ends: &[SpreadEnd]) -> Vec<f64> {
+    let mut t: Vec<f64> = ends.iter().map(|e| e.3.unwrap_or(0.5)).collect();
     let mut done = vec![false; ends.len()];
     for i in 0..ends.len() {
         if done[i] {
             continue;
         }
-        let mut g: Vec<usize> = (0..ends.len())
+        let g: Vec<usize> = (0..ends.len())
             .filter(|&j| ends[j].0 == ends[i].0 && ends[j].1 == ends[i].1)
             .collect();
         for &j in &g {
@@ -246,14 +251,27 @@ pub fn spread(ends: &[(String, u8, f64)]) -> Vec<f64> {
         if g.len() < 2 {
             continue;
         }
-        g.sort_by(|&a, &b| ends[a].2.total_cmp(&ends[b].2).then(a.cmp(&b)));
+        let n = g.len() as f64 + 1.0;
+        let mut slots: Vec<f64> = (1..=g.len()).map(|k| k as f64 / n).collect();
+        for &j in g.iter().filter(|&&j| ends[j].3.is_some()) {
+            let at = t[j];
+            if let Some(k) = slots
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - at).abs().total_cmp(&(b.1 - at).abs()))
+                .map(|x| x.0)
+            {
+                slots.remove(k);
+            }
+        }
+        let mut free: Vec<usize> = g.iter().copied().filter(|&j| ends[j].3.is_none()).collect();
+        free.sort_by(|&a, &b| ends[a].2.total_cmp(&ends[b].2).then(a.cmp(&b)));
         // sides 2 and 3 run against the axes
         if matches!(ends[i].1 % 4, 2 | 3) {
-            g.reverse();
+            free.reverse();
         }
-        let n = g.len() as f64 + 1.0;
-        for (k, &j) in g.iter().enumerate() {
-            t[j] = (k as f64 + 1.0) / n;
+        for (&j, slot) in free.iter().zip(slots) {
+            t[j] = slot;
         }
     }
     t
@@ -838,5 +856,36 @@ mod tests {
             describe("rect", INK, LINE_W, Some(&json!({"k":"rect"}))),
             json!({})
         );
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    fn end(side: u8, far: f64, pin: Option<f64>) -> SpreadEnd {
+        ("a".to_string(), side, far, pin)
+    }
+
+    #[test]
+    fn free_ends_spread_in_the_order_of_their_far_ends_and_a_lone_end_stays_in_the_middle() {
+        let t = spread(&[end(1, 0.9, None), end(1, 0.1, None), end(1, 0.5, None)]);
+        assert_eq!(t, vec![0.75, 0.25, 0.5]);
+        assert_eq!(spread(&[end(1, 0.3, None)]), vec![0.5]);
+        // sides 2 and 3 run the other way
+        let t = spread(&[end(2, 0.9, None), end(2, 0.1, None)]);
+        assert!(t[0] < t[1], "{t:?}");
+    }
+
+    #[test]
+    fn a_pinned_end_keeps_its_t_and_the_others_take_the_free_slots() {
+        // three ends on one side: slots 0.25, 0.5, 0.75; the pin at 0.26 takes 0.25
+        let t = spread(&[
+            end(1, 0.1, None),
+            end(1, 0.2, Some(0.26)),
+            end(1, 0.3, None),
+        ]);
+        assert_eq!(t[1], 0.26);
+        assert_eq!((t[0], t[2]), (0.5, 0.75));
     }
 }

@@ -323,12 +323,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             sides(a, b, right, forward, same)
         })
         .collect();
-    let mut sp: Vec<(String, u8, f64)> = Vec::new();
+    let mut sp: Vec<look::SpreadEnd> = Vec::new();
     for (e, &(sa, sb)) in edges.iter().zip(&picked) {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
         let (pa, pb) = (mid(a, sa), mid(b, sb));
-        sp.push((a.name.clone(), sa, look::along_side(sa, pb)));
-        sp.push((b.name.clone(), sb, look::along_side(sb, pa)));
+        sp.push((a.name.clone(), sa, look::along_side(sa, pb), None));
+        sp.push((b.name.clone(), sb, look::along_side(sb, pa), None));
     }
     let ts = look::spread(&sp);
     for (k, e) in edges.iter().enumerate() {
