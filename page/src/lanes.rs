@@ -289,6 +289,50 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
     }
 }
 
+/// A run whose ends face each other across overlapping rects, with one end alone on its side and
+/// the other moved off the middle (it shares its side and was pushed clear of a neighbour): the
+/// lone end follows, so the run stays straight. Pinned ends and ends that would leave the safe
+/// span of their side stay where they are.
+fn follow(w: &mut W, alone: [bool; 2]) {
+    if w.node.iter().any(|n| n.kind != BoxKind::Rect) {
+        return;
+    }
+    let facing = (w.s[0] + 2) % 4 == w.s[1] % 4;
+    if !facing {
+        return;
+    }
+    let (i0, i1) = if w.s[0] % 2 == 1 { (1, 3) } else { (0, 2) };
+    let coord = [0, 1].map(|k| {
+        let bb = &w.node[k].bb;
+        let f = if w.s[k] % 4 >= 2 {
+            1.0 - w.t[k]
+        } else {
+            w.t[k]
+        };
+        bb[i0] + f * (bb[i1] - bb[i0])
+    });
+    if (coord[0] - coord[1]).abs() < 1e-9 {
+        return;
+    }
+    // move the lone, free end onto the other end's line when that stays clear of the corners
+    for k in [1, 0] {
+        if !alone[k] || w.pin[k] == 2 {
+            continue;
+        }
+        let bb = &w.node[k].bb;
+        let span = bb[i1] - bb[i0];
+        if span <= 0.0 {
+            continue;
+        }
+        let edge = (0.032 / span).max(0.1);
+        let want = t_at(w.s[k], bb, coord[1 - k]);
+        if edge < 0.5 && (edge - 1e-9..=1.0 - edge + 1e-9).contains(&want) {
+            w.t[k] = want;
+            return;
+        }
+    }
+}
+
 /// Re-pick sides and spread the arrows on a shared side. `lines` are the arrows with both ends
 /// on a shape in `nodes`; an arrow whose ends are not where its stored sides put them (a shape
 /// moved or was resized) or that is forced gets its free sides picked again. Ends on one side of
@@ -395,6 +439,21 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
             ws[e.0].as_mut().expect("grouped").t[e.1] = t;
         }
         level_spread(&mut ws, g);
+    }
+    // a lone end follows its partner when the partner was pushed off the middle
+    for (i, w) in ws.iter_mut().enumerate() {
+        let Some(w) = w else { continue };
+        if !w.touched {
+            continue;
+        }
+        let alone = [0, 1].map(|k| {
+            groups
+                .iter()
+                .any(|g| g.0 == (w.name[k].clone(), w.s[k]) && g.1.len() == 1 && g.1[0] == (i, k))
+        });
+        if alone[0] != alone[1] {
+            follow(w, alone);
+        }
     }
     lines
         .iter()
