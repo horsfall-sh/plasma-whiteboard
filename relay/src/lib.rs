@@ -754,6 +754,7 @@ async fn replace_board(app: &Arc<App>, board: i64, data: db::Loaded) -> bool {
     if let Ok(room) = app.rooms.load(&app.db, board).await {
         room.retire();
     }
+    app.rooms.evict(board).await;
     app.db.flush().await;
     app.db.replace(board, data).await
 }

@@ -90,6 +90,18 @@ impl Rooms {
         fits()
     }
 
+    /// A-270 S1: forget a retired board's room so the next join or agent call loads it afresh
+    /// from storage (its agent sessions then fail closed and re-admit). Open connections keep
+    /// their own hold on the old room until they drop.
+    pub async fn evict(&self, board: i64) {
+        let cell = self.map.lock().unwrap().get(&board).cloned();
+        if let Some(cell) = cell {
+            let mut slot = cell.room.lock().await;
+            *slot = None;
+            self.remove(board, &cell);
+        }
+    }
+
     /// The loaded room for which `is` holds. A board being joined or loaded is waited for a
     /// moment (it holds its cell while it reads storage); one that stays busy is skipped, so
     /// the answer is the one a wrong secret gets (fail closed, never a guess).

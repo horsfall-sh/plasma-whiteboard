@@ -3441,7 +3441,7 @@ mod bridge_tests {
         let edit = link.rsplit('/').next().unwrap().to_string();
         tool(&mut b, "wb_diagram", draw()).await;
         // a person draws on the page, then Claude changes the board again
-        let (mut page, _, _) = Client::join(&s.addr, &edit, None).await;
+        let (mut page, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
         page.draw("by-hand").await;
         tool(
             &mut b,
