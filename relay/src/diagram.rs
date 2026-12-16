@@ -140,6 +140,50 @@ fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8)
     }
 }
 
+/// Sides from where two placed nodes actually are (A-270 G1): one above the other leave and enter
+/// by the bottom and top; side by side by the facing sides; apart on both axes by the facing
+/// sides when the side gap is the wider. The same rule as a free end's re-pick in a reroute.
+fn placed_sides(a: &Node, b: &Node) -> (u8, u8) {
+    let (ba, bb) = (
+        [a.x, a.y, a.x + a.w, a.y + a.h],
+        [b.x, b.y, b.x + b.w, b.y + b.h],
+    );
+    let (dx, dy) = (
+        (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
+        (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
+    );
+    let vgap = if dy >= 0.0 {
+        bb[1] - ba[3]
+    } else {
+        ba[1] - bb[3]
+    };
+    let xgap = if dx >= 0.0 {
+        bb[0] - ba[2]
+    } else {
+        ba[0] - bb[2]
+    };
+    let xover = ba[0] < bb[2] && bb[0] < ba[2];
+    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (!xover && xgap > vgap.max(0.0));
+    let (sa, sb) = match (level, if level { dx >= 0.0 } else { dy >= 0.0 }) {
+        (true, true) => (1, 3),
+        (true, false) => (3, 1),
+        (false, true) => (2, 0),
+        (false, false) => (0, 2),
+    };
+    let tri = |n: &Node, s: u8| {
+        if n.kind == "tri" {
+            match s {
+                1 => 0,
+                3 => 2,
+                _ => 1,
+            }
+        } else {
+            s
+        }
+    };
+    (tri(a, sa), tri(b, sb))
+}
+
 /// Lay out a diagram. `args` is the tool's argument object; `nonce` makes the item ids
 /// unique to this call. Err is a short plain reason the agent may be told (it never names
 /// anything outside the call's own arguments).
@@ -518,6 +562,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .iter()
         .map(|e| {
             let (a, b) = (&nodes[e.a], &nodes[e.b]);
+            if a.fixed.is_some() || b.fixed.is_some() {
+                return placed_sides(a, b);
+            }
             let same = a.layer == b.layer;
             let forward = a.layer < b.layer || (same && e.a < e.b);
             sides(a, b, right, forward, same)
@@ -548,7 +595,15 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
-        if let Some(rt) = e.style.get("route") {
+        // an arrow to or from a placed node bends once by default; a plain straight run would
+        // slant across the board when the two are not level
+        let placed = nodes[e.a].fixed.is_some() || nodes[e.b].fixed.is_some();
+        let route = e
+            .style
+            .get("route")
+            .cloned()
+            .or_else(|| placed.then(|| json!("elbow")));
+        if let Some(rt) = route.as_ref() {
             let how = rt.as_str().unwrap_or("");
             match wb_page::route::RouteKind::from_key(how) {
                 Some(kind) => {
@@ -774,6 +829,36 @@ mod tests {
         let bad = |v: Value| layout(&v, "t", true).err().unwrap();
         assert!(bad(json!({"nodes":[{"name":"a","level_with":"q"}]})).contains("level_with"));
         assert!(bad(json!({"nodes":[{"name":"a"}],"align":"x"})).contains("align"));
+    }
+
+    #[test]
+    fn placed_nodes_get_sides_from_where_they_are_and_an_elbow_by_default() {
+        let at = |nodes: Value| {
+            let f = frames(json!({"nodes":nodes,"edges":[{"from":"a","to":"b"}]}));
+            f.into_iter().find(|x| x["sh"]["k"] == "line").unwrap()
+        };
+        // below: bottom to top
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.0,"y":0.4,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(2), Some(0))
+        );
+        // beside: side to side
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.6,"y":0.0,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(1), Some(3))
+        );
+        // apart on both axes, the side gap wider: facing sides and one elbow
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.7,"y":0.3,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(1), Some(3))
+        );
+        assert!(l["sh"]["w"].is_array(), "{l}");
     }
 
     #[test]
