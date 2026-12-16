@@ -7,6 +7,8 @@ pub mod db;
 pub mod diagram;
 pub mod edit;
 pub mod geomlint;
+#[cfg(test)]
+mod golden;
 pub mod history;
 pub mod import;
 pub mod keys;
