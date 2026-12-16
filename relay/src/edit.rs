@@ -464,14 +464,31 @@ fn end_spec(
         }
         Some(Value::Object(m)) => {
             given = true;
-            if let Some(k) = m.keys().find(|k| !matches!(k.as_str(), "n" | "s" | "t")) {
-                return Err(format!("{key}: {k} is not a key of an end; use n, s, t"));
+            if let Some(k) = m
+                .keys()
+                .find(|k| !matches!(k.as_str(), "n" | "s" | "t" | "at"))
+            {
+                return Err(format!(
+                    "{key}: {k} is not a key of an end; use n, s, t, at"
+                ));
             }
             if let Some(v) = m.get("s").filter(|v| !v.is_null()) {
                 s = Some(side_val(v, &format!("{key}.s"))?);
             }
             if let Some(v) = m.get("t").filter(|v| !v.is_null()) {
                 t = Some(t_val(v, &format!("{key}.t"))?);
+            }
+            // `at` reads left to right and top to bottom on every side; `t` goes clockwise
+            if let Some(v) = m.get("at").filter(|v| !v.is_null()) {
+                let at = t_val(v, &format!("{key}.at"))?;
+                if t.is_some() {
+                    return Err(format!("{key}: give t or at, not both"));
+                }
+                t = Some(match s {
+                    Some(2 | 3) => 1.0 - at,
+                    Some(_) => at,
+                    None => return Err(format!("{key}.at: needs a side, s")),
+                });
             }
             match m.get("n") {
                 None | Some(Value::Null) => current.ok_or(format!("{key}.n: needed"))?,
@@ -2950,6 +2967,54 @@ mod tests {
         assert!(b
             .go(json!([{"op":"set_style","id":line,"label_max_width":9}]))
             .is_err());
+    }
+
+    #[test]
+    fn an_end_at_reads_left_to_right_and_top_to_bottom_on_every_side() {
+        for (side, t) in [
+            ("top", 0.25),
+            ("right", 0.25),
+            ("bottom", 0.75),
+            ("left", 0.75),
+        ] {
+            let o = json!({"from":{"n":"a","s":side,"at":0.25}});
+            assert_eq!(end_spec(&o, "from", None).unwrap().2, Some(t), "{side}");
+        }
+        for bad in [
+            json!({"n":"a","at":0.5}),
+            json!({"n":"a","s":"top","t":0.5,"at":0.5}),
+        ] {
+            assert!(end_spec(&json!({"from":bad}), "from", None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_legend_of_free_lines_needs_no_helper_shapes_and_has_no_fault() {
+        let strokes = [
+            ("ink", "solid"),
+            ("ink", "dashed"),
+            ("ink", "dotted"),
+            ("safe-blue", "solid"),
+            ("safe-vermillion", "solid"),
+            ("safe-green", "solid"),
+        ];
+        let mut ops = Vec::new();
+        for (k, (stroke, dash)) in strokes.iter().enumerate() {
+            let y = 0.05 + 0.06 * k as f64;
+            ops.push(
+                json!({"op":"add_line","from":{"x":0.05,"y":y},"to":{"x":0.15,"y":y},
+                "style":{"stroke":stroke,"dash":dash}}),
+            );
+            ops.push(json!({"op":"add_text","x":0.18,"y":y - 0.012,"text":format!("sample {k}")}));
+        }
+        let p = plan(&mine(), &json!(ops), "n", &Last::default(), true).unwrap();
+        assert_eq!(p.frames.len(), 12);
+        assert!(p
+            .frames
+            .iter()
+            .all(|f| f["sh"].get("a").is_none() && f["sh"].get("b").is_none()));
+        let found = crate::lint::lint(&p.frames, 50);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
