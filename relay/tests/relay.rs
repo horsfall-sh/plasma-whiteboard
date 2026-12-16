@@ -3655,9 +3655,9 @@ mod bridge_tests {
             let hist = root.join("history").join("ph");
             let moved = root.join("history").join("ph-moved");
             std::fs::rename(&hist, &moved).unwrap();
-            let elsewhere = root.join("elsewhere");
-            std::fs::create_dir_all(&elsewhere).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, &hist).unwrap();
+            // the link leads to the real folder, so the snapshot can be read but not added to
+            let before = std::fs::read_dir(&moved).unwrap().count();
+            std::os::unix::fs::symlink(&moved, &hist).unwrap();
             tool(
                 &mut b,
                 "wb_edit",
@@ -3676,7 +3676,7 @@ mod bridge_tests {
             );
             let (rd, _) = tool(&mut b, "wb_read", json!({})).await;
             assert!(rd.contains("kept"), "the board was not replaced: {rd}");
-            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+            assert_eq!(std::fs::read_dir(&moved).unwrap().count(), before);
             std::fs::remove_file(&hist).unwrap();
             std::fs::rename(&moved, &hist).unwrap();
         }
