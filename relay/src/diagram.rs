@@ -1239,7 +1239,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         frames.push(f);
     }
     // sides first, then spread the arrows that meet one side along it
-    let picked: Vec<(u8, u8)> = edges
+    let mut picked: Vec<(u8, u8)> = edges
         .iter()
         .map(|e| {
             let (a, b) = (&nodes[e.a], &nodes[e.b]);
@@ -1253,6 +1253,41 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             (e.from_side.unwrap_or(sa), e.to_side.unwrap_or(sb))
         })
         .collect();
+    // 4 or more arrows leaving one shape leave by one side, the one toward the middle of where
+    // they go, each whose target lies wholly beyond that side; a pinned side stays
+    for (i, a) in nodes.iter().enumerate().filter(|(_, a)| a.kind != "tri") {
+        let out: Vec<usize> = (0..edges.len())
+            .filter(|&k| edges[k].a == i && edges[k].from_side.is_none())
+            .collect();
+        if out.len() < 4 {
+            continue;
+        }
+        let (dx, dy) = out.iter().fold((0.0, 0.0), |sum, &k| {
+            let b = &nodes[edges[k].b];
+            (
+                sum.0 + (b.x + b.w / 2.0) - (a.x + a.w / 2.0),
+                sum.1 + (b.y + b.h / 2.0) - (a.y + a.h / 2.0),
+            )
+        });
+        let side: u8 = match (f64::abs(dx) >= f64::abs(dy), dx >= 0.0, dy >= 0.0) {
+            (true, true, _) => 1,
+            (true, false, _) => 3,
+            (false, _, true) => 2,
+            (false, _, false) => 0,
+        };
+        for k in out {
+            let b = &nodes[edges[k].b];
+            let beyond = match side {
+                1 => b.x >= a.x + a.w,
+                3 => b.x + b.w <= a.x,
+                2 => b.y >= a.y + a.h,
+                _ => b.y + b.h <= a.y,
+            };
+            if beyond {
+                picked[k].0 = side;
+            }
+        }
+    }
     let mut sp: Vec<look::SpreadEnd> = Vec::new();
     for (e, &(sa, sb)) in edges.iter().zip(&picked) {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
@@ -1696,6 +1731,28 @@ mod tests {
             true
         )
         .is_err());
+    }
+
+    #[test]
+    fn four_arrows_leaving_one_shape_leave_by_one_side() {
+        let at = |name: &str, x: f64, y: f64| json!({"name":name,"x":x,"y":y,"w":0.2,"h":0.08});
+        let d = layout(
+            &json!({"nodes":[at("s", -0.9, -0.04), at("a", -0.45, -0.5), at("b", -0.45, -0.2),
+                    at("c", -0.45, 0.12), at("e", -0.45, 0.42)],
+                "edges":[{"from":"s","to":"a"},{"from":"s","to":"b"},{"from":"s","to":"c"},
+                    {"from":"s","to":"e"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        let sides: Vec<&Value> = d
+            .frames
+            .iter()
+            .filter(|f| f["sh"]["k"] == "line")
+            .map(|f| &f["sh"]["a"]["s"])
+            .collect();
+        assert_eq!(sides.len(), 4);
+        assert!(sides.iter().all(|s| *s == 1), "{sides:?}");
     }
 
     #[test]
