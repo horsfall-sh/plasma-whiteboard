@@ -5,6 +5,7 @@ pub mod agent;
 pub mod bridge;
 pub mod db;
 pub mod diagram;
+mod order;
 pub mod edit;
 pub mod geomlint;
 pub mod history;

@@ -571,7 +571,7 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
 /// Deepest nesting of groups an item can be in (the page's own limit).
 pub use wb_page::shape::MAX_GROUP_DEPTH;
 /// Most changes one batch (`x`) may carry.
-pub const MAX_BATCH: usize = 256;
+pub const MAX_BATCH: usize = 1024;
 
 /// Check the `sh` of an item and write it back out in its one canonical form, or None to
 /// refuse it. `txt` is whether the item is a text annotation.

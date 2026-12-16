@@ -11,10 +11,11 @@ use crate::look;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub const MAX_NODES: usize = 40;
-pub const MAX_EDGES: usize = 80;
+/// Room for a highly complex diagram (A-281); the lints advise on density, nothing caps it lower.
+pub const MAX_NODES: usize = 200;
+pub const MAX_EDGES: usize = 400;
 pub const MAX_LABEL: usize = 80;
-/// Most items one diagram may add: 1 per node and 1 per edge, well under the batch limit of 256.
+/// Most items one diagram may add: 1 per node and 1 per edge, under the batch limit of 1024.
 pub const MAX_ITEMS: usize = MAX_NODES + MAX_EDGES;
 
 const FONT: f64 = 0.018;
@@ -24,6 +25,8 @@ const MIN_W: f64 = 0.10;
 const MIN_H: f64 = 0.07;
 const GAP_LAYER: f64 = 0.11;
 const GAP_NODE: f64 = 0.04;
+/// Over this many nodes a diagram may start at the page corner, close up further or fill a grid.
+const BIG: usize = 40;
 const INK: &str = look::INK;
 const LINE_W: f64 = look::LINE_W;
 
@@ -197,13 +200,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .get("nodes")
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty() && a.len() <= MAX_NODES)
-        .ok_or("nodes: give 1 to 40")?;
+        .ok_or(format!("nodes: give 1 to {MAX_NODES}"))?;
     let edges_in = match args.get("edges") {
         None | Some(Value::Null) => &Vec::new(),
         Some(e) => e
             .as_array()
             .filter(|a| a.len() <= MAX_EDGES)
-            .ok_or("edges: give at most 80")?,
+            .ok_or(format!("edges: give at most {MAX_EDGES}"))?,
     };
     let right = match args.get("direction").and_then(Value::as_str) {
         None | Some("right") => true,
@@ -444,12 +447,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     }
 
     // Layers: the longest path from a node with nothing leading to it, over the edges that
-    // do not close a cycle. n passes are enough for any acyclic graph; a cycle stops growing
-    // because a layer never goes past n - 1.
+    // do not close a cycle. n passes are enough for any acyclic graph.
     let n = nodes.len();
+    let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
+    let back = crate::order::back_edges(n, &pairs);
     for _ in 0..n {
         let mut moved = false;
-        for e in &edges {
+        for (e, _) in edges.iter().zip(&back).filter(|(_, &back)| !back) {
             let want = nodes[e.a].layer + 1;
             if want < n && nodes[e.b].layer < want {
                 nodes[e.b].layer = want;
@@ -469,6 +473,16 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     for c in &mut cols {
         c.sort_by(|&i, &j| (&nodes[i].group, i).cmp(&(&nodes[j].group, j)));
     }
+    // fewer crossings: reorder within the layers, groups kept together (A-281)
+    let groups: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|nd| {
+            nd.group
+                .as_ref()
+                .and_then(|g| nodes.iter().position(|m| m.group.as_ref() == Some(g)))
+        })
+        .collect();
+    crate::order::untangle(&mut cols, &pairs, &groups);
     // A layer longer than the page is cut into several columns (rows, going down), so a wide
     // tier uses the whole page instead of running off it. The nodes take the new layer numbers,
     // so their arrows leave and enter by the sides that face each other.
@@ -476,135 +490,169 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .iter()
         .map(|n| if right { n.h } else { n.w })
         .collect();
-    let room = if right { 1.05 - oy } else { 1.9 - ox };
-    let mut cut: Vec<Vec<usize>> = Vec::new();
-    for c in cols {
-        let mut part: Vec<usize> = Vec::new();
-        let mut len = 0.0;
-        for i in c {
-            let add = along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
-            if !part.is_empty() && len + add > room {
-                cut.push(std::mem::take(&mut part));
-                len = 0.0;
+    let cut = |cols: &[Vec<usize>], room: f64| -> Vec<Vec<usize>> {
+        let mut cut: Vec<Vec<usize>> = Vec::new();
+        for c in cols {
+            let mut part: Vec<usize> = Vec::new();
+            let mut len = 0.0;
+            for &i in c {
+                let add = along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
+                if !part.is_empty() && len + add > room {
+                    cut.push(std::mem::take(&mut part));
+                    len = 0.0;
+                }
+                len += along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
+                part.push(i);
             }
-            len += along[i] + if part.is_empty() { 0.0 } else { GAP_NODE };
-            part.push(i);
+            if !part.is_empty() {
+                cut.push(part);
+            }
         }
-        if !part.is_empty() {
-            cut.push(part);
-        }
-    }
-    let cols = cut;
-    for (li, c) in cols.iter().enumerate() {
-        for &i in c {
-            nodes[i].layer = li;
-        }
+        cut
+    };
+    let room = |ox: f64, oy: f64| if right { 1.05 - oy } else { 1.9 - ox };
+    // A big diagram is never turned away for its size while the page can hold it: when the
+    // layers do not fit from the default origin they start at the page corner, and when they
+    // still do not fit the nodes fill a grid in layer order.
+    let big = n > BIG;
+    let mut tries = vec![(ox, oy, cut(&cols, room(ox, oy)), false)];
+    if big {
+        let (cx, cy) = if args.get("origin").is_some_and(|o| !o.is_null()) {
+            (ox, oy)
+        } else {
+            (-0.95, -0.45)
+        };
+        tries.push((cx, cy, cut(&cols, room(cx, cy)), false));
+        tries.push((cx, cy, cut(&[cols.concat()], room(cx, cy)), true));
     }
     // Each layer is as thick as its biggest node and as long as its nodes plus gaps; layers
     // are centred on the longest one. When the diagram is too big for the page the gaps are
     // tightened in steps before it is refused.
-    let thick: Vec<f64> = cols
-        .iter()
-        .map(|c| {
-            c.iter()
-                .map(|&i| if right { nodes[i].w } else { nodes[i].h })
-                .fold(0.0, f64::max)
-        })
-        .collect();
     // every node placed by hand: the caller chose the positions, so no fit check (each node is
     // checked against the page when it is read)
     let all_fixed = nodes.iter().all(|n| n.fixed.is_some());
     let mut fit = Err(String::new());
-    for (gap_layer, gap_node) in [(GAP_LAYER, GAP_NODE), (0.08, 0.03), (0.065, 0.025)] {
-        let span = |c: &Vec<usize>| -> f64 {
-            c.iter().map(|&i| along[i]).sum::<f64>() + gap_node * (c.len().saturating_sub(1)) as f64
-        };
-        let longest = cols.iter().map(span).fold(0.0, f64::max);
-        let mut pos = 0.0;
+    let mut notes_first: Vec<String> = Vec::new();
+    for (ox, oy, cols, grid) in &tries {
+        let (ox, oy) = (*ox, *oy);
+        // the layer numbers this try reads while it lines partners up
         for (li, c) in cols.iter().enumerate() {
-            let mut off = (longest - span(c)) / 2.0;
             for &i in c {
-                let (w, h) = (nodes[i].w, nodes[i].h);
-                // Centre each node across its layer's thickness.
-                let across = (thick[li] - if right { w } else { h }) / 2.0;
-                if right {
-                    nodes[i].x = ox + pos + across;
-                    nodes[i].y = oy + off;
-                    off += h + gap_node;
-                } else {
-                    nodes[i].x = ox + off;
-                    nodes[i].y = oy + pos + across;
-                    off += w + gap_node;
-                }
+                nodes[i].layer = li;
             }
-            pos += thick[li] + gap_layer;
         }
-        if partners || targets.iter().any(Option::is_some) {
-            // line the layers up in order: a node sits level with the node it names, or with
-            // the middle of its partners in the layers before it; then the nodes of a layer are
-            // pushed apart by the gap, going down (or across)
-            let size = |nodes: &[Node], i: usize| if right { nodes[i].h } else { nodes[i].w };
-            let start = |nodes: &[Node], i: usize| if right { nodes[i].y } else { nodes[i].x };
-            let base = if right { oy } else { ox };
+        let thick: Vec<f64> = cols
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|&i| if right { nodes[i].w } else { nodes[i].h })
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let steps = [
+            (GAP_LAYER, GAP_NODE),
+            (0.08, 0.03),
+            (0.065, 0.025),
+            (0.04, 0.012),
+        ];
+        for &(gap_layer, gap_node) in &steps[..if big { 4 } else { 3 }] {
+            let span = |c: &Vec<usize>| -> f64 {
+                c.iter().map(|&i| along[i]).sum::<f64>()
+                    + gap_node * (c.len().saturating_sub(1)) as f64
+            };
+            let longest = cols.iter().map(span).fold(0.0, f64::max);
+            let mut pos = 0.0;
             for (li, c) in cols.iter().enumerate() {
-                let mut want: Vec<(f64, usize)> = Vec::new();
+                let mut off = (longest - span(c)) / 2.0;
                 for &i in c {
-                    let mut centre = start(&nodes, i) + size(&nodes, i) / 2.0;
-                    let before = |j: usize| nodes[j].layer < li;
-                    if let Some(j) = targets[i].filter(|&j| before(j)) {
-                        centre = start(&nodes, j) + size(&nodes, j) / 2.0;
-                    } else if partners {
-                        let ps: Vec<f64> = edges
-                            .iter()
-                            .filter(|e| e.b == i && before(e.a))
-                            .map(|e| start(&nodes, e.a) + size(&nodes, e.a) / 2.0)
-                            .collect();
-                        if !ps.is_empty() {
-                            centre = ps.iter().sum::<f64>() / ps.len() as f64;
+                    let (w, h) = (nodes[i].w, nodes[i].h);
+                    // Centre each node across its layer's thickness.
+                    let across = (thick[li] - if right { w } else { h }) / 2.0;
+                    if right {
+                        nodes[i].x = ox + pos + across;
+                        nodes[i].y = oy + off;
+                        off += h + gap_node;
+                    } else {
+                        nodes[i].x = ox + off;
+                        nodes[i].y = oy + pos + across;
+                        off += w + gap_node;
+                    }
+                }
+                pos += thick[li] + gap_layer;
+            }
+            if partners || targets.iter().any(Option::is_some) {
+                // line the layers up in order: a node sits level with the node it names, or with
+                // the middle of its partners in the layers before it; then the nodes of a layer are
+                // pushed apart by the gap, going down (or across)
+                let size = |nodes: &[Node], i: usize| if right { nodes[i].h } else { nodes[i].w };
+                let start = |nodes: &[Node], i: usize| if right { nodes[i].y } else { nodes[i].x };
+                let base = if right { oy } else { ox };
+                for (li, c) in cols.iter().enumerate() {
+                    let mut want: Vec<(f64, usize)> = Vec::new();
+                    for &i in c {
+                        let mut centre = start(&nodes, i) + size(&nodes, i) / 2.0;
+                        let before = |j: usize| nodes[j].layer < li;
+                        if let Some(j) = targets[i].filter(|&j| before(j)) {
+                            centre = start(&nodes, j) + size(&nodes, j) / 2.0;
+                        } else if partners {
+                            let ps: Vec<f64> = edges
+                                .iter()
+                                .filter(|e| e.b == i && before(e.a))
+                                .map(|e| start(&nodes, e.a) + size(&nodes, e.a) / 2.0)
+                                .collect();
+                            if !ps.is_empty() {
+                                centre = ps.iter().sum::<f64>() / ps.len() as f64;
+                            }
+                        }
+                        want.push((centre, i));
+                    }
+                    want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    let mut edge = f64::MIN;
+                    let mut tops: Vec<(usize, f64)> = Vec::new();
+                    for (centre, i) in want {
+                        let top = (centre - size(&nodes, i) / 2.0).max(edge);
+                        edge = top + size(&nodes, i) + gap_node;
+                        tops.push((i, top));
+                    }
+                    let lift = tops.iter().map(|t| t.1).fold(f64::MAX, f64::min);
+                    let down = if lift < base { base - lift } else { 0.0 };
+                    for (i, top) in tops {
+                        if right {
+                            nodes[i].y = top + down;
+                        } else {
+                            nodes[i].x = top + down;
                         }
                     }
-                    want.push((centre, i));
-                }
-                want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                let mut edge = f64::MIN;
-                let mut tops: Vec<(usize, f64)> = Vec::new();
-                for (centre, i) in want {
-                    let top = (centre - size(&nodes, i) / 2.0).max(edge);
-                    edge = top + size(&nodes, i) + gap_node;
-                    tops.push((i, top));
-                }
-                let lift = tops.iter().map(|t| t.1).fold(f64::MAX, f64::min);
-                let down = if lift < base { base - lift } else { 0.0 };
-                for (i, top) in tops {
-                    if right {
-                        nodes[i].y = top + down;
-                    } else {
-                        nodes[i].x = top + down;
-                    }
                 }
             }
-        }
-        for nd in nodes.iter_mut() {
-            if let Some((x, y)) = nd.fixed {
-                nd.x = x;
-                nd.y = y;
+            for nd in nodes.iter_mut() {
+                if let Some((x, y)) = nd.fixed {
+                    nd.x = x;
+                    nd.y = y;
+                }
             }
+            let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
+                (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
+            });
+            if !all_fixed
+                && (far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45))
+            {
+                fit = Err(format!(
+                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
+                    far_x - ox,
+                    far_y - oy
+                ));
+                continue;
+            }
+            fit = Ok(());
+            break;
         }
-        let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
-            (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
-        });
-        if !all_fixed
-            && (far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45))
-        {
-            fit = Err(format!(
-                "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
-                far_x - ox,
-                far_y - oy
-            ));
-            continue;
+        if fit.is_ok() {
+            if *grid {
+                notes_first.push("placed as a grid: the layers do not fit the page".into());
+            }
+            break;
         }
-        fit = Ok(());
-        break;
     }
     fit?;
 
@@ -718,7 +766,6 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
         }
     }
-    let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
     let mut said: Vec<Value> = Vec::new();
     let mut wanted: Vec<(usize, &str, (f64, f64))> = Vec::new();
     apart_facing(&nodes, &pairs, &picked, &mut ts);
@@ -832,7 +879,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             frames[*i]["sh"]["w"] = Value::Array(w);
         }
     }
-    let notes = place_labels(&mut frames, &wanted);
+    let mut notes = notes_first;
+    notes.extend(place_labels(&mut frames, &wanted));
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
@@ -1241,7 +1289,9 @@ mod tests {
         );
         assert!(bad(json!({"nodes":[{"name":"a","shape":"star"}]})).contains("shape"));
         assert!(bad(json!({"nodes":[{"name":"cyl_a"}]})).contains("name"));
-        let many: Vec<Value> = (0..41).map(|i| json!({"name":format!("n{i}")})).collect();
+        let many: Vec<Value> = (0..=MAX_NODES)
+            .map(|i| json!({"name":format!("n{i}")}))
+            .collect();
         assert!(bad(json!({"nodes":many})).contains("nodes"));
     }
 
@@ -1284,13 +1334,15 @@ mod tests {
 
     #[test]
     fn the_biggest_diagram_fits_one_batch_and_the_board() {
-        let nodes: Vec<Value> = (0..40).map(|i| json!({"name":format!("n{i}")})).collect();
-        let edges: Vec<Value> = (0..39)
-            .map(|i| json!({"from":format!("n{i}"),"to":format!("n{}",i+1),"label":"x"}))
+        let n = MAX_NODES;
+        let nodes: Vec<Value> = (0..n).map(|i| json!({"name":format!("n{i}")})).collect();
+        let edges: Vec<Value> = (0..MAX_EDGES)
+            .map(|i| json!({"from":format!("n{}", i % n),"to":format!("n{}", (i * 7 + 1) % n)}))
+            .filter(|e| e["from"] != e["to"])
             .collect();
         match layout(&json!({"nodes":nodes,"edges":edges}), "t", true) {
-            Ok(l) => assert!(l.frames.len() <= 256),
-            Err(e) => assert!(e.contains("fit")),
+            Ok(l) => assert!(l.frames.len() <= crate::room::MAX_BATCH),
+            Err(e) => assert!(e.contains("fit"), "{e}"),
         }
     }
     #[test]

@@ -196,7 +196,7 @@ pub fn mermaid_to_args(src: &str) -> Result<Value, String> {
             prev = n1;
             rest = r;
             if edges.len() > crate::diagram::MAX_EDGES {
-                return Err("edges: give at most 80".into());
+                return Err(format!("edges: give at most {}", crate::diagram::MAX_EDGES));
             }
         }
     }
@@ -286,10 +286,14 @@ mod tests {
 
     #[test]
     fn the_caps_hold_through_layout() {
-        let many: String = (0..41).map(|i| format!("N{i}\n")).collect();
+        let many: String = (0..=crate::diagram::MAX_NODES)
+            .map(|i| format!("N{i}\n"))
+            .collect();
         let a = mermaid_to_args(&format!("graph TD\n{many}")).unwrap();
         assert!(crate::diagram::layout(&a, "dtest", true).is_err());
-        let chain: String = (0..82).map(|i| format!("a{i}-->b{i}\n")).collect();
+        let chain: String = (0..=crate::diagram::MAX_EDGES)
+            .map(|i| format!("a{i}-->b{i}\n"))
+            .collect();
         assert!(mermaid_to_args(&format!("graph TD\n{chain}")).is_err());
     }
 }
