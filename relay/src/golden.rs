@@ -145,6 +145,17 @@ fn golden_boards_stay_under_their_lint_ceilings() {
         for f in lint::lint_with(&items, usize::MAX, true) {
             let t = f.to_string();
             report.push_str(&format!("\n    {}", &t[..t.len().min(230)]));
+            for id in f
+                .get("id")
+                .into_iter()
+                .chain(f.get("with"))
+                .filter_map(|v| v.as_str())
+            {
+                if let Some(it) = items.iter().find(|i| i["id"] == id) {
+                    let j = it.to_string();
+                    report.push_str(&format!("\n        {}", &j[..j.len().min(420)]));
+                }
+            }
         }
     }
     // first run on the unfixed layout: the report is the record of the "before" counts
