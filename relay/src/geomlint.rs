@@ -811,7 +811,14 @@ mod tests {
                 a["sh"]["rt"] = json!("elbow");
                 a
             };
-            let f = lint(&[elbow("p", 0.2), elbow("q", 0.4)], 50);
+            let items = [elbow("p", 0.2), elbow("q", 0.4)];
+            let f = lint(&items, 50);
+            let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+            let scene = Scene::build(its.iter(), |_| false);
+            for i in &its {
+                let s = scene.seg(&i.id).map(|s| s.route(BW));
+                eprintln!("DIAG step {dy} {BW} {s:?} {f:?}");
+            }
             count(&f, "near_level") + count(&f, "jog")
         };
         assert_eq!(with(0.002), 2);
