@@ -61,6 +61,8 @@ struct Node {
     rr: Option<f64>,
     style: serde_json::Map<String, Value>,
     group: Option<String>,
+    /// What that group's frame is titled.
+    title: String,
     /// A planned place (`x`, `y` on the node): it keeps it, whatever the layers say.
     fixed: Option<(f64, f64)>,
     /// Another node of the call to sit level with (centre to centre, across the layers).
@@ -158,8 +160,18 @@ impl Node {
     }
 }
 
-fn title_width(group: &str) -> f64 {
-    group.chars().count() as f64 * CHAR_W + 2.0 * FRAME_PAD
+fn title_width(title: &str) -> f64 {
+    title.chars().count() as f64 * CHAR_W + 2.0 * FRAME_PAD
+}
+
+/// A frame's title when the call gives none: the group with `_` as a space, capitalised.
+fn default_title(group: &str) -> String {
+    let spaced = group.replace('_', " ");
+    let mut chars = spaced.trim().chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => group.to_string(),
+    }
 }
 
 /// Each group's frame round the places its members have now, in the order the groups first
@@ -215,7 +227,9 @@ fn group_rects(nodes: &[Node]) -> Vec<(String, [f64; 4])> {
         }
     }
     for (name, a) in &mut out {
-        let more = ((title_width(name) - (a[2] - a[0] + 2.0 * FRAME_PAD)) / 2.0).max(0.0);
+        let held = nodes.iter().find(|n| n.framed() == Some(name.as_str()));
+        let title = held.map_or(name.as_str(), |n| n.title.as_str());
+        let more = ((title_width(title) - (a[2] - a[0] + 2.0 * FRAME_PAD)) / 2.0).max(0.0);
         *a = [
             a[0] - FRAME_PAD - more,
             a[1] - FRAME_PAD - FRAME_TITLE,
@@ -315,7 +329,9 @@ fn place_framed(
         .collect();
     for b in &mut blocks {
         b.len = b.layers.values().map(|c| stack(c)).fold(0.0, f64::max);
-        if let Some(g) = &b.group {
+        if b.group.is_some() {
+            let g = b.layers.values().flatten().next().map(|&i| &nodes[i].title);
+            let g = g.map_or("", String::as_str);
             b.len += head + FRAME_PAD;
             if !right {
                 b.len = b.len.max(title_width(g));
@@ -530,7 +546,8 @@ fn place_blocks(
                     let rows = k.div_ceil(per);
                     let mut w = per as f64 * cw + (per - 1) as f64 * gutter;
                     let mut h = rows as f64 * ch + (rows - 1) as f64 * gutter;
-                    if let Some(g) = &c.group {
+                    if c.group.is_some() {
+                        let g = c.members.first().map_or("", |&i| nodes[i].title.as_str());
                         w = (w + 2.0 * FRAME_PAD).max(title_width(g));
                         h += 2.0 * FRAME_PAD + FRAME_TITLE;
                     }
@@ -743,6 +760,25 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         return Err(crate::edit::all_faults(bad));
     }
 
+    let titles = match args.get("groups") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(m)) => m.clone(),
+        _ => return Err("groups: {group: frame title}".into()),
+    };
+    for (g, title) in &titles {
+        let ok = title.as_str().is_some_and(|t| {
+            !t.trim().is_empty() && t.chars().count() <= MAX_LABEL && !t.contains('\n')
+        });
+        if !ok {
+            return Err(format!(
+                "groups.{g}: a title, one line, up to 80 characters"
+            ));
+        }
+        if !nodes_in.iter().any(|n| s(n, "group") == Some(g.as_str())) {
+            return Err(format!("groups.{g}: no node has that group"));
+        }
+    }
+
     let mut nodes: Vec<Node> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for n in nodes_in {
@@ -779,6 +815,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some(g) if valid_group(g) => Some(g.to_string()),
             _ => return Err("group: letters, digits, space, - _ ( ), up to 40".into()),
         };
+        let title = group.as_deref().map_or_else(String::new, |g| {
+            let given = titles.get(g).and_then(Value::as_str);
+            given.map_or_else(|| default_title(g), str::to_string)
+        });
         // The label wraps to the shape, so size it for its text: a shape that holds its text
         // in less of the box (an ellipse, a diamond, a triangle) is made bigger for it.
         let (cw, lines) = text_size(&text);
@@ -881,6 +921,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             rr,
             style,
             group,
+            title,
             w,
             h,
             layer: 0,
@@ -1314,7 +1355,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 return Err(format!("group {g}: rename the node or edge called {name}"));
             }
             let i = id();
-            let sh = json!({"k":"frame","n":name,"f":false,"l":g,"g":[g],"rf":i});
+            let title = nodes.iter().find(|n| n.framed() == Some(g.as_str()));
+            let title = title.map_or(g.as_str(), |n| n.title.as_str());
+            let sh = json!({"k":"frame","n":name,"f":false,"l":title,"g":[g],"rf":i});
             frames.push(json!({"t":"s","id":i,"c":INK,"w":LINE_W,
                 "pts":[r(b[0]),r(b[1]),0.5,r(b[2]),r(b[3]),0.5],"sh":sh}));
             framed.push(name);
@@ -2125,7 +2168,7 @@ mod tests {
             assert_eq!(f[0]["sh"]["k"], "frame", "{dir}: frames are under the rest");
             for (g, mine) in &members {
                 let r = boxed(f, g);
-                assert_eq!(shape(f, g)["sh"]["l"], *g);
+                assert_eq!(shape(f, g)["sh"]["l"], default_title(g));
                 for other in ["web", "app", "db", "cache", "log1", "log2", "lone"] {
                     let b = boxed(f, other);
                     if mine.contains(&other) {
@@ -2212,6 +2255,24 @@ mod tests {
 
     #[test]
     fn group_frames_is_opt_in_and_says_what_it_cannot_do() {
+        assert_eq!(default_title("data_stores"), "Data stores");
+        let two = json!([{"name":"x","group":"data_stores"},{"name":"y","group":"edge"}]);
+        let long = "Where every request comes in";
+        let call = json!({"nodes":two,"group_frames":true,"groups":{"edge":long}});
+        let l = layout(&call, "t", true).unwrap();
+        assert_eq!(shape(&l.frames, "data_stores")["sh"]["l"], "Data stores");
+        let edge = shape(&l.frames, "edge");
+        assert_eq!(edge["sh"]["l"], long);
+        assert_eq!(edge["sh"]["g"], json!(["edge"]));
+        let r = boxed(&l.frames, "edge");
+        assert!(
+            r[2] - r[0] >= title_width(long) - 1.0,
+            "room for the title: {r:?}"
+        );
+        for bad in [json!({"nope":"x"}), json!({"edge":""}), json!(["edge"])] {
+            let call = json!({"nodes":two,"groups":bad});
+            assert!(layout(&call, "t", true).err().unwrap().contains("groups"));
+        }
         let nodes = json!([{"name":"g","group":"g"},{"name":"b"}]);
         assert_eq!(frames(json!({"nodes":nodes})).len(), 2);
         let l = layout(
@@ -2237,7 +2298,7 @@ mod tests {
             "edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}),
         );
         assert_eq!(shape(&f, "a")["sh"]["g"], json!(["g1"]));
-        assert_eq!(shape(&f, "a")["sh"]["l"], "a");
+        assert_eq!(shape(&f, "a")["sh"]["l"], "A");
     }
 
     #[test]
