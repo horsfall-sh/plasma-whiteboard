@@ -35,6 +35,8 @@ struct Node {
     rr: Option<f64>,
     style: serde_json::Map<String, Value>,
     group: Option<String>,
+    /// A planned place (`x`, `y` on the node): it keeps it, whatever the layers say.
+    fixed: Option<(f64, f64)>,
     w: f64,
     h: f64,
     layer: usize,
@@ -210,7 +212,46 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             .sum();
         let rows = wrapped.max(lines);
         let h = (rows as f64 * LINE_H * fac.max(1.1) + pad * 1.4).max(MIN_H);
+        // optional plan: x and y together place the node, w and h size it
+        let num = |k: &str| -> Result<Option<f64>, String> {
+            match n.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_f64()
+                    .filter(|x| x.is_finite())
+                    .map(Some)
+                    .ok_or(format!("node {k}: a number in page units")),
+            }
+        };
+        let (px, py, pw, ph) = (num("x")?, num("y")?, num("w")?, num("h")?);
+        if px.is_some() != py.is_some() {
+            return Err("node x and y: give both or neither".into());
+        }
+        let w = match pw {
+            Some(v) if (0.02..=2.0).contains(&v) => v,
+            Some(_) => return Err("node w: 0.02 to 2.0 page units".into()),
+            None => w,
+        };
+        let h = match ph {
+            Some(v) if (0.02..=1.5).contains(&v) => v,
+            Some(_) => return Err("node h: 0.02 to 1.5 page units".into()),
+            None => h,
+        };
+        let fixed = match (px, py) {
+            (Some(x), Some(y)) => {
+                if !(-1.0..=2.0).contains(&x)
+                    || !(-0.5625..=1.125).contains(&y)
+                    || x + w > 2.0
+                    || y + h > 1.125
+                {
+                    return Err("node x, y, w, h: the box is off the board".into());
+                }
+                Some((x, y))
+            }
+            _ => None,
+        };
         nodes.push(Node {
+            fixed,
             name: name.to_string(),
             text,
             kind,
@@ -355,6 +396,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 }
             }
             pos += thick[li] + gap_layer;
+        }
+        for nd in nodes.iter_mut() {
+            if let Some((x, y)) = nd.fixed {
+                nd.x = x;
+                nd.y = y;
+            }
         }
         let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
             (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
@@ -621,6 +668,20 @@ mod tests {
                 "{fr}"
             );
         }
+    }
+
+    #[test]
+    fn a_planned_node_keeps_its_x_y_w_h_and_a_half_plan_is_refused() {
+        let f = frames(json!({"nodes":[
+            {"name":"a","x":0.1,"y":0.2,"w":0.3,"h":0.1},{"name":"b"}],
+            "edges":[{"from":"a","to":"b"}]}));
+        let p = shape(&f, "a")["pts"].as_array().unwrap().clone();
+        let v: Vec<f64> = p.iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!([v[0], v[1], v[3], v[4]], [0.1, 0.2, 0.4, 0.3]);
+        let bad = |v: Value| layout(&v, "t", true).err().unwrap();
+        assert!(bad(json!({"nodes":[{"name":"a","x":0.1}]})).contains("both"));
+        assert!(bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("off"));
+        assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("node w"));
     }
 
     #[test]
