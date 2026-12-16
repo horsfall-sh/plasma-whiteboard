@@ -1259,6 +1259,21 @@ impl Room {
         crate::lint::lint_with(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
     }
 
+    /// The one quality summary every mutating call returns: how many faults of each kind the
+    /// whole board has now (not capped like the fault list), the total, and the crossings.
+    pub fn quality_board(&self) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        crate::lint::quality(&items, self.lint_page_lines.load(Ordering::Relaxed))
+    }
+
     pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
         use serde_json::{json, Value};
         use std::hash::{Hash, Hasher};
@@ -1462,6 +1477,7 @@ impl Room {
         {
             said["crossings"] = serde_json::json!(n);
         }
+        said["quality"] = self.quality_board();
         Ok(said)
     }
 
