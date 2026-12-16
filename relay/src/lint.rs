@@ -284,13 +284,13 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
     let mut q = json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings});
     let advice = crate::readability::readability(items);
     if !advice.is_empty() {
-        q["readability"] = grouped(advice);
+        q["readability"] = grouped(items, advice);
     }
     q
 }
 
 /// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
-fn grouped(mut advice: Vec<Value>) -> Value {
+fn grouped(items: &[Value], mut advice: Vec<Value>) -> Value {
     let mut counts = serde_json::Map::new();
     for f in &advice {
         let k = f["lint"].as_str().unwrap_or("");
@@ -299,6 +299,7 @@ fn grouped(mut advice: Vec<Value>) -> Value {
     }
     let total = advice.len();
     advice.truncate(MAX_QUALITY_IDS);
+    let advice = crate::readability::checked(items, advice);
     json!({"total":total,"counts":counts,"faults":advice})
 }
 

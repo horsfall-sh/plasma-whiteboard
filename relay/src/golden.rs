@@ -465,3 +465,75 @@ fn golden_boards_get_no_advice_on_looks_or_grouping() {
     }
     assert!(said.is_empty(), "{said:#?}");
 }
+
+/// A-270 round 6, fixture 2: apply each printed advice op once, as printed. Its fault does not
+/// come back and no crossing is added.
+#[test]
+fn golden_printed_fixes_work_when_applied_once() {
+    let crossings = |v: &[Value]| {
+        lint::quality(v, true)["crossings"]
+            .as_u64()
+            .unwrap_or_default()
+    };
+    // a detour and two bends from sides the caller gave, then the golden boards
+    let mut boards = vec![
+        (
+            "pinned-detour",
+            json!({"nodes":[
+                {"name":"a","text":"a","x":0.0,"y":0.0,"w":0.2,"h":0.3},
+                {"name":"b","text":"b","x":0.34,"y":0.0,"w":0.2,"h":0.3}],
+                "edges":[{"from":"a","to":"b","from_side":"left","to_side":"right","route":"elbow"}]}),
+        ),
+        (
+            "pinned-bends",
+            json!({"nodes":[
+                {"name":"a","text":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+                {"name":"b","text":"b","x":0.5,"y":0.3,"w":0.2,"h":0.1}],
+                "edges":[{"from":"a","to":"b","from_side":"right","to_side":"left","route":"elbow"}]}),
+        ),
+    ];
+    boards.extend(fixtures());
+    for (name, args) in boards {
+        let items = settle(args).unwrap();
+        let q = lint::quality(&items, true);
+        let before = crossings(&items);
+        for f in q["readability"]["faults"].as_array().into_iter().flatten() {
+            let fix = f["fix"].as_str().unwrap_or_default();
+            let Some(at) = fix.find("{\"") else { continue };
+            if !matches!(
+                f["lint"].as_str(),
+                Some("detour" | "bends" | "crossing_angle")
+            ) {
+                continue;
+            }
+            let op: Value = serde_json::Deserializer::from_str(&fix[at..])
+                .into_iter()
+                .next()
+                .unwrap()
+                .unwrap();
+            let stored: Vec<Item> = items
+                .iter()
+                .map(|v| Item {
+                    id: v["id"].as_str().unwrap().into(),
+                    json: v.to_string(),
+                })
+                .collect();
+            let p = plan(&stored, &json!([op]), "w", &Last::default(), true)
+                .unwrap_or_else(|e| panic!("{name}: {f}: {e}"));
+            let mut after: Vec<Value> = items
+                .iter()
+                .filter(|v| !p.undo.iter().any(|u| v["id"] == *u))
+                .cloned()
+                .collect();
+            after.extend(p.frames);
+            assert!(crossings(&after) <= before, "{name}: {f} adds a crossing");
+            let again = crate::readability::readability(&after);
+            assert!(
+                !again
+                    .iter()
+                    .any(|g| g["lint"] == f["lint"] && g["id"] == f["id"]),
+                "{name}: {f} came back"
+            );
+        }
+    }
+}

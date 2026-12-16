@@ -1144,7 +1144,9 @@ mod tests {
                 .flatten()
             {
                 let fix = f["fix"].as_str().unwrap_or("");
-                let names_op = fix.contains("\"op\"") || f["lint"] == "label_style";
+                let names_op = fix.contains("\"op\"")
+                    || fix.ends_with("move the shapes")
+                    || f["lint"] == "label_style";
                 assert!(names_op, "{lint}: {f}");
             }
             assert!(advised(&said).contains(lint), "{lint}: {}", said["quality"]);
