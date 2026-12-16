@@ -2939,11 +2939,10 @@ mod bridge_tests {
             let v: Value = serde_json::from_str(&t).unwrap();
             assert!(v["lint"].is_array(), "{t}");
         }
-        // two boxes over each other: the fault stays listed after an edit that does not touch it
-        let over = json!({"ops":[
-            {"op":"add_shape","name":"p","x":0.1,"y":1.5,"w":0.3,"h":0.2},
-            {"op":"add_shape","name":"q","x":0.2,"y":1.55,"w":0.3,"h":0.2}]});
-        let (t, bad) = tool(&mut b, "wb_edit", over).await;
+        // a label nobody can see: the fault stays listed after an edit that does not touch it
+        let ghost = json!({"ops":[{"op":"add_shape","name":"p","x":0.1,"y":0.8,"w":0.3,"h":0.1,
+            "text":"ghost","style":{"text_color":"white"}}]});
+        let (t, bad) = tool(&mut b, "wb_edit", ghost).await;
         assert!(!bad, "{t}");
         let (t, bad) = tool(
             &mut b,
@@ -2953,12 +2952,14 @@ mod bridge_tests {
         .await;
         assert!(!bad, "{t}");
         let v: Value = serde_json::from_str(&t).unwrap();
-        let first = v["lint"].as_array().and_then(|l| l.first()).unwrap();
-        let kind = first["lint"].as_str().unwrap();
+        let kept = v["lint"]
+            .as_array()
+            .and_then(|l| l.iter().find(|f| f["lint"] == "text_invisible"))
+            .unwrap_or_else(|| panic!("{t}"));
         assert!(
-            v["quality"]["ids"][kind]
+            v["quality"]["ids"]["text_invisible"]
                 .as_array()
-                .is_some_and(|l| l.contains(&first["id"])),
+                .is_some_and(|l| l.contains(&kept["id"])),
             "{t}"
         );
     }
