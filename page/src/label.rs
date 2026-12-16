@@ -697,7 +697,11 @@ mod tests {
             ] {
                 let p = in_box(k, bb, &st(t), "#1f2937", 1000.0, &mut m).unwrap();
                 let [x0, y0, x1, y1] = p.bounds;
-                assert!(x0 >= a[0] - 1e-6 && x1 <= a[2] + 1e-6, "{k:?} {t}: x {x0}..{x1} vs {a:?}");
+                // a token wider than the room is never cut: it overflows and says so (70)
+                assert!(
+                    p.over || (x0 >= a[0] - 1e-6 && x1 <= a[2] + 1e-6),
+                    "{k:?} {t}: x {x0}..{x1} vs {a:?}"
+                );
                 assert!(y0 >= a[1] - 1e-6 && y1 <= a[3] + 1e-6, "{k:?} {t}: y {y0}..{y1} vs {a:?}");
                 // and the area is inside the box
                 assert!(a[0] >= bb[0] && a[2] <= bb[2] && a[1] >= bb[1] && a[3] <= bb[3]);
