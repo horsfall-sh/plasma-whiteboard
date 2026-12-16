@@ -807,6 +807,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         to_side: Option<u8>,
         /// Which side of its line the caller wants the label on, as a unit direction.
         label_side: Option<(&'static str, (f64, f64))>,
+        /// Which end of its line the caller wants the label by.
+        label_at: Option<End>,
     }
     let mut edges: Vec<Edge> = Vec::new();
     for e in edges_in {
@@ -866,6 +868,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 _ => return Err("label_side: above, below, left or right".into()),
             }),
         };
+        let label_at = match e.get("label_at").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(match v.as_str() {
+                Some("start") => End::First,
+                Some("end") => End::Last,
+                _ => return Err("label_at: start or end".into()),
+            }),
+        };
         edges.push(Edge {
             a,
             b,
@@ -876,6 +886,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             from_side,
             to_side,
             label_side,
+            label_at,
         });
     }
 
@@ -1017,6 +1028,23 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     + gap_node * (c.len().saturating_sub(1)) as f64
             };
             let longest = cols.iter().map(span).fold(0.0, f64::max);
+            // a labelled fan-out keeps room for each label on the arrow's own last run; the
+            // tighter steps drop it, so a diagram that fitted still fits
+            let room = |li: usize| -> f64 {
+                if !right || gap_layer < GAP_LAYER {
+                    return 0.0;
+                }
+                edges
+                    .iter()
+                    .filter(|e| {
+                        nodes[e.a].layer == li
+                            && nodes[e.b].layer == li + 1
+                            && edges.iter().filter(|o| o.a == e.a).count() > 1
+                    })
+                    .map(|e| 2.0 * label_room(&e.label))
+                    .fold(0.0, f64::max)
+            };
+            let after: Vec<f64> = (0..cols.len()).map(room).collect();
             let mut pos = 0.0;
             for (li, c) in cols.iter().enumerate() {
                 let mut off = (longest - span(c)) / 2.0;
@@ -1034,7 +1062,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                         off += w + gap_node;
                     }
                 }
-                pos += thick[li] + gap_layer;
+                pos += thick[li] + gap_layer.max(after[li]);
             }
             if group_frames {
                 place_framed(
@@ -1412,12 +1440,83 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let mut notes = notes_first;
     notes.extend(frame_notes);
     notes.extend(place_labels(&mut frames, &wanted));
+    // where along its line each label starts: the end the caller named, else for a fan-out the
+    // arrow's own last run when the label fits there, clear of the shared trunk
+    for (e, said) in edges.iter().zip(&mut said) {
+        let id = said["id"].clone();
+        let Some(f) = frames.iter_mut().find(|f| f["sh"]["rf"] == id) else {
+            continue;
+        };
+        if e.label.is_empty() {
+            continue;
+        }
+        let fan = e.label_side.is_none() && edges.iter().filter(|o| o.a == e.a).count() > 1;
+        let by_hand = ["lx", "ly", "ax", "ay", "lt"]
+            .iter()
+            .any(|k| f["sh"].get(*k).is_some());
+        let end = e.label_at.or((fan && !by_hand).then_some(End::Last));
+        let Some(end) = end else { continue };
+        let need = e.label_at.map_or(label_room(&e.label), |_| 0.0);
+        if let Some(t) = run_at(f, end, need) {
+            f["sh"]["lt"] = json!(r(t));
+        }
+    }
+    let boxes = crate::lint::label_boxes(&frames);
+    for said in &mut said {
+        if let Some(b) = said["id"].as_str().and_then(|id| boxes.get(id)) {
+            said["label_box"] = json!(b.map(r));
+        }
+    }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
         nodes: nodes.iter().map(|n| n.name.clone()).chain(framed).collect(),
         edges: said,
         notes,
+    })
+}
+
+/// An end of an arrow's line.
+#[derive(Clone, Copy)]
+enum End {
+    First,
+    Last,
+}
+
+/// The length of line a label needs to sit beside it: its width, at most the usual column, and
+/// some air.
+fn label_room(label: &str) -> f64 {
+    if label.is_empty() {
+        0.0
+    } else {
+        (label.chars().count() as f64 * CHAR_W).min(wb_page::label::EDGE_WIDTH) + 0.02
+    }
+}
+
+/// How far along its route (0 to 1) the middle of an arrow's first or last run lies, when
+/// that run is at least `need` long.
+fn run_at(f: &Value, end: End, need: f64) -> Option<f64> {
+    let at = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let mut route = vec![(at(&f["pts"][0]), at(&f["pts"][1]))];
+    if let Some(w) = f["sh"]["w"].as_array() {
+        route.extend(w.iter().map(|p| (at(&p[0]), at(&p[1]))));
+    }
+    route.push((at(&f["pts"][3]), at(&f["pts"][4])));
+    let runs: Vec<f64> = route
+        .windows(2)
+        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+        .collect();
+    let total: f64 = runs.iter().sum();
+    let run = match end {
+        End::First => *runs.first()?,
+        End::Last => *runs.last()?,
+    };
+    if total <= 0.0 || run < need {
+        return None;
+    }
+    Some(match end {
+        End::First => run / 2.0 / total,
+        End::Last => 1.0 - run / 2.0 / total,
     })
 }
 
@@ -1572,6 +1671,31 @@ mod tests {
             let v = json!({"nodes":[{"name":"a"},{"name":"b"}],"edges":bad});
             assert!(layout(&v, "t", true).is_err(), "{v}");
         }
+    }
+
+    #[test]
+    fn a_labelled_fan_out_and_label_at_put_labels_on_the_end_run_and_give_their_boxes() {
+        let d = layout(
+            &json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],
+                "edges":[{"from":"a","to":"b","name":"x","label":"reads rows"},
+                    {"from":"a","to":"c","name":"y","label":"writes","label_at":"start"}]}),
+            "t",
+            true,
+        )
+        .unwrap();
+        let t = |n: &str| {
+            let f = d.frames.iter().find(|f| f["sh"]["rf"] == n).unwrap();
+            f["sh"]["lt"].as_f64().unwrap()
+        };
+        assert!(t("x") > 0.5 && t("y") < 0.5, "{} {}", t("x"), t("y"));
+        assert!(d.edges.iter().all(|e| e["label_box"][2].as_f64().is_some()));
+        assert!(layout(
+            &json!({"nodes":[{"name":"a"},{"name":"b"}],
+                "edges":[{"from":"a","to":"b","label":"l","label_at":"mid"}]}),
+            "t",
+            true
+        )
+        .is_err());
     }
 
     #[test]
