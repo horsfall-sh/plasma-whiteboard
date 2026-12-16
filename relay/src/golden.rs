@@ -142,6 +142,10 @@ fn golden_boards_stay_under_their_lint_ceilings() {
             );
         }
         report.push_str(&format!("\n{name}: {}", counts(&items)));
+        for f in lint::lint_with(&items, usize::MAX, true) {
+            let t = f.to_string();
+            report.push_str(&format!("\n    {}", &t[..t.len().min(230)]));
+        }
     }
     // first run on the unfixed layout: the report is the record of the "before" counts
     assert!(report.is_empty(), "GOLDEN BEFORE{report}");
