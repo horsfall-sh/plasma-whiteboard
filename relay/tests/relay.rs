@@ -3427,6 +3427,79 @@ mod bridge_tests {
     }
 
     #[tokio::test]
+    async fn named_boards_are_snapshotted_diffed_restored_and_rendered_without_opening_them() {
+        let root = store_dir("namedboards");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("namedboards"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"one"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        tool(&mut b, "wb_create", json!({"name":"two"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        // R62: one call keeps every board; the open board stays two
+        let (t, bad) = tool(&mut b, "wb_snapshot", json!({"all":true,"name":"base"})).await;
+        assert!(!bad && t.contains("one: ") && t.contains("two: "), "{t}");
+        assert!(!t.contains("not kept"), "{t}");
+        let (t, bad) = tool(&mut b, "wb_snapshot", json!({"board":"one","name":"x1"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(
+            &mut b,
+            "wb_snapshot",
+            json!({"all":true,"board":"one","name":"y"}),
+        )
+        .await;
+        assert!(bad && t.contains("not both"), "{t}");
+        assert_eq!(b.open_name(), Some("two"));
+        // change board one (not open), then a restore of "base" on it, from the board two session
+        let (t, bad) = tool(&mut b, "wb_open", json!({"name":"one"})).await;
+        assert!(!bad, "{t}");
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        tool(&mut b, "wb_open", json!({"name":"two"})).await;
+        // R63: diff to 'live' sees what is not saved yet; one key kind (ids), names alongside
+        let (t, bad) = tool(
+            &mut b,
+            "wb_history",
+            json!({"board":"one","diff":{"from":"base","to":"live"}}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let h: Value = serde_json::from_str(&t).unwrap();
+        let ch = &h["diff"]["changes"];
+        assert_eq!(ch["counts"]["added"], 1, "{t}");
+        let id = ch["added"][0].as_str().unwrap();
+        assert_eq!(ch["names"][id], "later", "{t}");
+        // restore on a board that is not open; the open board is put back
+        let (t, bad) = tool(&mut b, "wb_restore", json!({"board":"one","id":"base"})).await;
+        assert!(!bad, "{t}");
+        assert_eq!(b.open_name(), Some("two"));
+        let (r, _) = tool(&mut b, "wb_open", json!({"name":"one"})).await;
+        assert!(r.contains("/b/"), "{r}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("Alpha") && !r.contains("later"), "{r}");
+        tool(&mut b, "wb_open", json!({"name":"two"})).await;
+        // render another board without opening it
+        let ans = render(&mut b, json!({"board":"one"})).await;
+        assert_eq!(ans["result"]["isError"], false, "{ans}");
+        assert_eq!(b.open_name(), Some("two"));
+        // R63: an automatic snapshot skipped as a duplicate is said so
+        let ans = b
+            .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wb_edit","arguments":{"ops":[{"op":"add_shape","name":"more","x":0.5,"y":0.3,"w":0.1,"h":0.1}]}}}))
+            .await
+            .unwrap();
+        let all = ans.to_string();
+        assert!(
+            all.contains("skipped") && all.contains("identical to snapshot"),
+            "{all}"
+        );
+        s.stop().await;
+    }
+
+    #[tokio::test]
     async fn history_says_who_for_page_and_claude_and_survives_a_restart() {
         let root = store_dir("whohist");
         let dirs = Dirs::prepare(&root).unwrap();

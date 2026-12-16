@@ -127,6 +127,16 @@ impl History {
         Ok(Some(meta))
     }
 
+    /// The number of the stored snapshot with exactly this content, if there is one.
+    pub fn same_as(&self, doc: &Value) -> Option<u64> {
+        let hash = content_hash(doc);
+        self.files()
+            .iter()
+            .rev()
+            .find(|f| f.1.ends_with(&format!("-{hash}")))
+            .map(|f| f.0)
+    }
+
     /// Remove the oldest automatic snapshots past [`KEEP_AUTO`].
     fn prune(&self) {
         let auto: Vec<PathBuf> = self
@@ -185,23 +195,32 @@ impl History {
     }
 }
 
-/// The item key an agent knows a stroke by: its name, else its stable reference, else its stroke id.
-fn key_of(s: &Value) -> String {
+/// The name an agent knows a stroke by: its shape name, else its stable reference.
+fn name_of(s: &Value) -> Option<String> {
     let sh: Option<Value> = s["sh"].as_str().and_then(|t| serde_json::from_str(t).ok());
-    sh.as_ref()
-        .and_then(|v| v.get("n").and_then(Value::as_str))
-        .or_else(|| {
-            sh.as_ref()
-                .and_then(|v| v.get("rf").and_then(Value::as_str))
-        })
-        .map(String::from)
-        .unwrap_or_else(|| s["id"].as_str().unwrap_or("").to_string())
+    sh.as_ref().and_then(|v| {
+        v.get("n")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("rf").and_then(Value::as_str))
+            .map(String::from)
+    })
 }
 
-/// What differs between two board documents, by item: `{added, removed, changed}` as the ids
-/// an agent knows, with the counts. `from` is the older one.
+/// The one key a diff uses for an item: its stroke id.
+fn key_of(s: &Value) -> String {
+    s["id"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| name_of(s))
+        .unwrap_or_default()
+}
+
+/// What differs between two board documents, by item: `{added, removed, changed}` as stroke ids
+/// (one kind of key everywhere), `names` giving the shape name or reference of each id listed,
+/// and the counts. `from` is the older one.
 pub fn diff(from: &Value, to: &Value) -> Value {
-    let index = |d: &Value| -> BTreeMap<String, String> {
+    type Index = BTreeMap<String, (String, Option<String>)>;
+    let index = |d: &Value| -> Index {
         d.get("strokes")
             .and_then(Value::as_array)
             .into_iter()
@@ -212,7 +231,7 @@ pub fn diff(from: &Value, to: &Value) -> Value {
                     "{}|{}|{}|{}|{}",
                     s["pts"], s["sh"], s["txt"], s["color"], s["width"]
                 );
-                (key_of(s), body)
+                (key_of(s), (body, name_of(s)))
             })
             .collect()
     };
@@ -221,13 +240,22 @@ pub fn diff(from: &Value, to: &Value) -> Value {
     let removed: Vec<&String> = a.keys().filter(|k| !b.contains_key(*k)).collect();
     let changed: Vec<&String> = b
         .iter()
-        .filter(|(k, v)| a.get(*k).is_some_and(|o| o != *v))
+        .filter(|(k, v)| a.get(*k).is_some_and(|o| o.0 != v.0))
         .map(|(k, _)| k)
         .collect();
     fn cap(v: &[&String]) -> Vec<String> {
         v.iter().take(100).map(|s| (*s).clone()).collect()
     }
+    let mut names = serde_json::Map::new();
+    for (list, side) in [(&added, &b), (&removed, &a), (&changed, &b)] {
+        for k in list.iter().take(100) {
+            if let Some(Some(n)) = side.get(*k).map(|x| x.1.clone()) {
+                names.insert((*k).clone(), json!(n));
+            }
+        }
+    }
     json!({"added":cap(&added),"removed":cap(&removed),"changed":cap(&changed),
+        "names":names,"key":"stroke id",
         "counts":{"added":added.len(),"removed":removed.len(),"changed":changed.len()}})
 }
 
@@ -237,7 +265,7 @@ mod tests {
 
     fn doc(items: &[(&str, &str)]) -> Value {
         json!({"format":"wb-board/1","layers":[],"strokes":items.iter().enumerate().map(|(i,(rf,pts))|
-            json!({"seq":i,"id":format!("s{i}"),"layer":1,"color":"#000000","width":0.003,
+            json!({"seq":i,"id":format!("id-{rf}"),"layer":1,"color":"#000000","width":0.003,
                 "pts":pts,"txt":null,"sh":format!("{{\"k\":\"rect\",\"n\":\"{rf}\",\"rf\":\"{rf}\"}}"),
                 "state":0,"sheet":0})).collect::<Vec<_>>()})
     }
@@ -330,9 +358,12 @@ mod tests {
         let a = doc(&[("one", "[0]"), ("two", "[1]"), ("three", "[2]")]);
         let b = doc(&[("one", "[0]"), ("two", "[9]"), ("four", "[3]")]);
         let d = diff(&a, &b);
-        assert_eq!(d["added"], json!(["four"]));
-        assert_eq!(d["removed"], json!(["three"]));
-        assert_eq!(d["changed"], json!(["two"]));
+        assert_eq!(d["added"], json!(["id-four"]));
+        assert_eq!(d["removed"], json!(["id-three"]));
+        assert_eq!(d["changed"], json!(["id-two"]));
+        // ids are the one key; the names ride alongside
+        assert_eq!(d["names"]["id-four"], "four");
+        assert_eq!(d["names"]["id-three"], "three");
         assert_eq!(d["counts"]["changed"], 1);
         assert_eq!(content_hash(&a), content_hash(&a.clone()));
         assert_ne!(content_hash(&a), content_hash(&b));

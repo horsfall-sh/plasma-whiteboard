@@ -97,7 +97,7 @@ impl Writer {
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two, wb_restore {id} brings one back as a new version on top. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
+3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME for any board without opening it; wb_snapshot {all: true, name} keeps every board in one call. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Facts to know before you lay anything out:\n\
@@ -569,6 +569,7 @@ pub async fn ensure_relay(d: &Dirs, exe: &Path) -> Result<Relay, String> {
 // ---------------------------------------------------------------------------------------------
 // The bridge
 
+#[derive(Clone)]
 struct Cur {
     name: String,
     edit: String,
@@ -621,10 +622,10 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_open","description":"Open a board you made before (by name). Always returns the link of the LIVE board; loads it from its saved file only if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_save","description":"Write the open board to its file under the data folder's boards/ now and return the absolute path. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"wb_render","description":"Look at the open board: render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also written to exports/NAME.png: file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
-        json!({"name":"wb_snapshot","description":"Keep the open board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"name":{"type":"string"}},"required":["name"]}}),
-        json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; to may be 'current' for the saved file) returns the items added, removed and changed between two versions. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; default the open board"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
-        json!({"name":"wb_restore","description":"Bring an earlier version of the open board back: id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content is put back on the live board in place, so nothing is lost. The live link does not change and open browser tabs update.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"id":{}},"required":["id"]}}),
+        json!({"name":"wb_render","description":"Look at a board (default the open one; board: NAME renders another without opening it): render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also written to exports/NAME.png: file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to render, default the open one; any named board works without opening it"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
+        json!({"name":"wb_snapshot","description":"Keep a board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. board: any board name, no wb_open needed; all: true snapshots every board in one call (one line per board). The state kept is the live board (unsaved changes included) when it is open or still on the relay, else the saved file. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to keep, default the open one. Any named board works without opening it: its live copy if the relay holds it, else its saved file"},"name":{"type":"string"},"all":{"type":"boolean","description":"true keeps every board under this name in one call (leave board out)"}},"required":["name"]}}),
+        json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; 'current' = the saved file on disk, 'live' = the board as it is on the relay now, unsaved changes included; to defaults to 'current') returns the items added, removed and changed between two versions, all as stroke ids (changes.names gives the shape name or reference of each id). board: any board name, default the open one. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board whose history to read, default the open one; no wb_open needed"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
+        json!({"name":"wb_restore","description":"Bring an earlier version of a board back (default the open one; board names another, no wb_open needed): id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content is put back on the live board in place, so nothing is lost. The live link does not change and open browser tabs update.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to restore, default the open one; any named board works, the open board is put back afterwards"},"id":{}},"required":["id"]}}),
         json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
@@ -1062,9 +1063,16 @@ impl Bridge {
 
     /// Keep the board as it stands before a change of Claude's: first what a person did on the
     /// page since Claude last left it (if anything), then the state Claude is about to change.
-    async fn snapshot_before(&mut self, name: &str, edit: &str, tool: &str, req: &Value) {
+    /// Says so when the snapshot was not stored because an earlier one holds the same content.
+    async fn snapshot_before(
+        &mut self,
+        name: &str,
+        edit: &str,
+        tool: &str,
+        req: &Value,
+    ) -> Option<String> {
         let Ok(doc) = self.local("/local/dump", &json!({"edit":edit})).await else {
-            return;
+            return None;
         };
         let call = Self::describe_call(tool, req);
         let hash = crate::history::content_hash(&doc);
@@ -1078,7 +1086,12 @@ impl Bridge {
         } else {
             ("claude", format!("before {call}"))
         };
-        let _ = h.take(&doc, who, &what, None, now_secs());
+        match h.take(&doc, who, &what, None, now_secs()) {
+            Ok(None) => h.same_as(&doc).map(|n| {
+                format!("automatic snapshot skipped: the board before this call is identical to snapshot {n}")
+            }),
+            _ => None,
+        }
     }
 
     /// The board a history tool means: the one named, else the open one.
@@ -1096,27 +1109,102 @@ impl Bridge {
         Ok(b.to_string())
     }
 
+    /// The board `name` as it stands: the open one or one the relay still holds, live; else its
+    /// saved file. Nothing is opened, signed in or switched.
+    async fn peek_doc(&mut self, name: &str) -> Result<Value, String> {
+        let edit = match &self.cur {
+            Some(c) if c.name == name => Some(c.edit.clone()),
+            _ => self.live_edit(name).await,
+        };
+        if let Some(edit) = edit {
+            return self.local("/local/dump", &json!({"edit":edit})).await;
+        }
+        let file = self.dirs.board_file(name);
+        let meta = std::fs::symlink_metadata(&file)
+            .map_err(|_| format!("no board named {name} (wb_boards lists them)"))?;
+        if !meta.is_file() || meta.len() > store::MAX_DOC as u64 {
+            return Err("that board file is not a plain file of a size a board can have".into());
+        }
+        let doc: Value = std::fs::read(&file)
+            .ok()
+            .and_then(|t| serde_json::from_slice(&t).ok())
+            .ok_or("the saved file is unreadable")?;
+        identity(&doc, name)?;
+        Ok(doc)
+    }
+
+    /// Make `name` the open board for one call (saving the one that was open first); give back
+    /// what was open so [`Bridge::leave`] can put it back. None: it was already the open one.
+    async fn enter(&mut self, name: &str) -> Result<Option<Cur>, String> {
+        if self.cur.as_ref().is_some_and(|c| c.name == name) {
+            return Ok(None);
+        }
+        if !local::valid_board_name(name) {
+            return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        let prev = self.cur.clone();
+        if prev.is_some() && self.read_only.is_none() {
+            let _ = self.save().await;
+        }
+        self.open(name).await?;
+        Ok(Some(prev.unwrap_or(Cur {
+            name: String::new(),
+            edit: String::new(),
+            secret: String::new(),
+        })))
+    }
+
+    /// Put back the board [`Bridge::enter`] set aside.
+    async fn leave(&mut self, prev: Option<Cur>) {
+        if let Some(p) = prev {
+            if p.name.is_empty() {
+                self.cur = None;
+                self.writer = None;
+                self.read_only = None;
+            } else {
+                let _ = self.sign_in(&p.name, p.edit).await;
+            }
+        }
+    }
+
     async fn snapshot_tool(&mut self, a: &Value) -> Result<String, String> {
-        let name = self.history_board(a)?;
         let label = a.get("name").and_then(Value::as_str).unwrap_or("");
         if !local::valid_board_name(label) {
             return Err("name: 1 to 40 letters, digits, - or _".into());
         }
-        let Some(c) = &self.cur else {
-            return Err("no board is open".into());
-        };
-        if c.name != name {
-            return Err(format!(
-                "the open board is {}: call wb_open {name} first",
-                c.name
+        let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+        if all {
+            if a.get("board")
+                .and_then(Value::as_str)
+                .is_some_and(|b| !b.is_empty())
+            {
+                return Err("give board or all: true, not both".into());
+            }
+            let names = self.dirs.board_names();
+            if names.is_empty() {
+                return Err("no boards yet".into());
+            }
+            let mut lines = Vec::new();
+            for n in names {
+                let r = self.snapshot_one(&n, label).await;
+                lines.push(match r {
+                    Ok(t) => format!("{n}: {t}"),
+                    Err(e) => format!("{n}: not kept: {e}"),
+                });
+            }
+            return Ok(format!(
+                "snapshot {label} of every board:\n{}",
+                lines.join("\n")
             ));
         }
-        let doc = self
-            .local("/local/dump", &json!({"edit":c.edit.clone()}))
-            .await?;
-        let m = self
-            .dirs
-            .history(&name)
+        let name = self.history_board(a)?;
+        self.snapshot_one(&name, label).await
+    }
+
+    async fn snapshot_one(&mut self, name: &str, label: &str) -> Result<String, String> {
+        let doc = self.peek_doc(name).await?;
+        let h = self.dirs.history(name);
+        let m = h
             .take(
                 &doc,
                 "claude",
@@ -1132,7 +1220,7 @@ impl Bridge {
         ))
     }
 
-    fn history_tool(&self, a: &Value) -> Result<String, String> {
+    async fn history_tool(&mut self, a: &Value) -> Result<String, String> {
         let name = self.history_board(a)?;
         let h = self.dirs.history(&name);
         let list = h.list();
@@ -1146,21 +1234,27 @@ impl Bridge {
                         .unwrap_or_else(|| v.to_string())
                 })
             };
-            let from = pick("from")
-                .ok_or("diff: give from and to (snapshot ids or names; to may be 'current')")?;
+            let from = pick("from").ok_or(
+                "diff: give from and to (snapshot ids or names; to may be 'current' or 'live')",
+            )?;
             let to = pick("to").unwrap_or_else(|| "current".into());
-            let doc_of = |w: &str| -> Result<Value, String> {
-                if w == "current" {
+            let mut docs = Vec::new();
+            for w in [&from, &to] {
+                docs.push(if w == "live" {
+                    // the board as it is on the relay now, unsaved changes included
+                    self.peek_doc(&name).await?
+                } else if w == "current" {
                     let f = self.dirs.board_file(&name);
                     let t = std::fs::read(&f)
                         .map_err(|_| "no saved file to compare with".to_string())?;
                     serde_json::from_slice(&t)
-                        .map_err(|_| "the saved file is unreadable".to_string())
+                        .map_err(|_| "the saved file is unreadable".to_string())?
                 } else {
-                    h.doc(w).map(|x| x.1)
-                }
-            };
-            out["diff"] = json!({"from":from,"to":to,"changes":crate::history::diff(&doc_of(&from)?, &doc_of(&to)?)});
+                    h.doc(w).map(|x| x.1)?
+                });
+            }
+            out["diff"] =
+                json!({"from":from,"to":to,"changes":crate::history::diff(&docs[0], &docs[1])});
         }
         Ok(out.to_string())
     }
@@ -1316,17 +1410,46 @@ impl Bridge {
                     .pointer("/params/arguments")
                     .cloned()
                     .unwrap_or(Value::Null);
-                done(self.history_tool(&a))
+                let r = self.history_tool(&a).await;
+                done(r)
             }
             Some("wb_restore") => {
                 let a = req
                     .pointer("/params/arguments")
                     .cloned()
                     .unwrap_or(Value::Null);
-                let r = self.restore_tool(&a).await;
+                let r = match self.history_board(&a) {
+                    Err(e) => Err(e),
+                    Ok(n) => match self.enter(&n).await {
+                        Err(e) => Err(e),
+                        Ok(prev) => {
+                            let r = self.restore_tool(&a).await;
+                            self.leave(prev).await;
+                            r
+                        }
+                    },
+                };
                 done(r)
             }
-            Some("wb_render") => self.render(id, req).await,
+            Some("wb_render") => {
+                let a = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let b = a.get("board").and_then(Value::as_str).unwrap_or("");
+                if b.is_empty() {
+                    self.render(id, req).await
+                } else {
+                    match self.enter(b).await {
+                        Err(e) => said(id, &e, true),
+                        Ok(prev) => {
+                            let r = self.render(id, req).await;
+                            self.leave(prev).await;
+                            r
+                        }
+                    }
+                }
+            }
             Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
                 self.forward(id, req, t).await
             }
@@ -1493,8 +1616,9 @@ impl Bridge {
         };
         let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
         let mutating = matches!(tool, "wb_diagram" | "wb_import" | "wb_edit");
+        let mut skipped = None;
         if mutating {
-            self.snapshot_before(&name, &edit, tool, req).await;
+            skipped = self.snapshot_before(&name, &edit, tool, req).await;
         }
         let mut res = match self.mcp(&secret, req).await {
             Ok(v) => v,
@@ -1510,6 +1634,9 @@ impl Bridge {
         }
         if res["result"]["isError"] == true || res.get("error").is_some() {
             return res;
+        }
+        if let (Some(note), Some(c)) = (skipped, res["result"]["content"].as_array_mut()) {
+            c.push(json!({"type":"text","text":note}));
         }
         match tool {
             "wb_diagram" | "wb_import" | "wb_edit" => {
