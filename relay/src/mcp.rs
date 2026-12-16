@@ -1146,6 +1146,7 @@ mod tests {
                 let fix = f["fix"].as_str().unwrap_or("");
                 let names_op = fix.contains("\"op\"")
                     || fix.ends_with("move the shapes")
+                    || fix.ends_with("then lint again")
                     || f["lint"] == "label_style";
                 assert!(names_op, "{lint}: {f}");
             }

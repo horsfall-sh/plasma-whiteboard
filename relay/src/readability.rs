@@ -23,7 +23,7 @@ const DETOUR: f64 = 1.5;
 /// The empty width or height (board px) a frame may keep before it counts as oversize.
 const SPARE: f64 = 200.0;
 /// The most fix ops one [`Trial`] tries (each is a whole edit).
-const MAX_TRIED: usize = 24;
+const MAX_TRIED: usize = 12;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
@@ -77,20 +77,23 @@ fn op_advice(lint: &str, id: &str, why: String, ops: Vec<Value>, after: &str) ->
     json!({"lint":lint,"id":id,"fix":fix,"_why":why,"_ops":ops})
 }
 
-/// Where arrow segments cross, on the whole board.
-fn crossing_count(items: &[Value]) -> usize {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
-    let scene = Scene::build(its.iter(), |_| false);
-    let lines = arrows(&its, &scene, &HashMap::new());
-    let mut n = 0;
-    for (x, a) in lines.iter().enumerate().take(MAX_PAIRS) {
-        for b in lines.iter().take(MAX_PAIRS).skip(x + 1) {
-            for p in a.route.windows(2) {
-                n += b.route.windows(2).filter(|q| crosses(p, q)).count();
-            }
-        }
-    }
-    n
+/// An id prefix no item on the board was made with, so ops applied one after another never
+/// give two items the same stroke id.
+pub(crate) fn nonce(items: &[Value], tag: char) -> String {
+    let next = items
+        .iter()
+        .filter_map(|v| {
+            v["id"]
+                .as_str()?
+                .strip_prefix(tag)?
+                .split_once('x')?
+                .0
+                .parse()
+                .ok()
+        })
+        .max()
+        .map_or(0, |n: u64| n + 1);
+    format!("{tag}{next}x")
 }
 
 /// The board as it would be after `op`, if the op changes anything.
@@ -104,7 +107,14 @@ pub(crate) fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
             })
         })
         .collect();
-    let p = crate::edit::plan(&stored, &json!([op]), "v", &Default::default(), true).ok()?;
+    let p = crate::edit::plan(
+        &stored,
+        &json!([op]),
+        &nonce(items, 'v'),
+        &Default::default(),
+        true,
+    )
+    .ok()?;
     let mut after: Vec<Value> = items
         .iter()
         .filter(|v| {
@@ -155,8 +165,9 @@ pub(crate) enum Tried {
 }
 
 /// Fix ops are tried on a copy of the board before they are printed, on the routes they really
-/// give. An op is kept only if its own fault is gone, no item has a fault it did not have and
-/// crossings do not rise. Kept ops stack, so pasting all of them in order does what was tried,
+/// give. An op is kept only if it clears its own fault (for `crossings`, lowers the count), no
+/// item gets a kind of fault it did not have, and neither the faults nor the crossings rise in
+/// total. Kept ops stack, so pasting all of them in order does what was tried,
 /// and no arrow is given two.
 pub(crate) struct Trial {
     board: Vec<Value>,
@@ -200,15 +211,21 @@ impl Trial {
             let now = self
                 .now
                 .get_or_insert_with(|| tally(&self.board, self.page_lines));
-            if !now.faults.contains_key(&fault) {
+            let crossing = fault.0 == "crossings";
+            let had = now.faults.get(&fault).copied().unwrap_or(0);
+            if had == 0 && !crossing {
                 return Tried::Later;
             }
             let then = tally(&after, self.page_lines);
-            let worse = then
-                .faults
-                .iter()
-                .any(|(k, n)| now.faults.get(k).is_none_or(|was| was < n));
-            if !then.faults.contains_key(&fault) && !worse && then.crossings <= now.crossings {
+            let worse = then.faults.keys().any(|k| !now.faults.contains_key(k))
+                || then.faults.values().sum::<usize>() > now.faults.values().sum::<usize>()
+                || then.crossings > now.crossings;
+            let cleared = if crossing {
+                then.crossings < now.crossings
+            } else {
+                then.faults.get(&fault).copied().unwrap_or(0) < had
+            };
+            if cleared && !worse {
                 self.used.extend(ids.iter().map(|i| i.to_string()));
                 self.board = after;
                 self.now = Some(then);

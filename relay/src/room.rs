@@ -3034,7 +3034,7 @@ mod tests {
             r##"{"k":"rect","n":"a","f":false,"fs":5}"##,
             r##"{"k":"rect","n":"a","f":false,"lw":0.4}"##,
             r##"{"k":"line","h":"end","lw":9}"##,
-            r##"{"k":"line","h":"end","a":{"n":"a","s":1,"t":0.5,"p":3},"b":{"n":"d","s":3,"t":0.5}}"##,
+            r##"{"k":"line","h":"end","a":{"n":"a","s":1,"t":0.5,"p":5},"b":{"n":"d","s":3,"t":0.5}}"##,
             r##"{"k":"rect","n":"a","f":false,"tc":"red"}"##,
             r##"{"k":"rect","n":"a","f":false,"ta":"x"}"##,
             r##"{"k":"rect","n":"a","f":false,"rr":0.9}"##,

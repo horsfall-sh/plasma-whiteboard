@@ -79,13 +79,32 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
 /// [`Trial`] accepted.
 pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let mut out = lint_with(items, max, page_lines);
-    try_jogs(&mut out, &mut Trial::new(items, page_lines));
+    try_ops(&mut out, &mut Trial::new(items, page_lines));
     out
 }
 
-fn try_jogs(faults: &mut [Value], trial: &mut Trial) {
-    for f in faults.iter_mut().filter(|f| f["lint"] == "jog") {
+/// The fault lines that carry an op, in the order printed: each op is tried on the board the
+/// ones before it leave. A `jog` prints its own ops; `crossings` gets the reroute of one arrow
+/// of a named pair.
+fn try_ops(faults: &mut [Value], trial: &mut Trial) {
+    for f in faults.iter_mut() {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
+        if f["lint"] == "crossings" {
+            let ops: Vec<Value> = f["pairs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.get(0))
+                .map(|a| json!({"op":"reroute","ids":[a]}))
+                .collect();
+            if let Tried::Fix(op) = trial.pick(&f["lint"], &f["id"], &ops) {
+                f["fix"] = Value::String(format!("{fix}: {op}"));
+            }
+            continue;
+        }
+        if f["lint"] != "jog" {
+            continue;
+        }
         let ops: Vec<(usize, Value)> = fix
             .match_indices("{\"op\"")
             .filter_map(|(at, _)| {
@@ -442,9 +461,9 @@ fn grouped(items: &[Value], all: &[Value], page_lines: bool, mut advice: Vec<Val
     }
     let total = advice.len();
     advice.truncate(MAX_QUALITY_IDS);
-    // the jog fixes come first: advice fixes are tried on the board they leave
+    // the fault lines' fixes come first: advice fixes are tried on the board they leave
     let mut trial = Trial::new(items, page_lines);
-    try_jogs(&mut all.to_vec(), &mut trial);
+    try_ops(&mut all.to_vec(), &mut trial);
     let advice = checked(&mut trial, advice);
     json!({"total":total,"counts":counts,"faults":advice})
 }

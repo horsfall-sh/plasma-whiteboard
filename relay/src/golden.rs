@@ -488,7 +488,8 @@ fn edited(items: &[Value], ops: &[Value]) -> Vec<Value> {
             json: v.to_string(),
         })
         .collect();
-    let p = match plan(&stored, &json!(ops), "w", &Last::default(), true) {
+    let w = crate::readability::nonce(items, 'w');
+    let p = match plan(&stored, &json!(ops), &w, &Last::default(), true) {
         Ok(p) => p,
         Err(e) if e.contains("nothing changed") => return items.to_vec(),
         Err(e) => panic!("{ops:?}: {e}"),
@@ -540,7 +541,8 @@ fn counted(items: &[Value]) -> (std::collections::HashMap<(String, String), usiz
     (n, crossings)
 }
 
-/// Pastes every printed fix once, in order. No step may add a crossing or a fault, no arrow is
+/// Pastes every printed fix once, in order. No step may add a crossing or a kind of fault on
+/// an item, or raise the faults in total; no arrow is
 /// given two fixes and no fixed line comes back. Returns the board and how many were pasted.
 fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
     use std::io::Write;
@@ -559,9 +561,11 @@ fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
         items = edited(&items, std::slice::from_ref(op));
         let (now, crossings) = counted(&items);
         assert!(crossings <= was_crossings, "{name}: {f} adds a crossing");
-        for (k, n) in &now {
-            assert!(was.get(k).is_some_and(|w| w >= n), "{name}: {f} adds {k:?}");
+        for k in now.keys() {
+            assert!(was.contains_key(k), "{name}: {f} adds {k:?}");
         }
+        let (all, before): (usize, usize) = (now.values().sum(), was.values().sum());
+        assert!(all <= before, "{name}: {f} raises the faults");
     }
     let left = read_faults(&items);
     for (f, _) in &offered {
