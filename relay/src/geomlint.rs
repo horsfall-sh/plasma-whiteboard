@@ -105,6 +105,30 @@ fn side_by_side(p: &[(f64, f64)], q: &[(f64, f64)]) -> Option<(f64, f64)> {
     (run > 0.0).then_some((run, off))
 }
 
+/// Two collinear segments that do not overlap but meet or nearly meet end to end: the stretch of
+/// empty line between them, `None` when they are not on one line (within a stroke) or overlap.
+fn end_to_end(p: &[(f64, f64)], q: &[(f64, f64)], touch: f64) -> Option<f64> {
+    let (d1, l1) = dir(p[0], p[1]);
+    let (d2, l2) = dir(q[0], q[1]);
+    if l1 <= 0.0 || l2 <= 0.0 || (d1.0 * d2.1 - d1.1 * d2.0).abs() > 0.02 {
+        return None;
+    }
+    let off = |pt: (f64, f64)| ((pt.0 - p[0].0) * -d1.1 + (pt.1 - p[0].1) * d1.0).abs();
+    if off(q[0]) >= touch || off(q[1]) >= touch {
+        return None;
+    }
+    let along = |pt: (f64, f64)| (pt.0 - p[0].0) * d1.0 + (pt.1 - p[0].1) * d1.1;
+    let (a, b) = (along(q[0]), along(q[1]));
+    let gap = if a.min(b) >= l1 - 1e-9 {
+        a.min(b) - l1
+    } else if a.max(b) <= 1e-9 {
+        -a.max(b)
+    } else {
+        return None;
+    };
+    Some(gap)
+}
+
 /// The ports the two arrows share, as the indexes (0 start, 1 end) of the ends that meet.
 fn shared_ports(a: &Arrow, b: &Arrow) -> Vec<(usize, usize)> {
     let mut v = Vec::new();
@@ -159,6 +183,23 @@ pub fn pair_lints(ar: &[Arrow]) -> Vec<Value> {
                         near = Some((run, off));
                     }
                 }
+            }
+            let mut joined: Option<f64> = None;
+            if ports.is_empty() && shared == 0.0 {
+                for p in a.route.windows(2) {
+                    for q in b.route.windows(2) {
+                        if let Some(g) = end_to_end(p, q, touch) {
+                            if g <= touch * 2.0 && joined.is_none_or(|j| g < j) {
+                                joined = Some(g);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(g) = joined {
+                out.push(json!({"lint":"junction","id":a.name,"with":b.name,
+                    "gap":(g * 10.0).round() / 10.0,
+                    "fix":"two arrows' runs meet end to end on one line and read as one path: give each its own channel (reroute spreads them), or move one"}));
             }
             if shared > 0.0 {
                 out.push(json!({"lint":"collinear_overlap","id":a.name,"with":b.name,
