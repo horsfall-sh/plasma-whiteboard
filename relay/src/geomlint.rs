@@ -37,6 +37,10 @@ const MIN_HUG: f64 = 20.0;
 const NEAR_LEVEL: f64 = 2.0;
 /// An elbow whose step between two parallel runs is no more than this (board px) is `near_level`.
 const NEAR_STEP: f64 = 6.0;
+/// A step of no more than this (board px) does not show at the render scale: no jog, no lint.
+const JOG_TOL: f64 = 2.0;
+/// The room an end without a head keeps from a corner, board px.
+const BARE_MARGIN: f64 = 8.0;
 /// sin of the least angle a run may meet a border at: 30 degrees.
 const SHALLOW: f64 = 0.5;
 
@@ -283,6 +287,110 @@ fn seg_rect_dist(p: (f64, f64), q: (f64, f64), r: &[f64; 4]) -> f64 {
     .fold(f64::MAX, f64::min)
 }
 
+/// For a two-turn elbow with parallel outer runs: if both ends can slide along their sides to one
+/// line that crosses no other shape, the step is a fault and this says the move that removes it.
+/// `level` is true when the outer runs are level (the step is in y).
+fn jog_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
+    let across = |p: (f64, f64)| if level { p.1 } else { p.0 };
+    let along = |p: (f64, f64)| if level { p.0 } else { p.1 };
+    let ends = [a.route[0], a.route[3]];
+    let mut span = [(0.0, 0.0); 2];
+    let mut boxes = [[0.0; 4]; 2];
+    for k in 0..2 {
+        let nd = scene.nodes.get(&a.ends[k]?.n)?;
+        let b = nd.bb.map(|v| v * BW);
+        let (lo, hi) = if level { (b[1], b[3]) } else { (b[0], b[2]) };
+        let flat = matches!(
+            nd.kind,
+            BoxKind::Rect | BoxKind::Cyl | BoxKind::Frame | BoxKind::Doc | BoxKind::Para
+        );
+        // a head needs its own length clear of a corner; a curved or slanted outline only
+        // takes an end near the middle of its side
+        let m = if !flat {
+            0.2 * (hi - lo)
+        } else if a.heads[k] {
+            a.hl
+        } else {
+            BARE_MARGIN
+        };
+        span[k] = (lo + m, hi - m);
+        boxes[k] = b;
+    }
+    let (lo, hi) = (span[0].0.max(span[1].0), span[0].1.min(span[1].1));
+    if hi < lo {
+        return None;
+    }
+    let (c0, c1) = (across(ends[0]), across(ends[1]));
+    // keep one end where it is if the other can come to it
+    let to = if (lo..=hi).contains(&c0) {
+        c0
+    } else if (lo..=hi).contains(&c1) {
+        c1
+    } else {
+        (lo + hi) / 2.0
+    };
+    let (p, q) = if level {
+        ((along(ends[0]), to), (along(ends[1]), to))
+    } else {
+        ((to, along(ends[0])), (to, along(ends[1])))
+    };
+    let own = [a.ends[0]?.n.as_str(), a.ends[1]?.n.as_str()];
+    let blocked = scene.nodes.iter().any(|(name, nd)| {
+        nd.kind != BoxKind::Frame
+            && !own.contains(&name.as_str())
+            && seg_meets_rect(p, q, &nd.bb.map(|v| v * BW))
+    });
+    if blocked {
+        return None;
+    }
+    // one repoint puts every end that is off the line onto it
+    let mut set = String::new();
+    let mut repoint = true;
+    let mut moved = Vec::new();
+    for k in 0..2 {
+        if (across(ends[k]) - to).abs() <= 0.5 {
+            continue;
+        }
+        let an = a.ends[k]?;
+        let b = boxes[k];
+        // t runs clockwise: top left to right, right top to bottom, bottom right to left,
+        // left bottom to top. It is a plain fraction only on a straight-edged box.
+        let straight = matches!(
+            scene.nodes.get(&an.n)?.kind,
+            BoxKind::Rect | BoxKind::Cyl | BoxKind::Frame
+        );
+        let (side, t) = match (an.s, level) {
+            (1, true) => ("right", (to - b[1]) / (b[3] - b[1])),
+            (3, true) => ("left", (b[3] - to) / (b[3] - b[1])),
+            (0, false) => ("top", (to - b[0]) / (b[2] - b[0])),
+            (2, false) => ("bottom", (b[2] - to) / (b[2] - b[0])),
+            _ => ("", 0.0),
+        };
+        repoint &= straight && !side.is_empty();
+        let end = ["from", "to"][k];
+        set.push_str(&format!(
+            ",\"{end}_side\":\"{side}\",\"{end}_t\":{:.2}",
+            t.clamp(0.0, 1.0)
+        ));
+        moved.push((an.n.clone(), (to - across(ends[k])) / BW));
+    }
+    let mut ways = Vec::new();
+    if repoint && !moved.is_empty() {
+        ways.push(format!("{{\"op\":\"repoint\",\"id\":\"{}\"{set}}}", a.name));
+    }
+    if let [(shape, by)] = moved.as_slice() {
+        let axis = if level { "dy" } else { "dx" };
+        ways.push(format!(
+            "{{\"op\":\"move\",\"id\":\"{shape}\",\"{axis}\":{by:.3}}}"
+        ));
+    }
+    Some(if ways.is_empty() {
+        "line the two ends up so the run is straight".into()
+    } else {
+        format!("make the run straight: {}", ways.join(" or "))
+    })
+}
+
 /// The final-run and corner lints.
 pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
     let mut out = Vec::new();
@@ -316,29 +424,15 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             let (s0, s1, s2) = (seg(0), seg(1), seg(2));
             let level = s0.1.abs() < 0.5 && s2.1.abs() < 0.5 && s1.0.abs() < 0.5;
             let plumb = s0.0.abs() < 0.5 && s2.0.abs() < 0.5 && s1.1.abs() < 0.5;
-            let boxes = [0, 1].map(|k| {
-                a.ends[k]
-                    .and_then(|an| scene.nodes.get(&an.n))
-                    .filter(|nd| nd.kind == BoxKind::Rect)
-                    .map(|nd| nd.bb.map(|v| v * BW))
-            });
-            // a small step between two parallel runs (2 to 6 px) reads as a slip, not a bend
             let step = if level { s1.1.abs() } else { s1.0.abs() };
             let mut jogged = false;
-            if let (true, [Some(x), Some(y)]) = (level || plumb, boxes) {
-                let (i0, i1) = if level { (1, 3) } else { (0, 2) };
-                // a straight run keeps a head length clear of each shape's corners, so the
-                // room that counts is the overlap of the two shapes' middles
-                let m = 0.032 * BW;
-                let room = x[i1].min(y[i1]) - x[i0].max(y[i0]) - 2.0 * m;
-                let jog = if level { s1.1.abs() } else { s1.0.abs() };
-                if jog > 0.5 && room > 0.01 * BW {
+            if (level || plumb) && step > JOG_TOL {
+                if let Some(fix) = jog_fix(a, scene, level) {
                     jogged = true;
-                    out.push(json!({"lint":"jog","id":a.name,"jog":jog.round(),
-                        "fix":"the ends overlap across the run: line the two shapes up (align or level_with) or repoint the free ends so the run is straight"}));
+                    out.push(json!({"lint":"jog","id":a.name,"jog":step.round(),"fix":fix}));
                 }
             }
-            if (level || plumb) && !jogged && step > 0.5 && step <= NEAR_STEP {
+            if (level || plumb) && !jogged && step > JOG_TOL && step <= NEAR_STEP {
                 out.push(json!({"lint":"near_level","id":a.name,"off":step.round(),
                     "fix":"an elbow with a step of a few pixels between its parallel runs: line the two ends up so the run is straight, or move one shape so the step is a real bend"}));
             }
@@ -740,19 +834,76 @@ mod tests {
         assert!(!has(&at(0.1), "near_level"));
     }
 
+    /// Item 89: every step an eye sees on this board is reported, and nothing else.
+    #[test]
+    fn a_board_of_visible_steps_reports_each_one_and_its_fix_removes_it() {
+        // (kind of the first box, how far below it the second sits, the second box's height)
+        let pairs = [
+            ("rect", 0.020, 0.10),
+            ("rect", 0.040, 0.10),
+            ("rect", 0.004, 0.10),
+            ("rect", 0.010, 0.06),
+            ("ellipse", 0.015, 0.10),
+            ("rect", 0.001, 0.10), // a 1 px step does not show
+            ("rect", 0.095, 0.04), // no shared room: a real bend
+        ];
+        let board = |fixed: &[(usize, String, f64)]| {
+            let mut its = Vec::new();
+            for (i, (kind, down, h)) in pairs.iter().enumerate() {
+                let y = -0.55 + 0.2 * i as f64;
+                let top = if i == 3 { 0.04 } else { 0.10 };
+                let (a, b, l) = (format!("a{i}"), format!("b{i}"), format!("l{i}"));
+                its.push(boxi(&a, kind, [0.0, y, 0.2, y + top]));
+                its.push(boxi(&b, "rect", [0.6, y + down, 0.8, y + down + h]));
+                let mut r = free(&l, 0.003, [0.2, y + 0.05, 0.6, y + 0.05], None);
+                r["sh"]["a"] = json!({"n":a,"s":1,"t":0.5});
+                r["sh"]["b"] = json!({"n":b,"s":3,"t":0.5});
+                r["sh"]["rt"] = json!("elbow");
+                for (at, end, t) in fixed {
+                    if *at == i {
+                        r["sh"][if end == "from" { "a" } else { "b" }]["t"] = json!(t);
+                    }
+                }
+                its.push(r);
+            }
+            lint(&its, 200)
+        };
+        let jogs = |f: &[Value]| -> Vec<Value> {
+            f.iter().filter(|v| v["lint"] == "jog").cloned().collect()
+        };
+        let f = board(&[]);
+        let found = jogs(&f);
+        assert_eq!(found.len(), 5, "{f:?}");
+        // apply each repoint the fix lines offer: the steps are gone
+        let mut fixed = Vec::new();
+        for (i, v) in found.iter().enumerate() {
+            let fix = v["fix"].as_str().unwrap();
+            let at = fix.find("{\"op\":\"repoint\"").unwrap();
+            let end = at + fix[at..].find('}').unwrap() + 1;
+            let op: Value = serde_json::from_str(&fix[at..end]).unwrap();
+            for end in ["from", "to"] {
+                if let Some(t) = op[format!("{end}_t")].as_f64() {
+                    fixed.push((i, end.to_string(), t));
+                }
+            }
+        }
+        let f = board(&fixed);
+        assert!(jogs(&f).is_empty(), "{f:?}");
+    }
+
     #[test]
     fn a_small_elbow_step_is_near_level() {
         // the boxes share only a few pixels of height, so there is no jog to name: a 4 px step
         // between the two parallel runs is near_level; a real bend is not
         let at = |by: f64| {
             let mut l = free("l", 0.003, [0.2, 0.298, 0.6, by + 0.002], None);
-            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
-            l["sh"]["b"] = json!({"n":"b","s":3,"t":0.5});
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.96});
+            l["sh"]["b"] = json!({"n":"b","s":3,"t":0.92});
             l["sh"]["rt"] = json!("elbow");
             lint(
                 &[
                     boxi("a", "rect", [0.0, 0.25, 0.2, 0.3]),
-                    boxi("b", "rect", [0.6, by - 0.05, 0.8, by + 0.005]),
+                    boxi("b", "rect", [0.6, by - 0.003, 0.8, by + 0.06]),
                     l,
                 ],
                 50,
