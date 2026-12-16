@@ -12,11 +12,11 @@ fn node(name: &str, text: &str, shape: &str) -> Value {
 }
 
 fn edge(from: &str, to: &str, label: &str, w: &str) -> Value {
-    let mut e = json!({"from":from,"to":to,"label":label});
+    let mut style = json!({"route":"elbow"});
     if w != "normal" {
-        e["stroke_width"] = json!(w);
+        style["stroke_width"] = json!(w);
     }
-    e
+    json!({"from":from,"to":to,"label":label,"style":style})
 }
 
 /// The board a diagram call draws, then every arrow rerouted once.
