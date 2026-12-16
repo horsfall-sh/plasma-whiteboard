@@ -33,6 +33,8 @@ const HUG_PAD: f64 = 4.0;
 const MIN_SHARED: f64 = 6.0;
 const MIN_PARALLEL: f64 = 0.03 * BW;
 const MIN_HUG: f64 = 20.0;
+/// A straight run under this many degrees off level or plumb is `near_level`.
+const NEAR_LEVEL: f64 = 2.0;
 /// sin of the least angle a run may meet a border at: 30 degrees.
 const SHALLOW: f64 = 0.5;
 
@@ -205,6 +207,19 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
         let n = a.route.len();
         if n < 2 {
             continue;
+        }
+        // a straight run that is almost level (or plumb): a few pixels off looks like a mistake
+        if n == 2 {
+            let (dx, dy) = (
+                (a.route[1].0 - a.route[0].0).abs(),
+                (a.route[1].1 - a.route[0].1).abs(),
+            );
+            let (long, off) = if dx >= dy { (dx, dy) } else { (dy, dx) };
+            if off > 0.5 && long > 0.0 && (off / long).atan().to_degrees() < NEAR_LEVEL {
+                out.push(json!({"lint":"near_level","id":a.name,
+                    "off":off.round(),
+                    "fix":"line the two ends up (same height or same column) so the run is straight"}));
+            }
         }
         for e in 0..2 {
             if !a.heads[e] {
@@ -531,6 +546,23 @@ mod tests {
         };
         let f = lint(&items(0.2), 50);
         assert!(has(&f, "border_hug"), "{f:?}");
+    }
+
+    #[test]
+    fn a_run_a_few_pixels_off_level_is_near_level_but_level_and_bent_are_not() {
+        let at = |dy: f64| {
+            lint(
+                &[
+                    boxi("a", "rect", [0.1, 0.2, 0.2, 0.4]),
+                    boxi("b", "rect", [0.6, 0.2, 0.7, 0.4]),
+                    free("l", 0.003, [0.2, 0.3, 0.6, 0.3 + dy], None),
+                ],
+                50,
+            )
+        };
+        assert!(has(&at(0.006), "near_level"), "{:?}", at(0.006));
+        assert!(!has(&at(0.0), "near_level"));
+        assert!(!has(&at(0.1), "near_level"));
     }
 
     #[test]
