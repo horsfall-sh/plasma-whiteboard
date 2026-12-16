@@ -913,7 +913,7 @@ mod tests {
         assert!(
             bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("past the page")
         );
-        assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("node w"));
+        assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("w 0.02 to 3.0"));
     }
 
     #[test]
