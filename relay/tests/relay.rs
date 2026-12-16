@@ -4058,3 +4058,61 @@ mod bridge_tests {
         s.stop().await;
     }
 }
+
+/// Round 6 item 1: opening a board on the local relay is immediate. The page's files, the socket
+/// and the join up to `ready` take under 300 ms, also while other connections sit idle, as a
+/// browser's spare ones do.
+#[tokio::test]
+async fn a_local_board_connects_at_once() {
+    let db = temp_db("fast-join");
+    let mut cfg = config(&db);
+    cfg.local_key = Some("k".repeat(32));
+    let s = start_with(cfg).await;
+    let port = s.addr.rsplit(':').next().unwrap().to_string();
+    let get = |method: &'static str, path: String| {
+        let addr = s.addr.clone();
+        let port = port.clone();
+        async move {
+            let mut c = TcpStream::connect(&addr).await.unwrap();
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            send_tolerant(&mut c, req.as_bytes()).await;
+            let mut buf = Vec::new();
+            read_tolerant(&mut c, &mut buf).await;
+            String::from_utf8_lossy(&buf).into_owned()
+        }
+    };
+    let made = get("POST", "/api/boards".into()).await;
+    let (_, body) = made.split_once("\r\n\r\n").unwrap();
+    let edit = serde_json::from_str::<Value>(body).unwrap()["edit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut idle = Vec::new();
+    for _ in 0..6 {
+        idle.push(TcpStream::connect(&s.addr).await.unwrap());
+    }
+    // twice: the first join loads the board, the second is a reload of the page
+    for round in ["first", "reload"] {
+        let from = std::time::Instant::now();
+        for path in [
+            format!("/b/{edit}"),
+            "/boot.js".into(),
+            "/page.js".into(),
+            "/page_bg.wasm".into(),
+            "/app.css".into(),
+        ] {
+            let res = get("GET", path).await;
+            assert!(res.starts_with("HTTP/1.1 200"), "{:.80}", res);
+        }
+        let (c, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+        let took = from.elapsed();
+        eprintln!("local board {round} load and join: {took:?}");
+        assert!(took < Duration::from_millis(300), "{round}: {took:?}");
+        drop(c);
+    }
+    drop(idle);
+    s.stop().await;
+}
