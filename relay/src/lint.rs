@@ -256,7 +256,9 @@ fn line_lints(
     let geo = crate::geomlint::arrows(its, scene, names);
     out.extend(crate::geomlint::pair_lints(&geo));
     if count > 0 {
-        out.push(json!({"lint":"crossings","count":count,"pairs":pairs}));
+        let named: Vec<String> = pairs.iter().map(|(a, b)| format!("{a} x {b}")).collect();
+        out.push(json!({"lint":"crossings","count":count,"pairs":pairs,
+            "fix":format!("a fault: these arrows cross ({}); move a shape or repoint an end", named.join(", "))}));
     }
     out
 }
