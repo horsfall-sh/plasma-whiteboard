@@ -476,6 +476,42 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 }
             }
         }
+        "fit_frame" => {
+            only_keys(o, op, &["id", "members", "pad", "title_pad"])?;
+            let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
+            if kind(&c.es[f].v) != Some("frame") {
+                return Err("fit_frame: id must be a frame".into());
+            }
+            let pad = num(o, "pad")?.unwrap_or(0.02);
+            let title = num(o, "title_pad")?.unwrap_or(0.04);
+            if !(0.0..=0.5).contains(&pad) || !(0.0..=0.5).contains(&title) {
+                return Err("pad, title_pad: 0 to 0.5 (page units)".into());
+            }
+            let names: Vec<&str> = match o.get("members").and_then(Value::as_array) {
+                Some(a) if !a.is_empty() && a.len() <= 50 => {
+                    a.iter().filter_map(Value::as_str).collect()
+                }
+                _ => return Err("members: give 1 to 50 shape names or ids".into()),
+            };
+            let mut u: Option<(f64, f64, f64, f64)> = None;
+            for n in &names {
+                let m = c.shape(n)?;
+                if m == f {
+                    return Err("members: a frame cannot contain itself".into());
+                }
+                let b = bbox(&c.es[m].v).ok_or("members: a shape without a box")?;
+                u = Some(match u {
+                    None => b,
+                    Some(a) => (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+                });
+            }
+            let (x0, y0, x1, y1) = u.ok_or("members: none")?;
+            let (nx0, ny0, nx1, ny1) = (x0 - pad, y0 - pad - title, x1 + pad, y1 + pad);
+            if nx0 < -1.0 || nx1 > 2.0 || ny0 < -0.5625 || ny1 > 1.125 {
+                return Err("fit_frame: the frame would pass the page (x -1..2, y -0.5625..1.125)".into());
+            }
+            set_pts(c.edit(f), &[nx0, ny0, 0.5, nx1, ny1, 0.5]);
+        }
         "add_shape" => {
             only_keys(
                 o,
@@ -2706,6 +2742,34 @@ mod tests {
             .find(|f| f["lint"] == "crossings")
             .and_then(|f| f["count"].as_u64())
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn fit_frame_wraps_its_members_with_a_title_band() {
+        let mut b = four_boxes();
+        b.go(json!([
+            {"op":"add_shape","name":"fr","kind":"frame","x":0.0,"y":0.0,"w":0.1,"h":0.1,"text":"tier"},
+            {"op":"fit_frame","id":"fr","members":["a","b"],"pad":0.02,"title_pad":0.05}]))
+            .unwrap();
+        let f = b
+            .all()
+            .into_iter()
+            .find(|v| node(v) == Some("fr"))
+            .expect("frame");
+        let (x0, y0, x1, y1) = bbox(&f).unwrap();
+        assert!(
+            (x0 - 0.03).abs() < 1e-3 && (x1 - 0.64).abs() < 1e-3,
+            "{x0} {x1}"
+        );
+        assert!(
+            (y0 - 0.03).abs() < 1e-3 && (y1 - 0.38 - 0.0).abs() < 0.021,
+            "{y0} {y1}"
+        );
+        let e = b
+            .go(json!([{"op":"fit_frame","id":"a","members":["b"]}]))
+            .err()
+            .expect("refused");
+        assert!(e.contains("frame"), "{e}");
     }
 
     #[test]
