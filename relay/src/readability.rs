@@ -21,6 +21,8 @@ const MIN_ANGLE: f64 = 60.0;
 /// A route this much longer than the straight line between its ends is a detour.
 const DETOUR: f64 = 1.5;
 /// The most fix ops `checked` tries on a copy of the board in one call (each is a whole edit).
+/// The empty width or height (board px) a frame may keep before it counts as oversize.
+const SPARE: f64 = 200.0;
 const MAX_TRIED: usize = 16;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
@@ -442,6 +444,40 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
                 format!(
                     "{} shapes in one frame: split it into frames of about 4 to {MAX_IN_FRAME}: {{\"op\":\"add_shape\",\"name\":\"part-2\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"part-2\",\"members\":[some of its shapes]}}",
                     k.len()
+                ),
+            ));
+        }
+    }
+    // a frame far bigger than what it holds reads as empty space
+    for (f, k) in &kids {
+        let (first, rest) = (&boxes[k[0]].r, &k[1..]);
+        let c = rest.iter().fold(*first, |c, &i| {
+            let r = &boxes[i].r;
+            [
+                c[0].min(r[0]),
+                c[1].min(r[1]),
+                c[2].max(r[2]),
+                c[3].max(r[3]),
+            ]
+        });
+        let r = &boxes[*f].r;
+        let loose = |i: usize| {
+            let (all, held) = (r[i + 2] - r[i], c[i + 2] - c[i]);
+            all > 2.0 * held && all - held > SPARE
+        };
+        if loose(0) || loose(1) {
+            let members: Vec<String> = k
+                .iter()
+                .take(50)
+                .map(|&i| format!("\"{}\"", boxes[i].id))
+                .collect();
+            let id = &boxes[*f].id;
+            out.push(advice(
+                "frame_size",
+                id,
+                format!(
+                    "over twice the size of what it holds: {{\"op\":\"fit_frame\",\"id\":\"{id}\",\"members\":[{}]}}",
+                    members.join(",")
                 ),
             ));
         }

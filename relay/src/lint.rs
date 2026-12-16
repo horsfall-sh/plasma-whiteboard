@@ -7,6 +7,8 @@
 //! - `label_overflow`: one word of a label is wider than its room (kept whole, so it runs over).
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
+//! - `text_small`: a label shrunk under a readable size.
+//!   `label_overlap` also counts free text, frame titles and shapes' own text.
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
 //! - `parallel_segments`: two arrows that run side by side closer than a lane gap for a good
 //!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
@@ -25,6 +27,9 @@ use wb_page::proto::Item;
 use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
+
+/// A label under this size (board px at 1000 px wide) cannot be read.
+const MIN_TEXT: f64 = 10.0;
 
 /// Where each arrow's label sits, as the scene places it, in page units (three decimals) as
 /// `[x0, y0, x1, y1]`, keyed by the id an agent knows the arrow by.
@@ -57,6 +62,31 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let named = |it: &Item| it.st.rf.clone().unwrap_or_else(|| it.id.clone());
     let names: std::collections::HashMap<String, String> =
         its.iter().map(|i| (i.id.clone(), named(i))).collect();
+    // the text an arrow's label must not sit on: free text, frame titles, shapes' own labels;
+    // and every frame's outline, named or not
+    let mut texts: Vec<([f64; 4], String, String)> = Vec::new();
+    let mut outlines: Vec<([f64; 4], String)> = Vec::new();
+    for it in &its {
+        let id = named(it);
+        if let Some(t) = &it.txt {
+            let b = wb_page::geom::bbox(&it.pts, it.w, Some(t), wb_page::label::approx_width);
+            texts.push((b.map(|v| v * BW), format!("text {id}"), id.clone()));
+        }
+        let Some(Shape::Box { kind, n, .. }) = &it.sh else {
+            continue;
+        };
+        let name = if n.is_empty() { id } else { n.clone() };
+        let frame = *kind == BoxKind::Frame;
+        if frame {
+            if let Some(b) = wb_page::shape::norm_box(&it.pts) {
+                outlines.push((b.map(|v| v * BW), name.clone()));
+            }
+        }
+        if let Some(t) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
+            let what = if frame { "title" } else { "shape" };
+            texts.push((t.bounds, format!("{what} {name}"), name));
+        }
+    }
     for it in &its {
         let Some(sh) = it.sh.as_ref() else { continue };
         let id = named(it);
@@ -68,10 +98,30 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                 out.push(json!({"lint":"label_overflow","id":id,"label":it.st.l,
                     "fix":"a word is wider than the room: shorten it, widen the shape, or lower label_max_width's pressure"}));
             }
-            if !p.overlaps.is_empty() {
+            let mut on = p.overlaps.clone();
+            if matches!(sh, Shape::Line { .. }) {
+                let b = p.bounds;
+                let meets = |r: &[f64; 4]| b[0] < r[2] && r[0] < b[2] && b[1] < r[3] && r[1] < b[3];
+                for (r, what, _) in &texts {
+                    if meets(r) && !on.contains(what) {
+                        on.push(what.clone());
+                    }
+                }
+                for (r, name) in &outlines {
+                    let inside = b[0] >= r[0] && b[1] >= r[1] && b[2] <= r[2] && b[3] <= r[3];
+                    let what = format!("frame border {name}");
+                    if meets(r) && !inside && !on.contains(&what) {
+                        on.push(what);
+                    }
+                }
+            }
+            if p.size < MIN_TEXT {
+                out.push(json!({"lint":"text_small","id":id,"size":p.size.round(),
+                    "fix":"too small to read: widen the room or shorten the label"}));
+            }
+            if !on.is_empty() {
                 // lines are named by the id an agent knows them by
-                let with: Vec<String> = p
-                    .overlaps
+                let with: Vec<String> = on
                     .iter()
                     .map(|w| match w.strip_prefix("line ") {
                         Some(l) => format!("line {}", names.get(l).map_or(l, String::as_str)),
