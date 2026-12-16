@@ -528,6 +528,26 @@ fn group_of(o: &Value) -> Result<Option<Option<String>>, String> {
     }
 }
 
+/// An `add_shape` of a frame with no x and y whose box a later `fit_frame` of the same call
+/// gives: it gets a stand-in corner, so the caller need not make one up.
+fn fitted_later(o: &Value, later: &[Value]) -> Option<Value> {
+    let is = |o: &Value, k: &str, v: &str| o.get(k).and_then(Value::as_str) == Some(v);
+    let name = o.get("name").and_then(Value::as_str)?;
+    let boxless = is(o, "op", "add_shape")
+        && is(o, "kind", "frame")
+        && o.get("x").is_none()
+        && o.get("y").is_none()
+        && later
+            .iter()
+            .any(|l| is(l, "op", "fit_frame") && is(l, "id", name));
+    boxless.then(|| {
+        let mut f = o.clone();
+        f["x"] = json!(0.0);
+        f["y"] = json!(0.0);
+        f
+    })
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
@@ -577,10 +597,19 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             }
             let (x0, y0, x1, y1) = u.ok_or("members: none")?;
             let (nx0, ny0, nx1, ny1) = (x0 - pad, y0 - pad - title, x1 + pad, y1 + pad);
-            if nx0 < -1.0 || nx1 > 2.0 || ny0 < -0.5625 || ny1 > 1.125 {
-                return Err("fit_frame: the frame would pass the page (x -1..2, y -0.5625..1.125)".into());
-            }
-            set_pts(c.edit(f), &[nx0, ny0, 0.5, nx1, ny1, 0.5]);
+            // air or a title band that would pass the page stops at its edge; the members are on
+            // the page, so they stay inside
+            set_pts(
+                c.edit(f),
+                &[
+                    nx0.max(-1.0),
+                    ny0.max(-0.5625),
+                    0.5,
+                    nx1.min(2.0),
+                    ny1.min(1.125),
+                    0.5,
+                ],
+            );
         }
         "add_shape" => {
             only_keys(
@@ -1850,7 +1879,9 @@ pub fn plan(
     // an `undo` first, then any further ops of the same call on what is left
     for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
         let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
-        one(&mut c, o).map_err(|e| format!("op {} ({name}): {e}", n + 1))?;
+        let filled = fitted_later(o, &ops[n + 1..]);
+        one(&mut c, filled.as_ref().unwrap_or(o))
+            .map_err(|e| format!("op {} ({name}): {e}", n + 1))?;
     }
     if ops.len() > usize::from(undoing) {
         reroute(&mut c);
@@ -3016,6 +3047,18 @@ mod tests {
             .find(|f| f["lint"] == "crossings")
             .and_then(|f| f["count"].as_u64())
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_frame_fitted_later_needs_no_box_and_stops_at_the_page_edge() {
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":-0.99,"y":-0.55},
+            {"op":"add_shape","name":"fr","kind":"frame","text":"F"},
+            {"op":"fit_frame","id":"fr","members":["a"],"pad":0.05}]))
+            .unwrap();
+        let alone = json!([{"op":"add_shape","name":"g","kind":"frame"}]);
+        assert!(b.go(alone).is_err());
     }
 
     #[test]
