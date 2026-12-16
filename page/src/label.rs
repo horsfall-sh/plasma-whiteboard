@@ -164,6 +164,32 @@ pub fn area(kind: BoxKind, bb: [f64; 4]) -> [f64; 4] {
     ]
 }
 
+/// The words of `para`, with a number kept to its unit ("12 ms") and a short bracketed word
+/// ("(ms)") to the word before it, so a wrap never splits them.
+fn glue(para: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in para.split_whitespace() {
+        let unit = w.chars().count() <= 4
+            && w.chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '%')
+            && w.chars().all(|c| c.is_alphabetic() || c == '%' || c == '/');
+        let short_bracket =
+            w.chars().count() <= 5 && w.starts_with('(') && w.ends_with(')') && w.len() > 2;
+        let after_number = out
+            .last()
+            .is_some_and(|p| p.chars().last().is_some_and(|c| c.is_ascii_digit()));
+        match out.last_mut() {
+            Some(p) if (unit && after_number) || short_bracket => {
+                p.push(' ');
+                p.push_str(w);
+            }
+            _ => out.push(w.to_string()),
+        }
+    }
+    out
+}
+
 /// Words of `text` broken into lines no wider than `max_w` (px) at `size` px. A word wider
 /// than a line is broken between letters. Paragraphs (newlines) stay apart.
 fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Vec<(String, f64)> {
@@ -179,7 +205,8 @@ fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Ve
             }
         };
         let mut any = false;
-        for word in para.split_whitespace() {
+        for word in glue(para) {
+            let word = word.as_str();
             any = true;
             let ww = m(word) * size / 100.0;
             if ww > max_w {
@@ -675,6 +702,18 @@ mod tests {
             p.lines[0].2
         );
         assert_eq!(p.align, Align::Center);
+    }
+
+    #[test]
+    fn a_number_stays_with_its_unit_and_a_short_bracket_with_its_word() {
+        assert_eq!(glue("takes 12 ms (ms) now"), ["takes", "12 ms (ms)", "now"]);
+        assert_eq!(glue("a 5 %"), ["a", "5 %"]);
+        assert_eq!(glue("wait for ms"), ["wait", "for", "ms"]);
+        let mut m = |s: &str| s.chars().count() as f64 * 10.0;
+        // each char 1 px wide at size 10: a line holds 7 chars; "12 ms" never splits
+        let lines = wrap("abcd 12 ms", 10.0, 7.0, &mut m);
+        let text: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(text, ["abcd", "12 ms"]);
     }
 
     #[test]
