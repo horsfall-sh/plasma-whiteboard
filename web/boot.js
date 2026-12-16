@@ -1,7 +1,13 @@
 import init, { start, history_row, history_diff } from './page.js';
 // something to look at from the first moment until the board is ready (app.css takes it away)
 document.getElementById('loading').hidden = false;
-init().then(start, () => { document.getElementById('needsWasm').hidden = false; });
+// where a cold load's time goes, beside the page's own "join:" lines
+const loaded = () => {
+  const at = (n) => Math.round((performance.getEntriesByType('resource').find((e) => e.name.endsWith(n)) || {}).responseEnd || 0);
+  const nav = performance.getEntriesByType('navigation')[0];
+  console.log(`join: html ${Math.round(nav ? nav.responseEnd : 0)} ms, page.js ${at('/page.js')} ms, wasm fetched ${at('/page_bg.wasm')} ms, compiled ${Math.round(performance.now())} ms`);
+};
+init().then(() => { loaded(); start(); }, () => { document.getElementById('needsWasm').hidden = false; });
 
 // The board owner's Agent access menu. The relay sends {"t":"adm"} to the owner alone; every
 // other frame here is an answer to one this menu asked for, and the relay refuses them all from

@@ -114,8 +114,21 @@ struct Asset {
     route: &'static str,
     file: &'static str,
     mime: &'static str,
-    body: &'static [u8],
+    body: axum::body::Bytes,
     etag: String,
+}
+
+/// The files served under `/v/<version>/` to be kept for a year: the version names their
+/// bytes, so a new build has new URLs. `index.html` is asked about on every load and points there.
+const HASHED: [&str; 4] = ["boot.js", "page.js", "page_bg.wasm", "app.css"];
+
+fn version(assets: &[Asset]) -> String {
+    let tags: String = assets
+        .iter()
+        .filter(|a| HASHED.contains(&a.file))
+        .map(|a| a.etag.as_str())
+        .collect();
+    etag(tags.as_bytes()).trim_matches('"').to_string()
 }
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
@@ -171,15 +184,26 @@ fn assets() -> Vec<Asset> {
             include_bytes!("../../LICENSE"),
         ),
     ];
-    raw.into_iter()
+    let mut all: Vec<Asset> = raw
+        .into_iter()
         .map(|(route, file, mime, body)| Asset {
             route,
             file,
             mime,
-            body,
+            body: axum::body::Bytes::from_static(body),
             etag: etag(body),
         })
-        .collect()
+        .collect();
+    let ver = version(&all);
+    if let Some(page) = all.iter_mut().find(|a| a.route == "/") {
+        let mut html = String::from_utf8_lossy(&page.body).into_owned();
+        for f in HASHED {
+            html = html.replace(&format!("=\"/{f}\""), &format!("=\"/v/{ver}/{f}\""));
+        }
+        page.etag = etag(html.as_bytes());
+        page.body = html.into();
+    }
+    all
 }
 
 fn etag(body: &[u8]) -> String {
@@ -244,7 +268,7 @@ async fn serve_asset(app: &App, route: &str, headers: &HeaderMap) -> Response {
     let body = if app.cfg.web_dir.is_some() {
         Body::from(body)
     } else {
-        Body::from(a.body)
+        Body::from(a.body.clone())
     };
     let mut res = Response::new(body);
     let h = res.headers_mut();
@@ -1484,6 +1508,23 @@ pub async fn serve(
     ) -> Response {
         serve_asset(&app, uri.path(), &headers).await
     }
+    async fn hashed(
+        State(app): State<Arc<App>>,
+        axum::extract::Path((ver, name)): axum::extract::Path<(String, String)>,
+        headers: HeaderMap,
+    ) -> Response {
+        // files read from a directory change under a running relay: never keep those
+        let known = app.cfg.web_dir.is_none() && ver == version(&app.assets);
+        if !known || !HASHED.contains(&name.as_str()) {
+            return plain(StatusCode::NOT_FOUND, "not found");
+        }
+        let mut res = serve_asset(&app, &format!("/{name}"), &headers).await;
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+        res
+    }
     async fn fallback(method: Method) -> Response {
         if method == Method::GET {
             plain(StatusCode::NOT_FOUND, "not found")
@@ -1495,6 +1536,7 @@ pub async fn serve(
     let router = Router::new()
         .route("/", get(page))
         .route("/b/{key}", get(page))
+        .route("/v/{ver}/{name}", get(hashed))
         .route("/boot.js", get(file))
         .route("/page.js", get(file))
         .route("/page_bg.wasm", get(file))
@@ -1591,6 +1633,8 @@ mod about_tests {
         let board = board.split("<div id=\"bar\"").next().unwrap();
         assert!(!board.contains("about"));
         assert!(!html.contains("<script>"));
+        // style-src is 'self': a style attribute is refused and logged on every load
+        assert!(!html.contains("style="));
     }
 
     #[test]

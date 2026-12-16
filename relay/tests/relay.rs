@@ -331,6 +331,33 @@ async fn page_and_headers() {
 }
 
 #[tokio::test]
+async fn the_page_files_are_preloaded_and_kept_under_their_version() {
+    let s = start(&temp_db("hashed")).await;
+    let (_, head, html) = http(&s.addr, "GET", "/").await;
+    assert!(head.contains("cache-control: no-cache"), "{head}");
+    let at = html.find("href=\"/v/").expect("versioned stylesheet") + "href=\"/v/".len();
+    let ver = html[at..].split('/').next().unwrap().to_string();
+    for tag in [
+        format!("<link rel=\"stylesheet\" href=\"/v/{ver}/app.css\">"),
+        format!("<link rel=\"modulepreload\" href=\"/v/{ver}/page.js\">"),
+        format!("<link rel=\"preload\" href=\"/v/{ver}/page_bg.wasm\" as=\"fetch\""),
+        format!("src=\"/v/{ver}/boot.js\""),
+    ] {
+        assert!(html.contains(&tag), "{tag}");
+    }
+    for file in ["boot.js", "page.js", "page_bg.wasm", "app.css"] {
+        let (status, head, _) = http(&s.addr, "GET", &format!("/v/{ver}/{file}")).await;
+        assert_eq!(status, 200, "{file}");
+        assert!(head.contains("max-age=31536000, immutable"), "{head}");
+        let old = http(&s.addr, "GET", &format!("/v/0000000000000000/{file}")).await;
+        assert_eq!(old.0, 404, "{file}");
+    }
+    let other = http(&s.addr, "GET", &format!("/v/{ver}/LICENSE")).await;
+    assert_eq!(other.0, 404);
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn board_creation_is_rate_limited() {
     let s = start(&temp_db("rate")).await;
     for _ in 0..10 {
