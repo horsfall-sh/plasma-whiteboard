@@ -529,13 +529,27 @@ fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
         .windows(2)
         .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
         .sum();
-    // the longest run that is level, and how far along the route its middle is
+    // the longest run that is level (or nearly: a label reads beside a slight slope), and how
+    // far along the route its middle is. Pieces that carry on the same way are one run, however
+    // many bend nodes cut it up.
     let mut best: Option<(f64, f64)> = None;
     let mut before = 0.0;
+    // the run so far: which way it goes, its length, where it began
+    let mut run: Option<(f64, f64, f64)> = None;
     for w in route.windows(2) {
-        let l = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
-        if l > 0.0 && (w[1].1 - w[0].1).abs() <= 0.02 * l && best.is_none_or(|b| l > b.0) {
-            best = Some((l, before + l / 2.0));
+        let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+        let l = dx.hypot(dy);
+        if l <= 0.0 {
+            continue;
+        }
+        run = (dy.abs() <= 0.1 * l).then(|| match run {
+            Some((way, len, from)) if way == dx.signum() => (way, len + l, from),
+            _ => (dx.signum(), l, before),
+        });
+        if let Some((_, len, from)) = run {
+            if best.is_none_or(|b| len > b.0) {
+                best = Some((len, from + len / 2.0));
+            }
         }
         before += l;
     }
@@ -1143,6 +1157,15 @@ mod tests {
         .unwrap();
         assert_eq!(big.size, small.size);
         assert!(small.bounds[0] < 20.0 && small.bounds[1] < 20.0, "top-left");
+    }
+
+    #[test]
+    fn a_level_run_cut_into_pieces_still_gives_its_whole_width() {
+        let st = Style::default();
+        let cut = [(0.0, 0.0), (100.0, 0.0), (200.0, 4.0), (300.0, 4.0)];
+        let (cap, mid) = widest(&cut, &st, 1000.0);
+        assert!(cap > 250.0, "{cap}");
+        assert!(mid.is_some_and(|m| (m - 0.5).abs() < 0.05), "{mid:?}");
     }
 
     #[test]
