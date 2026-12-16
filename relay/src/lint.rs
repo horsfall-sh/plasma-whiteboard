@@ -105,8 +105,15 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         .iter()
         .position(|f| f["lint"] == "crossings")
         .map(|i| pair.remove(i));
+    // the `pair_lints_capped` note says the pair lints are partial, so it too keeps its slot
+    let capped = pair
+        .iter()
+        .position(|f| f["lint"] == "pair_lints_capped")
+        .map(|i| pair.remove(i));
     out.extend(pair);
-    out.truncate(max.saturating_sub(usize::from(crossings.is_some())));
+    let reserved = usize::from(crossings.is_some()) + usize::from(capped.is_some());
+    out.truncate(max.saturating_sub(reserved));
+    out.extend(capped);
     out.extend(crossings);
     out.truncate(max);
     out
@@ -431,6 +438,22 @@ mod tests {
     }
 
     #[test]
+    fn the_capped_note_keeps_its_slot_when_the_list_is_full() {
+        let items: Vec<Value> = (0..MAX_PAIR_LINES + 3)
+            .map(|i| {
+                free(
+                    &format!("l{i}"),
+                    [0.1, 0.0001 * i as f64, 0.2, 0.0001 * i as f64],
+                )
+            })
+            .collect();
+        // many pair faults, room for one: the note is what stays
+        let f = lint(&items, 1);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0]["lint"], "pair_lints_capped");
+    }
+
+    #[test]
     fn two_labels_that_cannot_be_apart_are_reported_as_overlapping() {
         // both labels are placed by hand on the same spot of the same route
         let mk = |id: &str| {
@@ -441,6 +464,13 @@ mod tests {
         assert!(
             f.iter()
                 .any(|x| x["lint"] == "label_overlap" && x["with"].to_string().contains("label")),
+            "{f:?}"
+        );
+        // the lint fires and names both arrows: one is the item, the other is what it overlaps
+        assert!(
+            f.iter().any(|x| x["lint"] == "label_overlap"
+                && ((x["id"] == "m" && x["with"].to_string().contains("label n"))
+                    || (x["id"] == "n" && x["with"].to_string().contains("label m")))),
             "{f:?}"
         );
     }

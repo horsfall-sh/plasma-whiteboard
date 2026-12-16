@@ -222,7 +222,9 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
     local::check_bind(&addr).map_err(io::Error::other)?;
     write_private(&d.port_file(), addr.port().to_string().as_bytes())?;
     // where the relay is, for anyone who wants to know without asking it (no secret in it)
-    let _ = write_info(root, addr.port());
+    if let Err(e) = write_info(root, addr.port()) {
+        eprintln!("wb-relay: could not write relay.json: {e}");
+    }
     let cfg = crate::Config {
         db_path: d.db_file().to_string_lossy().into_owned(),
         ttl_days: 0,
