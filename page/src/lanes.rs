@@ -51,7 +51,11 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
         (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
         (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
     );
-    let level = ba[1] < bb[3] && bb[1] < ba[3];
+    // Shapes side by side whose vertical gap is too small for a square run between them
+    // (a head and a bend need about 0.05): leave and enter across the side gap instead.
+    let vgap = if dy >= 0.0 { bb[1] - ba[3] } else { ba[1] - bb[3] };
+    let xgap = if dx >= 0.0 { bb[0] - ba[2] } else { ba[0] - bb[2] };
+    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (vgap < 0.05 && xgap > vgap.max(0.0));
     let (s, t) = if level {
         if dx >= 0.0 {
             (1, 3)
@@ -511,6 +515,22 @@ mod tests {
         assert_eq!((d[0].a.0, d[0].b.0), (1, 3));
         let (ya, yb) = (0.1 + 0.2 * d[0].a.1, 0.2 + 0.1 * d[0].b.1);
         assert!((ya - yb).abs() < 1e-9 && (ya - 0.25).abs() < 1e-9, "{d:?}");
+    }
+
+    #[test]
+    fn side_by_side_shapes_with_a_tiny_vertical_gap_are_joined_across_the_side_gap() {
+        // b is up and to the right, 0.03 above a's top: a top-to-bottom run has no room
+        let n = nodes(&[("a", [0.1, 0.4, 0.2, 0.5]), ("b", [0.4, 0.25, 0.5, 0.37])]);
+        let mut l = [ln("x", "a", "b", &n, 0, 2)];
+        l[0].force = true;
+        let d = replan(&n, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (1, 3), "{d:?}");
+        // with room above, the vertical pair stays
+        let n = nodes(&[("a", [0.1, 0.5, 0.2, 0.6]), ("b", [0.4, 0.2, 0.5, 0.3])]);
+        let mut l = [ln("x", "a", "b", &n, 0, 2)];
+        l[0].force = true;
+        let d = replan(&n, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (0, 2), "{d:?}");
     }
 
     #[test]
