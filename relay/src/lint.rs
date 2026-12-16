@@ -23,6 +23,7 @@
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
+use crate::readability::{checked, Trial, Tried};
 use serde_json::{json, Value};
 use wb_page::label::seg_meets_rect;
 use wb_page::proto::Item;
@@ -74,66 +75,39 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     lint_with(items, max, true)
 }
 
-/// The most jog ops tried for one printed list.
-const MAX_JOG_TRIED: usize = 16;
-
-/// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that was
-/// tried on a copy of the board, clears that jog and adds no crossing.
+/// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that
+/// [`Trial`] accepted.
 pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let mut out = lint_with(items, max, page_lines);
-    let crossings = |v: &[Value]| {
-        v.iter()
-            .find(|f| f["lint"] == "crossings")
-            .and_then(|f| f["count"].as_u64())
-            .unwrap_or(0)
-    };
-    let mut before = None;
-    let mut left = MAX_JOG_TRIED;
-    for f in out.iter_mut().filter(|f| f["lint"] == "jog") {
+    try_jogs(&mut out, &mut Trial::new(items, page_lines));
+    out
+}
+
+fn try_jogs(faults: &mut [Value], trial: &mut Trial) {
+    for f in faults.iter_mut().filter(|f| f["lint"] == "jog") {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
-        let mut ops = fix.match_indices("{\"op\"").peekable();
-        let Some(&(start, _)) = ops.peek() else {
+        let ops: Vec<(usize, Value)> = fix
+            .match_indices("{\"op\"")
+            .filter_map(|(at, _)| {
+                let op = serde_json::Deserializer::from_str(&fix[at..])
+                    .into_iter::<Value>()
+                    .next()?;
+                Some((at, op.ok()?))
+            })
+            .collect();
+        let Some(&(start, _)) = ops.first() else {
             continue;
         };
-        let mut good = None;
-        let mut all_tried = true;
-        for (at, _) in ops {
-            if left == 0 {
-                all_tried = false;
-                break;
-            }
-            let Some(Ok(op)) = serde_json::Deserializer::from_str(&fix[at..])
-                .into_iter::<Value>()
-                .next()
-            else {
-                continue;
-            };
-            left -= 1;
-            let Some(after) = crate::readability::applied(items, &op) else {
-                continue;
-            };
-            let was =
-                *before.get_or_insert_with(|| crossings(&lint_with(items, usize::MAX, page_lines)));
-            let then = lint_with(&after, usize::MAX, page_lines);
-            if crossings(&then) <= was
-                && !then
-                    .iter()
-                    .any(|g| g["lint"] == "jog" && g["id"] == f["id"])
-            {
-                good = Some(op);
-                break;
-            }
-        }
+        let ops: Vec<Value> = ops.into_iter().map(|(_, op)| op).collect();
         let why = &fix[..start];
-        f["fix"] = Value::String(match good {
-            Some(op) => format!("{why}{op}"),
-            None if all_tried => {
+        f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
+            Tried::Fix(op) => format!("{why}{op}"),
+            Tried::NoneClears => {
                 format!("{why}no op clears this without new trouble: move the shapes")
             }
-            None => format!("{why}fix the faults above first, then lint again"),
+            Tried::Later => format!("{why}fix the faults above first, then lint again"),
         });
     }
-    out
 }
 
 /// A box's text taller than the room its shape gives it, so it runs out of the shape. (Too
@@ -453,13 +427,13 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
     let mut q = json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings});
     let advice = crate::readability::readability(items);
     if !advice.is_empty() {
-        q["readability"] = grouped(items, advice);
+        q["readability"] = grouped(items, &all, page_lines, advice);
     }
     q
 }
 
 /// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
-fn grouped(items: &[Value], mut advice: Vec<Value>) -> Value {
+fn grouped(items: &[Value], all: &[Value], page_lines: bool, mut advice: Vec<Value>) -> Value {
     let mut counts = serde_json::Map::new();
     for f in &advice {
         let k = f["lint"].as_str().unwrap_or("");
@@ -468,7 +442,10 @@ fn grouped(items: &[Value], mut advice: Vec<Value>) -> Value {
     }
     let total = advice.len();
     advice.truncate(MAX_QUALITY_IDS);
-    let advice = crate::readability::checked(items, advice);
+    // the jog fixes come first: advice fixes are tried on the board they leave
+    let mut trial = Trial::new(items, page_lines);
+    try_jogs(&mut all.to_vec(), &mut trial);
+    let advice = checked(&mut trial, advice);
     json!({"total":total,"counts":counts,"faults":advice})
 }
 

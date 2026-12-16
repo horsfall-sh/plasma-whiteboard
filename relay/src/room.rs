@@ -659,11 +659,12 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
                 // + 0.0 turns -0 into 0, so it is never stored as "-0"
                 let t = (t * 10000.0).round() / 10000.0 + 0.0;
                 // p: how far the end is pinned, so a later move does not re-pick it (1 the
-                // side, 2 the side and the position along it); absent means free
+                // side, 2 the side and the position along it, 3 and 4 the same set by a lint
+                // fix); absent means free
                 let pin = match e.get("p") {
                     None => String::new(),
                     Some(p) => match p.as_u64() {
-                        Some(p @ (1 | 2)) => format!(r#","p":{p}"#),
+                        Some(p @ 1..=4) => format!(r#","p":{p}"#),
                         _ => return None,
                     },
                 };

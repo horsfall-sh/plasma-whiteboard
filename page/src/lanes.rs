@@ -8,7 +8,7 @@
 //! - [`separate`] moves the middle run of parallel orthogonal routes apart so they never share a
 //!   channel.
 
-use crate::shape::{anchor_point, BoxKind, Node};
+use crate::shape::{anchor_point, holds_t, BoxKind, Node};
 use std::collections::HashMap;
 
 /// One end of an arrow as stored: the shape, the side, `t` along it and how far it is pinned
@@ -266,7 +266,7 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
     let mut any = false;
     for &(i, k) in g {
         let w = ws[i].as_ref().expect("grouped");
-        let want = if w.pin[k] == 2 {
+        let want = if holds_t(w.pin[k]) {
             None
         } else {
             level_at(&w.s, &w.node, k)
@@ -288,7 +288,7 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
             }
             None => (w.t[k], edge),
         };
-        ends.push((t, w.pin[k] != 2, (i, k), near));
+        ends.push((t, !holds_t(w.pin[k]), (i, k), near));
     }
     if !any {
         return;
@@ -349,7 +349,7 @@ fn follow(w: &mut W, alone: [bool; 2]) {
     }
     // move the lone, free end onto the other end's line when that stays clear of the corners
     for k in [1, 0] {
-        if !alone[k] || w.pin[k] == 2 {
+        if !alone[k] || holds_t(w.pin[k]) {
             continue;
         }
         let bb = &w.node[k].bb;
@@ -397,7 +397,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                 if w.pin[k] == 0 {
                     w.s[k] = auto;
                 }
-                if w.pin[k] < 2 {
+                if !holds_t(w.pin[k]) {
                     w.t[k] = 0.5;
                 }
             }
@@ -450,7 +450,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
             along(w.s[k], at)
         };
         let side = ws[g[0].0].as_ref().expect("grouped").s[g[0].1];
-        let pinned = |&(i, k): &(usize, usize)| ws[i].as_ref().is_some_and(|w| w.pin[k] == 2);
+        let pinned = |&(i, k): &(usize, usize)| ws[i].as_ref().is_some_and(|w| holds_t(w.pin[k]));
         let n = g.len() as f64 + 1.0;
         let mut slots: Vec<f64> = (1..g.len() + 1).map(|k| k as f64 / n).collect();
         for e in g.iter().filter(|e| pinned(e)) {

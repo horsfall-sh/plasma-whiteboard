@@ -771,12 +771,22 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             let (a, b) = (c.shape(&from)?, c.shape(&to)?);
             let (va, vb) = (c.es[a].v.clone(), c.es[b].v.clone());
             let (sa, sb) = auto_sides(&va, &vb);
+            // `soft` marks a printed lint fix: what it holds is not the caller's pin
+            let soft = if o.get("soft").and_then(Value::as_bool) == Some(true) {
+                2
+            } else {
+                0
+            };
+            let held = |s, t| match pin_of(s, t) {
+                0 => 0,
+                p => p + soft,
+            };
             let sh = &mut c.edit(i)["sh"];
             if fg {
-                sh["a"] = end_json(node(&va).unwrap_or(""), fs.unwrap_or(sa), ft.unwrap_or(0.5), pin_of(fs, ft));
+                sh["a"] = end_json(node(&va).unwrap_or(""), fs.unwrap_or(sa), ft.unwrap_or(0.5), held(fs, ft));
             }
             if tg {
-                sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), pin_of(ts, tt));
+                sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), held(ts, tt));
             }
             c.forced.insert(i);
         }

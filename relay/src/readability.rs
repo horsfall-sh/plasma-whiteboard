@@ -20,10 +20,10 @@ use wb_page::svg::BW;
 const MIN_ANGLE: f64 = 60.0;
 /// A route this much longer than the straight line between its ends is a detour.
 const DETOUR: f64 = 1.5;
-/// The most fix ops `checked` tries on a copy of the board in one call (each is a whole edit).
 /// The empty width or height (board px) a frame may keep before it counts as oversize.
 const SPARE: f64 = 200.0;
-const MAX_TRIED: usize = 16;
+/// The most fix ops one [`Trial`] tries (each is a whole edit).
+const MAX_TRIED: usize = 24;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
@@ -118,12 +118,109 @@ pub(crate) fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
     Some(after)
 }
 
-/// Try each fix op on a copy of the board before it is printed: an op is shown only if it
-/// clears its own fault and adds no crossing, else the next one is tried. With none left the
-/// advice says to move the shapes.
-pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
-    let mut left = MAX_TRIED;
-    let mut before: Option<usize> = None;
+/// How many times each fault (lint, id) is on a board, and its crossings.
+struct Tally {
+    faults: HashMap<(String, String), usize>,
+    crossings: u64,
+}
+
+fn key(lint: &Value, id: &Value) -> (String, String) {
+    (
+        lint.as_str().unwrap_or_default().to_string(),
+        id.to_string(),
+    )
+}
+
+fn tally(items: &[Value], page_lines: bool) -> Tally {
+    let mut t = Tally {
+        faults: HashMap::new(),
+        crossings: 0,
+    };
+    let faults = crate::lint::lint_with(items, usize::MAX, page_lines);
+    for f in faults.into_iter().chain(readability(items)) {
+        match f["lint"].as_str() {
+            Some("crossings") => t.crossings = f["count"].as_u64().unwrap_or(0),
+            Some("pair_lints_capped") => {}
+            _ => *t.faults.entry(key(&f["lint"], &f["id"])).or_default() += 1,
+        }
+    }
+    t
+}
+
+/// What [`Trial::pick`] found for one fault.
+pub(crate) enum Tried {
+    Fix(Value),
+    NoneClears,
+    Later,
+}
+
+/// Fix ops are tried on a copy of the board before they are printed, on the routes they really
+/// give. An op is kept only if its own fault is gone, no item has a fault it did not have and
+/// crossings do not rise. Kept ops stack, so pasting all of them in order does what was tried,
+/// and no arrow is given two.
+pub(crate) struct Trial {
+    board: Vec<Value>,
+    now: Option<Tally>,
+    used: HashSet<String>,
+    page_lines: bool,
+    left: usize,
+}
+
+impl Trial {
+    pub(crate) fn new(items: &[Value], page_lines: bool) -> Trial {
+        Trial {
+            board: items.to_vec(),
+            now: None,
+            used: HashSet::new(),
+            page_lines,
+            left: MAX_TRIED,
+        }
+    }
+
+    /// The first of `ops` that may be printed for the fault `lint` on `id`.
+    pub(crate) fn pick(&mut self, lint: &Value, id: &Value, ops: &[Value]) -> Tried {
+        let fault = key(lint, id);
+        for op in ops {
+            let mut ids: Vec<&str> = id.as_str().into_iter().collect();
+            ids.extend(op["id"].as_str());
+            ids.extend(
+                op["ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+            if self.left == 0 || ids.iter().any(|i| self.used.contains(*i)) {
+                return Tried::Later;
+            }
+            self.left -= 1;
+            let Some(after) = applied(&self.board, op) else {
+                continue;
+            };
+            let now = self
+                .now
+                .get_or_insert_with(|| tally(&self.board, self.page_lines));
+            if !now.faults.contains_key(&fault) {
+                return Tried::Later;
+            }
+            let then = tally(&after, self.page_lines);
+            let worse = then
+                .faults
+                .iter()
+                .any(|(k, n)| now.faults.get(k).is_none_or(|was| was < n));
+            if !then.faults.contains_key(&fault) && !worse && then.crossings <= now.crossings {
+                self.used.extend(ids.iter().map(|i| i.to_string()));
+                self.board = after;
+                self.now = Some(then);
+                return Tried::Fix(op.clone());
+            }
+        }
+        Tried::NoneClears
+    }
+}
+
+/// Try each advice op with `trial` before it is printed; with none left the advice says why.
+pub(crate) fn checked(trial: &mut Trial, mut list: Vec<Value>) -> Vec<Value> {
     for f in &mut list {
         let Some(o) = f.as_object_mut() else {
             continue;
@@ -131,34 +228,14 @@ pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
         let (Some(why), Some(ops)) = (o.remove("_why"), o.remove("_ops")) else {
             continue;
         };
-        let why = why.as_str().unwrap_or_default().to_string();
-        let mut good = None;
-        let mut all_tried = true;
-        for op in ops.as_array().into_iter().flatten() {
-            if left == 0 {
-                all_tried = false;
-                break;
-            }
-            left -= 1;
-            let Some(after) = applied(items, op) else {
-                continue;
-            };
-            let was = *before.get_or_insert_with(|| crossing_count(items));
-            if crossing_count(&after) <= was
-                && !readability(&after)
-                    .iter()
-                    .any(|g| g["lint"] == o["lint"] && g["id"] == o["id"])
-            {
-                good = Some(op.clone());
-                break;
-            }
-        }
-        let fix = match good {
-            Some(op) => format!("{why}: {op}"),
-            None if all_tried => {
+        let why = why.as_str().unwrap_or_default();
+        let ops = ops.as_array().map(Vec::as_slice).unwrap_or_default();
+        let fix = match trial.pick(&o["lint"], &o["id"], ops) {
+            Tried::Fix(op) => format!("{why}: {op}"),
+            Tried::NoneClears => {
                 format!("{why}: no op clears this without new trouble: move the shapes")
             }
-            None => format!("{why}: fix the faults above first, then lint again"),
+            Tried::Later => format!("{why}: fix the faults above first, then lint again"),
         };
         o.insert("fix".into(), Value::String(fix));
     }
@@ -312,13 +389,18 @@ fn simpler(boxes: &[Bx], a: &Bx, b: &Bx) -> Vec<(&'static str, &'static str)> {
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
+/// Whether the caller, not a printed fix, pinned an end.
+fn caller_pin(pin: u8) -> bool {
+    matches!(pin, 1 | 2)
+}
+
 /// The `repoint` ops for `sides`. With `keep`, every side the caller pinned stays as it is, and
 /// the flag says that a pin ruled one of them out.
 fn repoints(a: &Arrow, sides: &[(&str, &str)], keep: bool) -> (Vec<Value>, bool) {
     let mut ops = Vec::new();
     let mut held = false;
     'next: for &(from, to) in sides {
-        let mut op = json!({"op":"repoint","id":a.name});
+        let mut op = json!({"op":"repoint","id":a.name,"soft":true});
         let mut changes = false;
         for (k, (key, side)) in [("from_side", from), ("to_side", to)]
             .into_iter()
@@ -328,7 +410,7 @@ fn repoints(a: &Arrow, sides: &[(&str, &str)], keep: bool) -> (Vec<Value>, bool)
                 continue 'next;
             };
             let same = SIDES.get(usize::from(end.s)) == Some(&side);
-            if keep && end.pin > 0 {
+            if keep && caller_pin(end.pin) {
                 if !same {
                     held = true;
                     continue 'next;
@@ -372,7 +454,7 @@ fn paths(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
             _ => Vec::new(),
         };
         let (repoint, held) = repoints(a, &sides, true);
-        let pinned = a.ends.iter().flatten().any(|e| e.pin > 0);
+        let pinned = a.ends.iter().flatten().any(|e| caller_pin(e.pin));
         let unpin = json!({"op":"reroute","ids":[a.name],"unpin":true});
         if length > DETOUR * straight && length - straight > 60.0 {
             let mut why = format!(

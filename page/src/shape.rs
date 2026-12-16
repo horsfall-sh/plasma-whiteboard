@@ -166,7 +166,14 @@ pub struct Anchor {
     pub t: f64,
     /// Whether the person or agent chose this anchor (`p` on the wire): 0 not (the router may
     /// pick another side when the shape moves), 1 the side is held, 2 the side and `t` are held.
+    /// 3 and 4 hold the same as 1 and 2 but were set by a printed lint fix, so a later fix may
+    /// move them.
     pub pin: u8,
+}
+
+/// Whether `pin` holds the position along the side too.
+pub fn holds_t(pin: u8) -> bool {
+    matches!(pin, 2 | 4)
 }
 
 impl Anchor {
@@ -178,7 +185,7 @@ impl Anchor {
             .filter(|t| t.is_finite())?
             .clamp(0.0, 1.0);
         let pin = match v.get("p").and_then(Value::as_u64) {
-            Some(p @ (1 | 2)) => p as u8,
+            Some(p @ 1..=4) => p as u8,
             _ => 0,
         };
         Some(Anchor {

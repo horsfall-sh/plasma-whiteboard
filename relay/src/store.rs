@@ -95,7 +95,7 @@ fn arrow_ends(r: &StrokeRow) -> Option<Value> {
             "n": e.get("n")?,
             "s": e.get("s")?,
             "t": e.get("t")?,
-            "pinned": e.get("p").and_then(Value::as_u64).unwrap_or(0),
+            "pinned": e.get("p").and_then(Value::as_u64).filter(|p| *p <= 2).unwrap_or(0),
         }))
     };
     Some(json!({"id": r.id, "from": end("a")?, "to": end("b")?}))

@@ -376,7 +376,10 @@ fn jog_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
     }
     let mut ways = Vec::new();
     if repoint && !moved.is_empty() {
-        ways.push(format!("{{\"op\":\"repoint\",\"id\":\"{}\"{set}}}", a.name));
+        ways.push(format!(
+            "{{\"op\":\"repoint\",\"id\":\"{}\"{set},\"soft\":true}}",
+            a.name
+        ));
     }
     if let [(shape, by)] = moved.as_slice() {
         let axis = if level { "dy" } else { "dx" };
