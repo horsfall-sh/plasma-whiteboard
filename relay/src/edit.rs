@@ -2005,9 +2005,10 @@ pub fn plan(
     let mut lost: Vec<(&str, usize)> = Vec::new();
     for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
         let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
-        let mut here = faults(o);
         let filled = fitted_later(o, &ops[n + 1..]);
-        let done = one(&mut c, filled.as_ref().unwrap_or(o));
+        let asked = filled.as_ref().unwrap_or(o);
+        let mut here = faults(asked);
+        let done = one(&mut c, asked);
         // now, so a later op of the call (a layout) places the shape at its grown height
         for e in c.es.iter_mut().filter(|e| !e.dead) {
             if e.orig.is_none() || e.dirty {
