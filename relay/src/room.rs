@@ -1444,12 +1444,12 @@ impl Room {
         let board_lint = self.lint_board();
         let faults: Vec<serde_json::Value> = board_lint
             .iter()
-            .cloned()
             .filter(|f| {
                 f["id"]
                     .as_str()
                     .is_some_and(|i| mine.iter().any(|m| m == i))
             })
+            .cloned()
             .collect();
         if !faults.is_empty() {
             said["lint"] = serde_json::Value::Array(faults);

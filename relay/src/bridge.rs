@@ -203,6 +203,13 @@ fn now_secs() -> u64 {
 // ---------------------------------------------------------------------------------------------
 // The relay process
 
+/// `relay.json` beside the data: the port, pid and build, written through `write_private` so a
+/// symbolic link planted there is refused, never followed.
+fn write_info(root: &Path, port: u16) -> io::Result<()> {
+    let info = json!({"port":port,"pid":std::process::id(),"build":env!("CARGO_PKG_VERSION")});
+    write_private(&root.join("relay.json"), info.to_string().as_bytes())
+}
+
 /// `wb-relay local-serve --data DIR`: the detached local relay. It binds loopback on a port the
 /// system picks, publishes the port and a fresh run key under `secrets/`, and exits when idle.
 pub async fn serve_local(root: &Path) -> io::Result<()> {
@@ -215,9 +222,7 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
     local::check_bind(&addr).map_err(io::Error::other)?;
     write_private(&d.port_file(), addr.port().to_string().as_bytes())?;
     // where the relay is, for anyone who wants to know without asking it (no secret in it)
-    let info =
-        json!({"port":addr.port(),"pid":std::process::id(),"build":env!("CARGO_PKG_VERSION")});
-    let _ = std::fs::write(root.join("relay.json"), info.to_string());
+    let _ = write_info(root, addr.port());
     let cfg = crate::Config {
         db_path: d.db_file().to_string_lossy().into_owned(),
         ttl_days: 0,
@@ -1198,6 +1203,26 @@ mod identity_tests {
             a,
             Dirs::prepare(&root).unwrap().agent_secret("two").unwrap()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relay_json_is_written_privately_and_never_through_a_symlink() {
+        let root = std::env::temp_dir().join(format!("wb-info-{}", keys::random_key()));
+        std::fs::create_dir_all(&root).unwrap();
+        write_info(&root, 4321).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("relay.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["port"], 4321);
+        // a planted link is refused and its target is left alone
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        std::fs::remove_file(root.join("relay.json")).unwrap();
+        std::os::unix::fs::symlink(&victim, root.join("relay.json")).unwrap();
+        assert!(write_info(&root, 4321).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,33 +11,46 @@ pub const MAX_PX_DEFAULT: u32 = 1600;
 
 /// System fonts, loaded once (on first text). The SVG names `-apple-system, "Segoe UI", Roboto,
 /// Helvetica, Arial, sans-serif`; the generic sans-serif is pointed at the first of these the
-/// machine has.
+/// machine has, else the bundled DejaVu Sans, so text never silently vanishes.
 fn fonts() -> &'static usvg::FontdbResolver {
     static R: OnceLock<usvg::FontdbResolver> = OnceLock::new();
-    R.get_or_init(|| {
-        usvg::FontdbResolver::new(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            let have = |f: &str| db.faces().any(|x| x.families.iter().any(|(n, _)| n == f));
-            let pick = [
-                "Helvetica",
-                "Arial",
-                "Helvetica Neue",
-                "Roboto",
-                "Liberation Sans",
-                "DejaVu Sans",
-                "Noto Sans",
-            ]
-            .into_iter()
-            .find(|f| have(f))
-            .map(String::from);
-            if let Some(f) = pick {
-                db.set_sans_serif_family(f.clone());
-                db.set_serif_family(f);
-            }
-            db
-        })
-    })
+    R.get_or_init(|| usvg::FontdbResolver::new(|| font_db(true)))
+}
+
+/// The font database: the system fonts when `system`, then the bundled DejaVu Sans if no
+/// preferred sans is there. A machine with no usable sans (a bare container) would otherwise
+/// draw no text at all (fonts/DEJAVU-LICENSE.txt: Bitstream Vera licence).
+fn font_db(system: bool) -> usvg::fontdb::Database {
+    let mut db = usvg::fontdb::Database::new();
+    if system {
+        db.load_system_fonts();
+    }
+    let have = |db: &usvg::fontdb::Database, f: &str| {
+        db.faces().any(|x| x.families.iter().any(|(n, _)| n == f))
+    };
+    let pick = [
+        "Helvetica",
+        "Arial",
+        "Helvetica Neue",
+        "Roboto",
+        "Liberation Sans",
+        "DejaVu Sans",
+        "Noto Sans",
+    ]
+    .into_iter()
+    .find(|f| have(&db, f))
+    .map(String::from);
+    let f = match pick {
+        Some(f) => f,
+        None => {
+            db.load_font_data(include_bytes!("../fonts/DejaVuSans.ttf").to_vec());
+            db.load_font_data(include_bytes!("../fonts/DejaVuSans-Bold.ttf").to_vec());
+            "DejaVu Sans".to_string()
+        }
+    };
+    db.set_sans_serif_family(f.clone());
+    db.set_serif_family(f);
+    db
 }
 
 /// Point the document at `view` (x, y, w, h in the SVG's own px): the header's `viewBox`, `width`
@@ -66,6 +79,16 @@ pub fn png(
     scale: Option<f64>,
     max_px: Option<u32>,
 ) -> Result<(Vec<u8>, u32, u32), String> {
+    png_with(svg, view, scale, max_px, fonts())
+}
+
+fn png_with(
+    svg: &str,
+    view: Option<[f64; 4]>,
+    scale: Option<f64>,
+    max_px: Option<u32>,
+    font: &dyn usvg::FontResolver,
+) -> Result<(Vec<u8>, u32, u32), String> {
     let svg = match view {
         Some(v) => {
             if !v.iter().all(|x| x.is_finite()) || v[2] <= 0.0 || v[3] <= 0.0 {
@@ -75,11 +98,18 @@ pub fn png(
         }
         None => svg.to_string(),
     };
-    let mut opt = usvg::Options::default();
-    opt.font_family = "sans-serif".into();
-    let res = usvg::Resolvers {
-        font: fonts(),
+    let opt = usvg::Options {
+        font_family: "sans-serif".into(),
         ..Default::default()
+    };
+    // A board's SVG never needs a file or a URL: an <image> whose href is not an inline data URL
+    // is dropped, so a crafted href cannot make the relay read a local file.
+    let res = usvg::Resolvers {
+        font,
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
     };
     let tree =
         usvg::Tree::from_str(&svg, &opt, &res).map_err(|e| format!("cannot read the SVG: {e}"))?;
@@ -162,5 +192,42 @@ mod tests {
         }
         assert!(dark > 50, "only {dark} dark pixels: no font found?");
         assert_ne!(px, px0);
+    }
+
+    #[test]
+    fn an_image_href_that_names_a_file_is_not_loaded() {
+        // a real SVG on disk (this build draws no raster images): if the resolver followed the
+        // href, the red square would show
+        let dir = std::env::temp_dir().join(format!("wb-render-href-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("red.svg");
+        std::fs::write(&f, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#ff0000\"/></svg>").unwrap();
+        for href in [
+            f.to_string_lossy().to_string(),
+            format!("file://{}", f.display()),
+        ] {
+            let img = format!(
+                "<image x=\"200\" y=\"100\" width=\"60\" height=\"60\" xlink:href=\"{href}\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"/>\n"
+            );
+            let (b, _, _) = png(&svg(&img), None, None, None).unwrap();
+            let (w, _, px) = decode(&b);
+            let i = ((130 * w + 230) * 4) as usize;
+            assert_eq!(
+                &px[i..i + 3],
+                &[255, 255, 255],
+                "the file was loaded: {href}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn text_draws_even_when_the_machine_has_no_font() {
+        // no system fonts at all: the bundled DejaVu Sans still draws the label
+        let r = usvg::FontdbResolver::new(|| font_db(false));
+        let t = "<text x=\"150\" y=\"100\" fill=\"#000000\" style=\"font:700 40px Helvetica, Arial, sans-serif\" dominant-baseline=\"middle\">Hello</text>\n";
+        let (b, _, _) = png_with(&svg(t), None, None, None, &r).unwrap();
+        let (b0, _, _) = png_with(&svg(""), None, None, None, &r).unwrap();
+        assert_ne!(decode(&b).2, decode(&b0).2, "no text was drawn");
     }
 }

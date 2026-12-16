@@ -1227,7 +1227,8 @@ fn reroute(c: &mut Ctx) {
             }
         }
     }
-    let mut paths: Vec<(usize, String, Vec<(f64, f64)>)> = Vec::new();
+    type Path = (usize, String, Vec<(f64, f64)>);
+    let mut paths: Vec<Path> = Vec::new();
     for (i, how) in todo {
         if c.es[i].dead {
             continue;
@@ -2489,9 +2490,7 @@ mod tests {
         let mut b = four_boxes();
         for (n, g) in [("a", "edge"), ("b", "app"), ("c", "app"), ("d", "data")] {
             let id = b.id(n);
-            let mut ops = json!([{"op":"set_style","id":id,"fill":"blue"}]);
-            let _ = &mut ops;
-            let mut it = b.0.iter_mut().find(|i| i.id == id).unwrap();
+            let it = b.0.iter_mut().find(|i| i.id == id).unwrap();
             let mut v: Value = serde_json::from_str(&it.json).unwrap();
             v["sh"]["g"] = json!([g]);
             it.json = v.to_string();

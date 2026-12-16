@@ -86,6 +86,9 @@ fn along(side: u8, p: (f64, f64)) -> f64 {
     }
 }
 
+/// Ends on one side of one shape: the (shape, side) and the (line, end) pairs on it.
+type SideGroup = ((String, u8), Vec<(usize, usize)>);
+
 /// Re-pick sides and spread the arrows on a shared side. `lines` are the arrows with both ends
 /// on a shape in `nodes`; an arrow whose ends are not where its stored sides put them (a shape
 /// moved or was resized) or that is forced gets its free sides picked again. Ends on one side of
@@ -132,7 +135,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
         ws.push(Some(w));
     }
     // ends on one side of one shape
-    let mut groups: Vec<((String, u8), Vec<(usize, usize)>)> = Vec::new();
+    let mut groups: Vec<SideGroup> = Vec::new();
     for (i, w) in ws.iter().enumerate() {
         let Some(w) = w else { continue };
         for k in 0..2 {

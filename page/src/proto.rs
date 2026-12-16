@@ -334,6 +334,9 @@ impl In {
 }
 
 /// A frame to the relay.
+// `Stroke` carries a whole shape and style, the rest are small. A frame is built, sent and dropped
+// at once and boxing it would change every construction and match site, so the size is accepted.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     /// `who` is the contributor secret, which the page always has (it makes one when it has none).

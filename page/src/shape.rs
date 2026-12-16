@@ -836,6 +836,9 @@ pub struct Seg {
     lab: Option<Box<(Style, String)>>,
 }
 
+/// Arrow label boxes (board px, by line order) with the view width they were worked out for.
+type LabelBoxes = (u64, Vec<Option<[f64; 4]>>);
+
 /// What drawing a line needs to know about the rest of the board: where every shape is, and
 /// every line below it (for the ripples where it crosses them). Built from the visible items,
 /// in board order (the latest item with a node name wins).
@@ -855,7 +858,7 @@ pub struct Scene {
     /// Where each arrow's label goes (its text box, board px, by line order) at the view width
     /// it was worked out for: the labels are placed one after the other, each off the ones
     /// before it. Worked out when first asked for.
-    label_boxes: std::cell::RefCell<Option<(u64, Vec<Option<[f64; 4]>>)>>,
+    label_boxes: std::cell::RefCell<Option<LabelBoxes>>,
 }
 
 impl Seg {

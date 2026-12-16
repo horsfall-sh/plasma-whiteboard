@@ -4,3 +4,7 @@ Commercial licences are available from the copyright holder.
 
 Author: James Horsfall. Contact: james@quixoticv.io
 Source: https://github.com/horsfall-sh/plasma-whiteboard
+
+Bundled font: relay/fonts/DejaVuSans.ttf and DejaVuSans-Bold.ttf (DejaVu Sans, derived from Bitstream
+Vera, Copyright (c) 2003 Bitstream, Inc.; DejaVu changes are in the public domain). Used only by wb_render
+when the machine has no sans-serif font. Licence text: relay/fonts/DEJAVU-LICENSE.txt.

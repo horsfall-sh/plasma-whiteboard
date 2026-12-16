@@ -7922,7 +7922,7 @@ mod tests {
     #[test]
     fn dragging_an_arrows_label_nudges_it_as_one_edit() {
         let (mut h, mut i) = (Rec::new(), Input::default());
-        let (x, y) = a_selected_straight_line(&mut h, &mut i, 0.4);
+        let (x, _y) = a_selected_straight_line(&mut h, &mut i, 0.4);
         // give the arrow a label, as the relay would
         let id = last_line(&h).id;
         for s in h.board.strokes.iter_mut().filter(|s| s.id == id) {
