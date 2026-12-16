@@ -2599,6 +2599,8 @@ mod bridge_tests {
                 .unwrap();
         assert_eq!(again, saved);
         s2.stop().await;
+        // a bridge that has ended no longer holds the board's file lock
+        drop(b2);
         // The database gone: the board file brings it back, identical.
         let s3 = start_with(local_cfg(&temp_db("bridge3b"))).await;
         let mut b3 = bridge(&dirs, &s3, "claude-three");
@@ -3286,5 +3288,173 @@ mod bridge_tests {
         let v: Value =
             serde_json::from_slice(&std::fs::read(root.join("relay.json")).unwrap()).unwrap();
         v["pid"].as_u64().unwrap()
+    }
+
+    // ---- batch 4: data safety and history ----------------------------------------------
+
+    #[tokio::test]
+    async fn a_name_whose_key_opens_another_board_is_refused_and_nothing_is_overwritten() {
+        let root = store_dir("mismatch");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("mismatch"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"one"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        let (_, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad);
+        let one_file = root.join("boards/one.wb.json");
+        let kept = std::fs::read(&one_file).unwrap();
+        tool(&mut b, "wb_create", json!({"name":"two"})).await;
+        // point one's key file at two's board, then ask to open and save one
+        let two_key = std::fs::read_to_string(root.join("secrets/two.edit")).unwrap();
+        std::fs::write(root.join("secrets/one.edit"), &two_key).unwrap();
+        let (t, bad) = tool(&mut b, "wb_open", json!({"name":"one"})).await;
+        assert!(bad && t.contains("different board"), "{t}");
+        // the open board is still two, and saving it never touches one's file
+        let (_, _) = tool(&mut b, "wb_save", json!({})).await;
+        assert_eq!(std::fs::read(&one_file).unwrap(), kept);
+        // a key file that disagrees with the open board refuses the save too
+        drop(b);
+        let mut b2 = bridge(&dirs, &s, "claude-test-2");
+        std::fs::write(root.join("secrets/one.edit"), "x".repeat(24)).unwrap();
+        let (t, bad) = tool(&mut b2, "wb_open", json!({"name":"two"})).await;
+        assert!(!bad, "{t}");
+        std::fs::write(root.join("secrets/two.edit"), "y".repeat(24)).unwrap();
+        let (t, bad) = tool(&mut b2, "wb_save", json!({})).await;
+        assert!(bad && t.contains("key file"), "{t}");
+        assert_eq!(std::fs::read(&one_file).unwrap(), kept);
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_bridge_on_the_same_board_does_not_write_its_file() {
+        let root = store_dir("writer");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("writer"))).await;
+        let mut a = bridge(&dirs, &s, "claude-first");
+        tool(&mut a, "wb_create", json!({"name":"shared"})).await;
+        tool(&mut a, "wb_diagram", draw()).await;
+        tool(&mut a, "wb_save", json!({})).await;
+        let mut b = bridge(&dirs, &s, "claude-second");
+        let (t, bad) = tool(&mut b, "wb_open", json!({"name":"shared"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(!bad && t.contains("Alpha"), "reading is allowed: {t}");
+        // its file is not this bridge's to write
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(
+            bad && t.contains("not saved") && t.contains("claude-first"),
+            "{t}"
+        );
+        // the first one is unaffected, and when it lets go the second takes over the file
+        let (_, bad) = tool(&mut a, "wb_save", json!({})).await;
+        assert!(!bad);
+        drop(a);
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn every_change_is_snapshotted_first_and_a_restore_goes_on_top_of_the_newer_versions() {
+        let root = store_dir("history");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("history"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"h"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        let (t, bad) = tool(&mut b, "wb_snapshot", json!({"name":"v1"})).await;
+        assert!(!bad, "{t}");
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        let (t, bad) = tool(&mut b, "wb_history", json!({})).await;
+        assert!(!bad, "{t}");
+        let h: Value = serde_json::from_str(&t).unwrap();
+        let snaps = h["snapshots"].as_array().unwrap();
+        // the empty board before wb_diagram, the named one, and the board before wb_edit is the
+        // same content as v1 (so it is labelled once)
+        assert!(
+            snaps
+                .iter()
+                .any(|m| m["what"].as_str().unwrap().contains("wb_diagram")),
+            "{t}"
+        );
+        assert!(snaps.iter().any(|m| m["name"] == "v1"), "{t}");
+        assert!(snaps
+            .iter()
+            .all(|m| m["who"] == "claude" || m["who"] == "page" || m["who"] == "autosave"));
+        // the diff between v1 and the saved file names the new shape
+        tool(&mut b, "wb_save", json!({})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_history",
+            json!({"diff":{"from":"v1","to":"current"}}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        assert!(t.contains("later"), "{t}");
+        // restore v1: the old content comes back on top; what was newer is still in the history
+        let (t, bad) = tool(&mut b, "wb_restore", json!({"id":"v1"})).await;
+        assert!(!bad && t.contains("NEW live link"), "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("Alpha") && !r.contains("later"), "{r}");
+        let (t, _) = tool(&mut b, "wb_history", json!({})).await;
+        let h: Value = serde_json::from_str(&t).unwrap();
+        let newer = h["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["what"].as_str().unwrap().contains("before restoring"));
+        assert!(newer, "the version the restore replaced is kept: {t}");
+        let file: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/h.wb.json")).unwrap()).unwrap();
+        assert_eq!(file["board"]["name"], "h");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_overwrite_with_a_smaller_or_foreign_file_keeps_the_old_one_first() {
+        let root = store_dir("overwrite");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("overwrite"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"o"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        tool(&mut b, "wb_save", json!({})).await;
+        // something else replaces the file with an empty board of the same name
+        let mut f: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/o.wb.json")).unwrap()).unwrap();
+        f["strokes"] = json!([]);
+        std::fs::write(root.join("boards/o.wb.json"), f.to_string()).unwrap();
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"n","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        let (_, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad);
+        let (t, _) = tool(&mut b, "wb_history", json!({})).await;
+        assert!(
+            t.contains("changed by something else") || t.contains("before"),
+            "{t}"
+        );
+        // a file that says it is another board is never overwritten
+        let mut g: Value =
+            serde_json::from_slice(&std::fs::read(root.join("boards/o.wb.json")).unwrap()).unwrap();
+        g["board"]["name"] = json!("other");
+        std::fs::write(root.join("boards/o.wb.json"), g.to_string()).unwrap();
+        let before = std::fs::read(root.join("boards/o.wb.json")).unwrap();
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(bad && t.contains("holds board other"), "{t}");
+        assert_eq!(
+            std::fs::read(root.join("boards/o.wb.json")).unwrap(),
+            before
+        );
+        s.stop().await;
     }
 }

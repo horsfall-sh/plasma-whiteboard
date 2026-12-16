@@ -25,11 +25,79 @@ const WAIT: Duration = Duration::from_secs(30);
 /// No answer from the relay is larger than this (the biggest board file is 64 MiB).
 const MAX_REPLY: u64 = 80 * 1024 * 1024;
 
+/// The revision of the board-file layout this bridge writes. A bridge refuses to overwrite a file
+/// a newer revision wrote, so an old bridge left running can never clobber a newer one's work.
+pub const FILE_REV: u64 = 1;
+
+/// The id a board carries inside the relay's copy of it (a board setting, at most 16 characters),
+/// so the name a bridge opened and the board a key opens can be checked against each other.
+pub fn board_id(name: &str) -> String {
+    keys::hash(&format!("wb-board-name|{name}"))
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether `doc` (a board as the relay dumps it) is the board called `name`: `Ok(true)` it
+/// says so, `Ok(false)` it says nothing (a board made before names were kept), `Err` it is
+/// another board's.
+fn identity(doc: &Value, name: &str) -> Result<bool, String> {
+    match doc.pointer("/settings/board_id").and_then(Value::as_str) {
+        None => Ok(false),
+        Some(id) if id == board_id(name) => Ok(true),
+        Some(_) => Err(format!(
+            "the key of board {name} opens a different board (the board's own name does not match); nothing was saved. Run wb_open {name} again or fix {name}'s key file"
+        )),
+    }
+}
+
+/// The one writer of a board's file: an advisory lock on `secrets/<name>.writer`, held for as
+/// long as the bridge has the board open. The system drops it when the process ends, so a
+/// crash leaves no stale lock.
+struct Writer {
+    _file: std::fs::File,
+}
+
+impl Writer {
+    /// Take the lock, or say who holds it.
+    fn take(path: &Path, label: &str) -> Result<Writer, String> {
+        use std::io::{Seek, Write};
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| format!("cannot open the writer lock: {e}"))?;
+        match f.try_lock() {
+            Ok(()) => {
+                let info = json!({"pid":std::process::id(),"label":label,
+                    "build":env!("CARGO_PKG_VERSION"),"rev":FILE_REV});
+                let _ = f.set_len(0);
+                let _ = f.rewind();
+                let _ = f.write_all(info.to_string().as_bytes());
+                Ok(Writer { _file: f })
+            }
+            Err(_) => {
+                let held = std::fs::read_to_string(path).unwrap_or_default();
+                let held: Value = serde_json::from_str(&held).unwrap_or(Value::Null);
+                Err(format!(
+                    "another bridge ({} pid {}, build {}) is already the writer of this board",
+                    held["label"].as_str().unwrap_or("unknown"),
+                    held["pid"],
+                    held["build"].as_str().unwrap_or("unknown")
+                ))
+            }
+        }
+    }
+}
+
 /// The text `initialize` hands every client: how to work here.
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task.\n\
+3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two, wb_restore {id} brings one back as a new version on top. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Facts to know before you lay anything out:\n\
@@ -162,6 +230,13 @@ impl Dirs {
     }
     fn key_file(&self, name: &str) -> PathBuf {
         self.secrets.join(format!("{name}.edit"))
+    }
+    fn writer_file(&self, name: &str) -> PathBuf {
+        self.secrets.join(format!("{name}.writer"))
+    }
+    /// The snapshots of one board.
+    pub fn history(&self, name: &str) -> crate::history::History {
+        crate::history::History::new(&self.root, name)
     }
     fn port_file(&self) -> PathBuf {
         self.secrets.join("port")
@@ -508,6 +583,14 @@ pub struct Bridge {
     cur: Option<Cur>,
     changed: Option<Instant>,
     exports: u32,
+    /// The lock that makes this bridge the one writer of the open board's file.
+    writer: Option<Writer>,
+    /// Set while another bridge holds the open board's file lock: this one does not save the file.
+    read_only: Option<String>,
+    /// The content hash of the board as this bridge last left it, to tell a person's edits since.
+    claude_hash: Option<String>,
+    /// The hash of the file bytes this bridge last wrote, by board, to tell an outside change.
+    written: std::collections::HashMap<String, String>,
 }
 
 fn ok(id: &Value, result: Value) -> Value {
@@ -538,6 +621,9 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_open","description":"Open a board you made before (by name). Always returns the link of the LIVE board; loads it from its saved file only if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_save","description":"Write the open board to its file under the data folder's boards/ now and return the absolute path. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"wb_render","description":"Look at the open board: render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also written to exports/NAME.png: file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
+        json!({"name":"wb_snapshot","description":"Keep the open board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"name":{"type":"string"}},"required":["name"]}}),
+        json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; to may be 'current' for the saved file) returns the items added, removed and changed between two versions. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; default the open board"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
+        json!({"name":"wb_restore","description":"Bring an earlier version of the open board back: id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content becomes a NEW version on top, so nothing newer is deleted. The restored board has a new live link (returned); give that link to the person.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"id":{}},"required":["id"]}}),
         json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
@@ -552,6 +638,10 @@ impl Bridge {
             cur: None,
             changed: None,
             exports: 0,
+            writer: None,
+            read_only: None,
+            claude_hash: None,
+            written: std::collections::HashMap::new(),
         }
     }
 
@@ -610,8 +700,23 @@ impl Bridge {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        // the key must open the board this name says: refuse a name pointed at another board
+        let doc = self.local("/local/dump", &json!({"edit":edit})).await?;
+        identity(&doc, name)?;
         self.admit(&edit, &secret).await?;
         let link = self.link(&edit);
+        // one writer per board: a second bridge on the same data folder reads, never writes
+        self.writer = None;
+        self.read_only = None;
+        match Writer::take(&self.dirs.writer_file(name), &self.label) {
+            Ok(w) => self.writer = Some(w),
+            Err(e) => {
+                self.read_only = Some(format!(
+                    "{e}; this bridge does not write board {name}'s file (your changes are on the live board and that bridge saves them)"
+                ))
+            }
+        }
+        self.claude_hash = Some(crate::history::content_hash(&doc));
         self.cur = Some(Cur {
             name: name.to_string(),
             edit,
@@ -623,6 +728,16 @@ impl Bridge {
 
     /// Put a board document on the relay under fresh keys, remember them, sign in.
     async fn put(&mut self, name: &str, doc: &Value) -> Result<String, String> {
+        // the board carries its own name from here on (a setting), so a key can be checked
+        let mut doc = doc.clone();
+        if let Some(o) = doc.as_object_mut() {
+            o.remove("board");
+            let st = o.entry("settings").or_insert_with(|| json!({}));
+            if let Some(m) = st.as_object_mut() {
+                m.insert("board_id".into(), json!(board_id(name)));
+            }
+        }
+        let doc = &doc;
         let keys = self.local("/local/import", doc).await?;
         let edit = keys
             .get("edit")
@@ -639,12 +754,90 @@ impl Bridge {
             return Err("no board is open".into());
         };
         let (name, edit) = (c.name.clone(), c.edit.clone());
-        let doc = self.local("/local/dump", &json!({"edit":edit})).await?;
+        if self.read_only.is_some() {
+            // the other writer may have ended since: take over if so
+            match Writer::take(&self.dirs.writer_file(&name), &self.label) {
+                Ok(w) => {
+                    self.writer = Some(w);
+                    self.read_only = None;
+                }
+                Err(_) => {
+                    let why = self.read_only.clone().unwrap_or_default();
+                    return Err(format!("not saved: {why}"));
+                }
+            }
+        }
+        // the key file must still be this board's key
+        match std::fs::read_to_string(self.dirs.key_file(&name)) {
+            Ok(k) if k.trim() == edit => {}
+            Ok(_) => {
+                return Err(format!(
+                    "not saved: the key file of board {name} is not the key of the board open here, so saving could write another board's content over {name}. Run wb_open {name}"
+                ))
+            }
+            Err(_) => {}
+        }
+        let mut doc = self.local("/local/dump", &json!({"edit":edit})).await?;
+        identity(&doc, &name)?;
+        let mut note = String::new();
+        let file = self.dirs.board_file(&name);
+        if let Ok(old) = std::fs::read(&file) {
+            let theirs: Value = serde_json::from_slice(&old).unwrap_or(Value::Null);
+            // a file that names another board, or was written by a newer bridge, is not ours
+            if let Some(n) = theirs.pointer("/board/name").and_then(Value::as_str) {
+                if n != name {
+                    return Err(format!(
+                        "not saved: {} holds board {n}, not {name}; nothing was overwritten",
+                        file.display()
+                    ));
+                }
+            }
+            if theirs.pointer("/board/rev").and_then(Value::as_u64) > Some(FILE_REV) {
+                return Err(
+                    "not saved: the board file was written by a newer bridge; update this one"
+                        .into(),
+                );
+            }
+            let same = crate::history::content_hash(&theirs) == crate::history::content_hash(&doc);
+            if !same {
+                // whatever is about to be replaced is kept first
+                let mine = self.written.get(&name).cloned();
+                let theirs_hash = keys::hash(&String::from_utf8_lossy(&old));
+                let theirs_hex: String = theirs_hash.iter().map(|b| format!("{b:02x}")).collect();
+                let who = if mine.is_none_or(|m| m == theirs_hex) {
+                    "autosave"
+                } else {
+                    "external"
+                };
+                let what = if who == "external" {
+                    "the file was changed by something else; kept before this save"
+                } else {
+                    "the file as it was before this save"
+                };
+                if !theirs.is_null() {
+                    let h = self.dirs.history(&name);
+                    let _ = h.take(&theirs, who, what, None, now_secs());
+                }
+                let (was, now) = (
+                    crate::history::live_items(&theirs),
+                    crate::history::live_items(&doc),
+                );
+                if was >= 6 && now * 2 < was {
+                    note = format!(" (warning: the board shrank from {was} to {now} items; the previous file is kept in the history)");
+                }
+            }
+        }
+        doc["board"] = json!({"name":name,"rev":FILE_REV});
         let text = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-        write_private(&self.dirs.board_file(&name), &text).map_err(|e| e.to_string())?;
+        write_private(&file, &text).map_err(|e| e.to_string())?;
+        let hex: String = keys::hash(&String::from_utf8_lossy(&text))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.written.insert(name.clone(), hex);
         self.changed = None;
         self.write_index();
-        Ok(self.dirs.board_file(&name).display().to_string())
+        Ok(format!("{}{note}", file.display()))
     }
 
     fn write_index(&self) {
@@ -663,8 +856,9 @@ impl Bridge {
 
     /// Called on a timer: save once a change has been quiet for [`DEBOUNCE`].
     pub async fn tick(&mut self) {
-        if self.changed.is_some_and(|t| t.elapsed() >= DEBOUNCE) {
-            let _ = self.save().await;
+        if self.changed.is_some_and(|t| t.elapsed() >= DEBOUNCE) && self.save().await.is_err() {
+            // a refused save is tried again after the pause, not every tick
+            self.changed = Some(Instant::now());
         }
     }
 
@@ -738,6 +932,25 @@ impl Bridge {
         let text =
             std::fs::read(&file).map_err(|_| format!("no board named {name}: use wb_create"))?;
         let doc: Value = serde_json::from_slice(&text).map_err(|_| "not a board file")?;
+        if let Some(n) = doc.pointer("/board/name").and_then(Value::as_str) {
+            if n != name {
+                return Err(format!(
+                    "{} holds board {n}, not {name}; it was not loaded",
+                    file.display()
+                ));
+            }
+        }
+        if doc.pointer("/board/rev").and_then(Value::as_u64) > Some(FILE_REV) {
+            return Err("that board file was written by a newer bridge; update this one".into());
+        }
+        // the file as it is now stays reachable whatever happens next
+        let _ = self.dirs.history(name).take(
+            &doc,
+            "claude",
+            "the file before wb_load",
+            None,
+            now_secs(),
+        );
         self.put(name, &doc).await.map(|l| (l, false))
     }
 
@@ -797,6 +1010,216 @@ impl Bridge {
             }
         }
         Ok(())
+    }
+
+    /// A short account of what a mutating call is about to do, for the history.
+    fn describe_call(tool: &str, req: &Value) -> String {
+        let a = req.pointer("/params/arguments");
+        match tool {
+            "wb_edit" => {
+                let mut counts: Vec<(String, usize)> = Vec::new();
+                for o in a
+                    .and_then(|a| a.get("ops"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let n = o
+                        .get("op")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                        .to_string();
+                    match counts.iter_mut().find(|c| c.0 == n) {
+                        Some(c) => c.1 += 1,
+                        None => counts.push((n, 1)),
+                    }
+                }
+                let list: Vec<String> = counts
+                    .iter()
+                    .take(8)
+                    .map(|(n, k)| {
+                        if *k > 1 {
+                            format!("{n} x{k}")
+                        } else {
+                            n.clone()
+                        }
+                    })
+                    .collect();
+                format!("wb_edit: {}", list.join(", "))
+            }
+            "wb_diagram" => {
+                let n = |k: &str| {
+                    a.and_then(|a| a.get(k))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                };
+                format!("wb_diagram: {} nodes, {} edges", n("nodes"), n("edges"))
+            }
+            t => t.to_string(),
+        }
+    }
+
+    /// Keep the board as it stands before a change of Claude's: first what a person did on the
+    /// page since Claude last left it (if anything), then the state Claude is about to change.
+    async fn snapshot_before(&mut self, name: &str, edit: &str, tool: &str, req: &Value) {
+        let Ok(doc) = self.local("/local/dump", &json!({"edit":edit})).await else {
+            return;
+        };
+        let call = Self::describe_call(tool, req);
+        let hash = crate::history::content_hash(&doc);
+        let h = self.dirs.history(name);
+        let page = self.claude_hash.as_ref().is_some_and(|c| *c != hash);
+        let (who, what) = if page {
+            (
+                "page",
+                format!("page edits since Claude's last change (then Claude ran {call})"),
+            )
+        } else {
+            ("claude", format!("before {call}"))
+        };
+        let _ = h.take(&doc, who, &what, None, now_secs());
+    }
+
+    /// The board a history tool means: the one named, else the open one.
+    fn history_board(&self, a: &Value) -> Result<String, String> {
+        let b = a.get("board").and_then(Value::as_str).unwrap_or("");
+        if b.is_empty() {
+            return self
+                .open_name()
+                .map(String::from)
+                .ok_or_else(|| "no board is open: give board, or wb_open one".to_string());
+        }
+        if !local::valid_board_name(b) {
+            return Err("a board name is 1 to 40 letters, digits, - or _".into());
+        }
+        Ok(b.to_string())
+    }
+
+    async fn snapshot_tool(&mut self, a: &Value) -> Result<String, String> {
+        let name = self.history_board(a)?;
+        let label = a.get("name").and_then(Value::as_str).unwrap_or("");
+        if !local::valid_board_name(label) {
+            return Err("name: 1 to 40 letters, digits, - or _".into());
+        }
+        let Some(c) = &self.cur else {
+            return Err("no board is open".into());
+        };
+        if c.name != name {
+            return Err(format!(
+                "the open board is {}: call wb_open {name} first",
+                c.name
+            ));
+        }
+        let doc = self
+            .local("/local/dump", &json!({"edit":c.edit.clone()}))
+            .await?;
+        let m = self
+            .dirs
+            .history(&name)
+            .take(
+                &doc,
+                "claude",
+                &format!("named snapshot {label}"),
+                Some(label),
+                now_secs(),
+            )
+            .map_err(|e| e.to_string())?
+            .ok_or("not stored")?;
+        Ok(format!(
+            "snapshot {} named {label} kept ({} items); wb_history lists it, wb_restore brings it back",
+            m.seq, m.items
+        ))
+    }
+
+    fn history_tool(&self, a: &Value) -> Result<String, String> {
+        let name = self.history_board(a)?;
+        let h = self.dirs.history(&name);
+        let list = h.list();
+        let mut out = json!({"board":name,"snapshots":list.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
+            "kept_automatic":crate::history::KEEP_AUTO});
+        if let Some(d) = a.get("diff").filter(|d| !d.is_null()) {
+            let pick = |k: &str| {
+                d.get(k).map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| v.to_string())
+                })
+            };
+            let from = pick("from")
+                .ok_or("diff: give from and to (snapshot ids or names; to may be 'current')")?;
+            let to = pick("to").unwrap_or_else(|| "current".into());
+            let doc_of = |w: &str| -> Result<Value, String> {
+                if w == "current" {
+                    let f = self.dirs.board_file(&name);
+                    let t = std::fs::read(&f)
+                        .map_err(|_| "no saved file to compare with".to_string())?;
+                    serde_json::from_slice(&t)
+                        .map_err(|_| "the saved file is unreadable".to_string())
+                } else {
+                    h.doc(w).map(|x| x.1)
+                }
+            };
+            out["diff"] = json!({"from":from,"to":to,"changes":crate::history::diff(&doc_of(&from)?, &doc_of(&to)?)});
+        }
+        Ok(out.to_string())
+    }
+
+    async fn restore_tool(&mut self, a: &Value) -> Result<String, String> {
+        let name = self.history_board(a)?;
+        let which = a
+            .get("id")
+            .map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .ok_or("id: a snapshot id or name (wb_history lists them)")?;
+        if let Some(why) = &self.read_only {
+            return Err(format!("refused: {why}"));
+        }
+        let Some(c) = &self.cur else {
+            return Err("no board is open".into());
+        };
+        if c.name != name {
+            return Err(format!(
+                "the open board is {}: call wb_open {name} first",
+                c.name
+            ));
+        }
+        let h = self.dirs.history(&name);
+        let (meta, old) = h.doc(&which)?;
+        // what is there now is kept first: a restore never destroys anything
+        let now = self
+            .local("/local/dump", &json!({"edit":c.edit.clone()}))
+            .await?;
+        let kept = h
+            .take(
+                &now,
+                "claude",
+                &format!("before restoring snapshot {}", meta.seq),
+                None,
+                now_secs(),
+            )
+            .map_err(|e| e.to_string())?;
+        let link = self.put(&name, &old).await?;
+        let saved = self.save().await?;
+        let back = h
+            .take(
+                &old,
+                "claude",
+                &format!("restored from snapshot {}", meta.seq),
+                None,
+                now_secs(),
+            )
+            .ok()
+            .flatten();
+        Ok(format!(
+            "restored snapshot {} ({} items) as a new version on top; the version it replaced is {}. The board has a NEW live link, open: {link} (a browser tab on the old link keeps the old version and will not update). Saved to {saved}.{}",
+            meta.seq,
+            meta.items,
+            kept.map_or("already in the history".to_string(), |k| format!("snapshot {}", k.seq)),
+            back.map_or(String::new(), |b| format!(" The restored state is snapshot {}.", b.seq))
+        ))
     }
 
     async fn call(&mut self, id: &Value, req: &Value) -> Value {
@@ -865,6 +1288,29 @@ impl Bridge {
                         format!("loaded and open: {l}")
                     }
                 }))
+            }
+            Some("wb_snapshot") => {
+                let a = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let r = self.snapshot_tool(&a).await;
+                done(r)
+            }
+            Some("wb_history") => {
+                let a = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                done(self.history_tool(&a))
+            }
+            Some("wb_restore") => {
+                let a = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let r = self.restore_tool(&a).await;
+                done(r)
             }
             Some("wb_render") => self.render(id, req).await,
             Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
@@ -1032,6 +1478,10 @@ impl Bridge {
             );
         };
         let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
+        let mutating = matches!(tool, "wb_diagram" | "wb_import" | "wb_edit");
+        if mutating {
+            self.snapshot_before(&name, &edit, tool, req).await;
+        }
         let mut res = match self.mcp(&secret, req).await {
             Ok(v) => v,
             Err(e) => return said(id, &format!("the local relay did not answer ({e})"), true),
@@ -1048,7 +1498,12 @@ impl Bridge {
             return res;
         }
         match tool {
-            "wb_diagram" | "wb_import" | "wb_edit" => self.changed = Some(Instant::now()),
+            "wb_diagram" | "wb_import" | "wb_edit" => {
+                self.changed = Some(Instant::now());
+                if let Ok(doc) = self.local("/local/dump", &json!({"edit":edit})).await {
+                    self.claude_hash = Some(crate::history::content_hash(&doc));
+                }
+            }
             "wb_export" => {
                 if let Some(svg) = res["result"]["content"][0]["text"]
                     .as_str()
