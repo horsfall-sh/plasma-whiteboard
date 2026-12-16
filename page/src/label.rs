@@ -164,6 +164,32 @@ pub fn area(kind: BoxKind, bb: [f64; 4]) -> [f64; 4] {
     ]
 }
 
+/// The words of `para`, with a number kept to its unit ("12 ms") and a short bracketed word
+/// ("(ms)") to the word before it, so a wrap never splits them.
+fn glue(para: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in para.split_whitespace() {
+        let unit = w.chars().count() <= 4
+            && w.chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '%')
+            && w.chars().all(|c| c.is_alphabetic() || c == '%' || c == '/');
+        let short_bracket =
+            w.chars().count() <= 5 && w.starts_with('(') && w.ends_with(')') && w.len() > 2;
+        let after_number = out
+            .last()
+            .is_some_and(|p| p.chars().last().is_some_and(|c| c.is_ascii_digit()));
+        match out.last_mut() {
+            Some(p) if (unit && after_number) || short_bracket => {
+                p.push(' ');
+                p.push_str(w);
+            }
+            _ => out.push(w.to_string()),
+        }
+    }
+    out
+}
+
 /// Words of `text` broken into lines no wider than `max_w` (px) at `size` px. A word wider
 /// than a line is broken between letters. Paragraphs (newlines) stay apart.
 fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Vec<(String, f64)> {
@@ -179,7 +205,8 @@ fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Ve
             }
         };
         let mut any = false;
-        for word in para.split_whitespace() {
+        for word in glue(para) {
+            let word = word.as_str();
             any = true;
             let ww = m(word) * size / 100.0;
             if ww > max_w {
@@ -527,7 +554,8 @@ pub fn on_line(
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
     // the arrow's own route is an obstacle too: a bend of an elbow can pass the label's spot
-    let manual = st.lx.is_some() || st.ly.is_some();
+    let absolute = st.ax.is_some() || st.ay.is_some();
+    let manual = st.lx.is_some() || st.ly.is_some() || absolute;
     let mut obs = obs.clone();
     if !manual {
         obs.lines.push((route.to_vec(), "own".to_string()));
@@ -565,6 +593,13 @@ pub fn on_line(
             if manual {
                 cx += st.lx.unwrap_or(0.0) * bw;
                 cy += st.ly.unwrap_or(0.0) * bw;
+            }
+            // an absolute place wins over the line-relative home: the centre is exactly there
+            if let Some(x) = st.ax {
+                cx = x * bw;
+            }
+            if let Some(y) = st.ay {
+                cy = y * bw;
             }
             let r = [
                 cx - w / 2.0 - HALO,
@@ -675,6 +710,18 @@ mod tests {
             p.lines[0].2
         );
         assert_eq!(p.align, Align::Center);
+    }
+
+    #[test]
+    fn a_number_stays_with_its_unit_and_a_short_bracket_with_its_word() {
+        assert_eq!(glue("takes 12 ms (ms) now"), ["takes", "12 ms (ms)", "now"]);
+        assert_eq!(glue("a 5 %"), ["a", "5 %"]);
+        assert_eq!(glue("wait for ms"), ["wait", "for", "ms"]);
+        let mut m = |s: &str| s.chars().count() as f64 * 10.0;
+        // each char 1 px wide at size 10: a line holds 7 chars; "12 ms" never splits
+        let lines = wrap("abcd 12 ms", 10.0, 7.0, &mut m);
+        let text: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(text, ["abcd", "12 ms"]);
     }
 
     #[test]
@@ -960,6 +1007,16 @@ mod tests {
         let nudged = on_line(&line, &s, ink, 1000.0, &mut m, &obs).unwrap();
         assert!((nudged.bounds[0] - home.bounds[0] - 50.0).abs() < 1e-6);
         assert!((nudged.bounds[1] - home.bounds[1] + 20.0).abs() < 1e-6);
+        // an absolute place puts the label centre exactly there, whatever the line does
+        let mut s = st("sql");
+        s.ax = Some(0.3);
+        s.ay = Some(0.1);
+        let at = on_line(&line, &s, ink, 1000.0, &mut m, &obs).unwrap();
+        let c = [
+            (at.bounds[0] + at.bounds[2]) / 2.0,
+            (at.bounds[1] + at.bounds[3]) / 2.0,
+        ];
+        assert!((c[0] - 300.0).abs() < 1e-6 && (c[1] - 100.0).abs() < 1e-6);
         // lt starts the label along the route
         let mut s = st("sql");
         s.lt = Some(0.8);

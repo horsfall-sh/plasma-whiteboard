@@ -51,7 +51,19 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
         (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
         (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
     );
-    let level = ba[1] < bb[3] && bb[1] < ba[3];
+    // Shapes side by side whose vertical gap is too small for a square run between them
+    // (a head and a bend need about 0.05): leave and enter across the side gap instead.
+    let vgap = if dy >= 0.0 {
+        bb[1] - ba[3]
+    } else {
+        ba[1] - bb[3]
+    };
+    let xgap = if dx >= 0.0 {
+        bb[0] - ba[2]
+    } else {
+        ba[0] - bb[2]
+    };
+    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (vgap < 0.05 && xgap > vgap.max(0.0));
     let (s, t) = if level {
         if dx >= 0.0 {
             (1, 3)
@@ -75,6 +87,40 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
         }
     };
     (tri(a.kind, s), tri(b.kind, t))
+}
+
+/// Two free ends on facing sides of shapes that overlap across the run (heights for left and
+/// right sides, widths for top and bottom): put both ends at the middle of the overlap, so the
+/// arrow runs level and straight. Ends that are pinned, and triangles, keep their `t`.
+fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
+    if pin.contains(&2) || node.iter().any(|n| n.kind == BoxKind::Tri) {
+        return;
+    }
+    // which axis the run goes along: sides 1 and 3 run across x
+    let across_x = match (s[0] % 4, s[1] % 4) {
+        (1, 3) | (3, 1) => true,
+        (0, 2) | (2, 0) => false,
+        _ => return,
+    };
+    let (i0, i1) = if across_x { (1, 3) } else { (0, 2) };
+    let (a, b) = (&node[0].bb, &node[1].bb);
+    let (lo, hi) = (a[i0].max(b[i0]), a[i1].min(b[i1]));
+    if hi <= lo {
+        return;
+    }
+    let mid = (lo + hi) / 2.0;
+    for k in 0..2 {
+        let bb = &node[k].bb;
+        let span = bb[i1] - bb[i0];
+        if span > 0.0 {
+            // stay clear of the corners by a full head length, or keep the old spot
+            let edge = (0.032 / span).max(0.1);
+            if edge >= 0.5 {
+                continue;
+            }
+            t[k] = ((mid - bb[i0]) / span).clamp(edge, 1.0 - edge);
+        }
+    }
 }
 
 /// The coordinate that orders arrow ends along `side`: x for top and bottom, else y.
@@ -144,6 +190,21 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                 Some(g) => g.1.push((i, k)),
                 None => groups.push((key, vec![(i, k)])),
             }
+        }
+    }
+    // a run is levelled only when both of its ends are alone on their side
+    for (i, w) in ws.iter_mut().enumerate() {
+        let Some(w) = w else { continue };
+        if !w.touched {
+            continue;
+        }
+        let alone = |k: usize| {
+            groups
+                .iter()
+                .any(|g| g.0 == (w.name[k].clone(), w.s[k]) && g.1.len() == 1 && g.1[0] == (i, k))
+        };
+        if alone(0) && alone(1) {
+            level_run(&mut w.t, &w.s, &w.pin, &w.node);
         }
     }
     for (_, g) in &groups {
@@ -450,6 +511,34 @@ mod tests {
         let d = replan(&n, &l);
         assert_eq!(d[0].a, (2, 0.5));
         assert!(!d[0].changed);
+    }
+
+    #[test]
+    fn free_ends_on_shapes_that_overlap_across_the_run_meet_level() {
+        // a is tall, b is short and sits low: the run goes at the middle of the overlap
+        let n = nodes(&[("a", [0.1, 0.1, 0.2, 0.3]), ("b", [0.5, 0.2, 0.6, 0.3])]);
+        let mut l = [ln("x", "a", "b", &n, 1, 3)];
+        l[0].force = true;
+        let d = replan(&n, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (1, 3));
+        let (ya, yb) = (0.1 + 0.2 * d[0].a.1, 0.2 + 0.1 * d[0].b.1);
+        assert!((ya - yb).abs() < 1e-9 && (ya - 0.25).abs() < 1e-9, "{d:?}");
+    }
+
+    #[test]
+    fn side_by_side_shapes_with_a_tiny_vertical_gap_are_joined_across_the_side_gap() {
+        // b is up and to the right, 0.03 above a's top: a top-to-bottom run has no room
+        let n = nodes(&[("a", [0.1, 0.4, 0.2, 0.5]), ("b", [0.4, 0.25, 0.5, 0.37])]);
+        let mut l = [ln("x", "a", "b", &n, 0, 2)];
+        l[0].force = true;
+        let d = replan(&n, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (1, 3), "{d:?}");
+        // with room above, the vertical pair stays
+        let n = nodes(&[("a", [0.1, 0.5, 0.2, 0.6]), ("b", [0.4, 0.2, 0.5, 0.3])]);
+        let mut l = [ln("x", "a", "b", &n, 0, 2)];
+        l[0].force = true;
+        let d = replan(&n, &l);
+        assert_eq!((d[0].a.0, d[0].b.0), (0, 2), "{d:?}");
     }
 
     #[test]

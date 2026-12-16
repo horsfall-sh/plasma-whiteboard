@@ -596,7 +596,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
         ],
         "line" => &[
             "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "lx", "ly",
-            "lt", "rt", "av", "o", "rf", "z",
+            "lt", "ax", "ay", "rt", "av", "o", "rf", "z",
         ],
         "text" => &["k", "b", "i", "g", "rf", "z"],
         "ink" => &["k", "g", "rf", "z"],
@@ -822,7 +822,13 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
         out += &format!(r#","lw":{x}"#);
     }
     // lx, ly: a hand nudge of an arrow's label from its place; lt: where along the route it starts
-    for (key, lo, hi) in [("lx", -1.5, 1.5), ("ly", -1.5, 1.5), ("lt", 0.0, 1.0)] {
+    for (key, lo, hi) in [
+        ("lx", -1.5, 1.5),
+        ("ly", -1.5, 1.5),
+        ("lt", 0.0, 1.0),
+        ("ax", -1.0, 2.0),
+        ("ay", -0.5625, 1.125),
+    ] {
         if m.contains_key(key) && boxy {
             return None;
         }
@@ -1315,6 +1321,23 @@ impl Room {
             .cloned()
             .collect();
         removed.sort();
+        // an arrow's label box, in page units, so a label can be placed and checked exactly
+        let boxes = {
+            let st = self.st.lock().unwrap();
+            let raw: Vec<Value> = st
+                .strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect();
+            crate::lint::label_boxes(&raw)
+        };
+        for (id, _, v) in items.iter_mut() {
+            if let Some(b) = boxes.get(id.as_str()) {
+                v["label_box"] = json!(b);
+            }
+        }
         Some(json!({
             "items": items.into_iter().take(AGENT_READ_MAX).map(|(_, _, v)| v).collect::<Vec<_>>(),
             "first": first,

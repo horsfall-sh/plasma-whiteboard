@@ -72,6 +72,50 @@ fn mid(n: &Node, side: u8) -> (f64, f64) {
     mid_t(n, side, 0.5)
 }
 
+/// Ends on two facing sides of different boxes that land on one line would draw as a single
+/// run through the gap between the boxes; the later end slides along its side until they part.
+fn apart_facing(nodes: &[Node], pairs: &[(usize, usize)], picked: &[(u8, u8)], ts: &mut [f64]) {
+    const APART: f64 = 0.03;
+    // (node, side, index into ts)
+    let ends: Vec<(usize, u8, usize)> = pairs
+        .iter()
+        .zip(picked)
+        .enumerate()
+        .flat_map(|(k, (&(a, b), &(sa, sb)))| [(a, sa, 2 * k), (b, sb, 2 * k + 1)])
+        .collect();
+    for j in 0..ends.len() {
+        for i in 0..j {
+            let ((ni, si, ki), (nj, sj, kj)) = (ends[i], ends[j]);
+            if ni == nj
+                || nodes[ni].kind == "tri"
+                || nodes[nj].kind == "tri"
+                || si % 4 != (sj + 2) % 4
+            {
+                continue;
+            }
+            let along = |n: usize, s: u8, t: f64| {
+                let p = mid_t(&nodes[n], s, t);
+                if s.is_multiple_of(2) {
+                    p.0
+                } else {
+                    p.1
+                }
+            };
+            let pi = along(ni, si, ts[ki]);
+            if (pi - along(nj, sj, ts[kj])).abs() >= APART {
+                continue;
+            }
+            for dt in [0.12, -0.12] {
+                let t = (ts[kj] + dt).clamp(0.08, 0.92);
+                if (along(nj, sj, t) - pi).abs() >= APART {
+                    ts[kj] = t;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Which side to leave `n` by and enter `m` by, for a layout that flows `right` or down.
 fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8) {
     // Box sides run top, right, bottom, left; a triangle's run right edge, base, left edge.
@@ -370,7 +414,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         sp.push((a.name.clone(), sa, look::along_side(sa, pb), None));
         sp.push((b.name.clone(), sb, look::along_side(sb, pa), None));
     }
-    let ts = look::spread(&sp);
+    let mut ts = look::spread(&sp);
+    let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
+    apart_facing(&nodes, &pairs, &picked, &mut ts);
     for (k, e) in edges.iter().enumerate() {
         let (a, b) = (&nodes[e.a], &nodes[e.b]);
         let (sa, sb) = picked[k];

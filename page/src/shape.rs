@@ -321,6 +321,10 @@ pub struct Style {
     pub ly: Option<f64>,
     /// Where along an arrow's route its label starts, 0 to 1 (`lt`); absent: the middle.
     pub lt: Option<f64>,
+    /// An absolute place for an arrow's label centre, page units (`ax`, `ay`): the label sits
+    /// exactly there, no search and no nudge; overlaps are reported, never moved.
+    pub ax: Option<f64>,
+    pub ay: Option<f64>,
     /// Corner radius of a box, a share of its shorter side (`rr`).
     pub rr: Option<f64>,
     /// Opacity of the whole item (`o`); absent: opaque.
@@ -432,6 +436,8 @@ impl Style {
             lx: num("lx").map(|x| x.clamp(-1.5, 1.5)),
             ly: num("ly").map(|x| x.clamp(-1.5, 1.5)),
             lt: num("lt").map(|x| x.clamp(0.0, 1.0)),
+            ax: num("ax").map(|x| x.clamp(-1.0, 2.0)),
+            ay: num("ay").map(|x| x.clamp(-0.5625, 1.125)),
             rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
             o: num("o").map(|x| x.clamp(0.05, 1.0)),
             rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
@@ -472,7 +478,13 @@ impl Style {
         if let (false, Some(x)) = (boxy, self.lw) {
             f.push(("lw", J::Num(x)));
         }
-        for (k, v) in [("lx", self.lx), ("ly", self.ly), ("lt", self.lt)] {
+        for (k, v) in [
+            ("lx", self.lx),
+            ("ly", self.ly),
+            ("lt", self.lt),
+            ("ax", self.ax),
+            ("ay", self.ay),
+        ] {
             if let (false, Some(x)) = (boxy, v) {
                 f.push((k, J::Num(x)));
             }
@@ -1142,6 +1154,8 @@ impl Scene {
         let st = Style {
             lx: Some(0.0),
             ly: Some(0.0),
+            ax: None,
+            ay: None,
             ..lab.0.clone()
         };
         let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
@@ -1471,6 +1485,17 @@ fn dashed(o: &mut Vec<Op>, d: Dash, lw: f64, bw: f64) {
     }
 }
 
+/// How far a headless start is drawn in from its end point: a heavy stroke's round cap would
+/// otherwise reach half a width back over the border of the shape it leaves (R61). The stroke
+/// starts half a width in, so the cap's far edge sits on the border. Thin strokes keep theirs.
+fn start_cap(lw: f64) -> f64 {
+    if lw >= 4.0 {
+        lw / 2.0
+    } else {
+        0.0
+    }
+}
+
 /// A line: its stroke with a ripple at each of `hops` (distances from its start, board
 /// units), then its heads. A ripple is a low smooth wave, [`hop_r`] to each side of the
 /// crossing and [`ripple_h`] high: a hint that the two lines do not connect.
@@ -1486,7 +1511,11 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
     let hl = head_len(w, bw);
     // the stroke stops inside a head, so its round cap does not poke out of the tip
     let (s0, s1) = (
-        if h.at_start() { hl * 0.8 } else { 0.0 },
+        if h.at_start() {
+            hl * 0.8
+        } else {
+            start_cap(lw).min(len)
+        },
         if h.at_end() { len - hl * 0.8 } else { len },
     );
     let at = |d: f64| (ax + dx * d, ay + dy * d);
@@ -1608,7 +1637,7 @@ pub fn bent_ops_as(
     let cut0 = if h.at_start() {
         (hl * 0.8).min(l0)
     } else {
-        0.0
+        start_cap(lw).min(l0)
     };
     let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
     o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
@@ -2014,6 +2043,34 @@ mod tests {
             100.0,
         );
         assert!(filled.iter().any(|o| matches!(o, Op::FillColor(_))));
+    }
+
+    #[test]
+    fn a_heavy_headless_start_is_drawn_in_so_its_cap_stays_off_the_border() {
+        let bw = 1000.0;
+        let p = [0.1, 0.1, 0.5, 0.1];
+        let start = |w: f64| {
+            let o = line_ops(&p, w, Heads::None, &[], Dash::Solid, bw);
+            let lw = o.iter().find_map(|x| match x {
+                Op::LineWidth(l) => Some(*l),
+                _ => None,
+            });
+            let m = o.iter().find_map(|x| match x {
+                Op::MoveTo(x, _) => Some(*x),
+                _ => None,
+            });
+            (lw.unwrap(), m.unwrap())
+        };
+        let (lw, x) = start(0.012);
+        assert!(
+            lw >= 4.0 && (x - (100.0 + lw / 2.0)).abs() < 1e-9,
+            "{lw} {x}"
+        );
+        let (lw, x) = start(0.001);
+        assert!(
+            lw < 4.0 && (x - 100.0).abs() < 1e-9,
+            "a thin start stays put"
+        );
     }
 
     #[test]

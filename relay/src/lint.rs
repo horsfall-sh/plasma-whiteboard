@@ -14,6 +14,7 @@
 //! - `crossings`: one entry, no `id`, when arrows cross each other: how many segment pairs cross
 //!   (`count`; one pair of arrows can cross more than once) and the first arrow pairs (`pairs`).
 //! - `pair_lints_capped`: more than 500 arrows, so the three lints above looked at the first 500. Crossings are not always faults; this is for counting.
+//! - `frame_title_covered`: a shape lies over a frame's title text (`with` names it).
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
@@ -23,6 +24,21 @@ use wb_page::proto::Item;
 use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
+
+/// Where each arrow's label sits, as the scene places it, in page units (three decimals) as
+/// `[x0, y0, x1, y1]`, keyed by the id an agent knows the arrow by.
+pub fn label_boxes(items: &[Value]) -> std::collections::HashMap<String, [f64; 4]> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let r = |x: f64| (x / BW * 1000.0).round() / 1000.0;
+    its.iter()
+        .filter_map(|it| {
+            let b = scene.label_box(&it.id, BW)?;
+            let id = it.st.rf.clone().unwrap_or_else(|| it.id.clone());
+            Some((id, [r(b[0]), r(b[1]), r(b[2]), r(b[3])]))
+        })
+        .collect()
+}
 
 /// The faults in `items` (stored item JSON), at most `max`, every kind.
 pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
@@ -80,10 +96,28 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     }
                 }
             }
-            Shape::Box { .. } => {
+            Shape::Box { kind, .. } => {
                 let Some(b) = wb_page::shape::norm_box(&it.pts) else {
                     continue;
                 };
+                // a frame's title sits at its top left; a shape drawn over it hides the text
+                if *kind == BoxKind::Frame {
+                    if let Some(t) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
+                        for (name, nd) in &scene.nodes {
+                            let r = nd.bb.map(|v| v * BW);
+                            if nd.kind != BoxKind::Frame
+                                && r[0] < t.bounds[2]
+                                && r[2] > t.bounds[0]
+                                && r[1] < t.bounds[3]
+                                && r[3] > t.bounds[1]
+                                && r[1] >= b[1] * BW - 1.0
+                            {
+                                out.push(json!({"lint":"frame_title_covered","id":id,
+                                    "with":name,"title":it.st.l}));
+                            }
+                        }
+                    }
+                }
                 let cuts = |lo: f64, hi: f64, at: f64| lo < at - 1e-3 && hi > at + 1e-3;
                 let (vx, hy) = (
                     [0.0, 1.0].iter().any(|&x| cuts(b[0], b[2], x)),
@@ -260,6 +294,20 @@ mod tests {
             arrow("l", "a", "b", [0.25, 0.14, 0.5, 0.14], "go"),
         ];
         assert!(lint(&items, 50).is_empty(), "{:?}", lint(&items, 50));
+    }
+
+    #[test]
+    fn a_shape_over_a_frames_title_is_frame_title_covered() {
+        let at = |y: f64| {
+            vec![
+                shape("f", "f", "frame", [0.1, 0.1, 0.5, 0.4], Some("Zone title")),
+                shape("m", "m", "rect", [0.12, y, 0.3, y + 0.08], Some("M")),
+            ]
+        };
+        let k = kinds(&lint(&at(0.1), 50));
+        assert!(k.iter().any(|x| x == "frame_title_covered"), "{k:?}");
+        let k = kinds(&lint(&at(0.2), 50));
+        assert!(!k.iter().any(|x| x == "frame_title_covered"), "{k:?}");
     }
 
     #[test]
