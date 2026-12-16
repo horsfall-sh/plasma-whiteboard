@@ -1082,6 +1082,9 @@ impl Scene {
                 o.solid.push((r, name.clone()));
             }
         }
+        if let Some(own) = self.segs.iter().find(|s| s.id == id) {
+            o.own_w = line_w(own.w, bw, 0.5);
+        }
         for sg in self.segs.iter().filter(|s| s.id != id) {
             let mut pl = vec![(sg.p[0] * bw, sg.p[1] * bw)];
             pl.extend(sg.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
