@@ -185,7 +185,7 @@ struct Ctx {
     auto: bool,
     /// Arrows a `reroute` of this call names: their free ends pick their sides again whether or
     /// not anything moved.
-    forced: Vec<usize>,
+    forced: std::collections::HashSet<usize>,
 }
 
 impl Ctx {
@@ -456,7 +456,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 sh["l"] = json!(t);
             }
             let i = c.add(json!({"c":INK,"w":LINE_W,"pts":[0,0,0.5,0,0,0.5],"sh":sh}));
-            c.forced.push(i);
+            c.forced.insert(i);
             style_item(c, i, o)?;
         }
         "set_style" => {
@@ -549,7 +549,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             if tg {
                 sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), pin_of(ts, tt));
             }
-            c.forced.push(i);
+            c.forced.insert(i);
         }
         "reroute" => {
             // pick the sides and the lanes of arrows again: `ids` are arrows, or shapes (every
@@ -592,7 +592,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                         }
                     }
                 }
-                c.forced.push(i);
+                c.forced.insert(i);
             }
         }
         "layout" => layout(c, o)?,
@@ -671,6 +671,18 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// A shape a layout may move: a shape of yours, not a frame (a frame is a container, laid out
+/// by what it holds).
+fn layout_shape(c: &Ctx, key: &str) -> Result<usize, String> {
+    let i = shape_by(c, key)?;
+    if kind(&c.es[i].v) == Some("frame") {
+        return Err(format!(
+            "{key}: a frame cannot be laid out; lay out the shapes in it"
+        ));
+    }
+    Ok(i)
+}
+
 /// A shape of yours by its id or its name.
 fn shape_by(c: &Ctx, key: &str) -> Result<usize, String> {
     let i = c.find(key).or_else(|_| c.shape(key))?;
@@ -702,6 +714,15 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 "mode {m:?}: columns, rows or tiers (tiers are rows)"
             ))
         }
+    };
+    // how the tiers are found when none are given: by `group` or by `arrows` (the default)
+    let by_group = match o.get("by") {
+        None => false,
+        Some(v) => match v.as_str() {
+            Some("group") => true,
+            Some("arrows") => false,
+            _ => return Err(format!("by {v}: group or arrows (or leave it out)")),
+        },
     };
     let gap = num(o, "gap")?.unwrap_or(0.04);
     let tier_gap = num(o, "tier_gap")?.unwrap_or((gap * 2.5).max(0.08));
@@ -736,7 +757,7 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 .as_array()
                 .ok_or("tiers: a list of lists of shape names")?
             {
-                let i = shape_by(c, k.as_str().unwrap_or(""))?;
+                let i = layout_shape(c, k.as_str().unwrap_or(""))?;
                 if sel.contains(&i) {
                     return Err(format!("{}: in two tiers", k.as_str().unwrap_or("")));
                 }
@@ -750,19 +771,23 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     }
     let given = !tiers.is_empty();
     if o.get("all").and_then(Value::as_bool) == Some(true) {
+        if given {
+            return Err("all: not with tiers (the tiers name the shapes)".into());
+        }
         for i in 0..c.es.len() {
-            if !c.es[i].dead
-                && is_shape(&c.es[i].v)
-                && kind(&c.es[i].v) != Some("frame")
-                && !sel.contains(&i)
-                && !given
-            {
+            if !c.es[i].dead && is_shape(&c.es[i].v) && kind(&c.es[i].v) != Some("frame") {
                 sel.push(i);
             }
         }
+        if sel.len() > MAX_LAYOUT_SHAPES {
+            return Err(format!(
+                "all: {} shapes is more than a layout takes ({MAX_LAYOUT_SHAPES}): name the ones to lay out with ids or tiers",
+                sel.len()
+            ));
+        }
     } else if o.get("ids").is_some() {
         for id in names("ids")? {
-            let i = shape_by(c, &id)?;
+            let i = layout_shape(c, &id)?;
             if given && !sel.contains(&i) {
                 return Err(format!("{id}: named in ids but in no tier"));
             }
@@ -770,6 +795,12 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 sel.push(i);
             }
         }
+    }
+    if sel.len() > MAX_LAYOUT_SHAPES {
+        return Err(format!(
+            "layout: {} shapes is more than a layout takes ({MAX_LAYOUT_SHAPES})",
+            sel.len()
+        ));
     }
     if sel.is_empty() {
         return Err("layout: name the shapes with ids or tiers, or give all: true".into());
@@ -792,7 +823,7 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
         }
     };
     if !given {
-        if o.get("by").and_then(Value::as_str) == Some("group") {
+        if by_group {
             let key = |c: &Ctx, i: usize| -> String {
                 c.es[i]
                     .v
@@ -848,7 +879,7 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 .unwrap_or(std::cmp::Ordering::Equal),
         });
     }
-    if o.get("by").is_some() && order.is_empty() {
+    if by_group && order.is_empty() {
         for t in tiers.iter_mut() {
             t.sort_by(|&a, &b| {
                 stand(c, a)
@@ -942,12 +973,10 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
         let len = used[k] + gap * (t.len() as f64 - 1.0);
         let mut b = origin_b + (inside - len) * align;
         for &i in t {
-            let (_, _, sw, sh) = size(c, i);
             let (d_across, d_along) = dims(c, i);
             // each shape is centred across its tier
             let (na, nb) = (a + (thick[k] - d_across) / 2.0, b);
             let (nx, ny) = if columns { (na, nb) } else { (nb, na) };
-            let _ = (sw, sh);
             let (ox, oy, _, _) = size(c, i);
             let (dx, dy) = (nx - ox, ny - oy);
             let mut p = pts(&c.es[i].v);
@@ -968,6 +997,11 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The most shapes one `layout` places (it works the shapes, arrows and tiers in loops).
+const MAX_LAYOUT_SHAPES: usize = 500;
+/// The deepest the layered layout's cycle-finding walk goes before it stops descending.
+const MAX_WALK_DEPTH: usize = 200;
+
 /// The layered layout's tiers: a shape sits one tier after the arrows that point at it (arrows
 /// that would close a loop are ignored), and each tier is ordered by where its neighbours stand
 /// in the tier before and after it, so arrows cross less.
@@ -983,6 +1017,7 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
     };
     let idx = |name: &str| sel.iter().position(|&i| node(&c.es[i].v) == Some(name));
     let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
     for e in
         c.es.iter()
             .filter(|e| !e.dead && kind(&e.v) == Some("line"))
@@ -993,7 +1028,7 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
                 .and_then(idx)
         };
         if let (Some(a), Some(b)) = (end("a"), end("b")) {
-            if a != b && !edges.contains(&(a, b)) {
+            if a != b && seen.insert((a, b)) {
                 edges.push((a, b));
             }
         }
@@ -1008,17 +1043,22 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let (mut state, mut keep) = (vec![0u8; n], edges.clone());
+    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(a, b) in &edges {
+        out_edges[a].push(b);
+    }
     fn walk(
         u: usize,
-        edges: &[(usize, usize)],
-        state: &mut Vec<u8>,
+        depth: usize,
+        out_edges: &[Vec<usize>],
+        state: &mut [u8],
         keep: &mut Vec<(usize, usize)>,
     ) {
         state[u] = 1;
-        for &(a, b) in edges.iter().filter(|e| e.0 == u) {
+        for &b in &out_edges[u] {
             match state[b] {
-                0 => walk(b, edges, state, keep),
-                1 => keep.retain(|e| *e != (a, b)),
+                0 if depth < MAX_WALK_DEPTH => walk(b, depth + 1, out_edges, state, keep),
+                1 => keep.retain(|e| *e != (u, b)),
                 _ => {}
             }
         }
@@ -1026,7 +1066,7 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
     }
     for &u in &start {
         if state[u] == 0 {
-            walk(u, &edges, &mut state, &mut keep);
+            walk(u, 0, &out_edges, &mut state, &mut keep);
         }
     }
     let mut rank = vec![0usize; n];
@@ -1134,7 +1174,9 @@ fn reroute(c: &mut Ctx) {
             nodes.get(n)?;
             Some(LEnd {
                 n: n.to_string(),
-                s: c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8,
+                s: u8::try_from(c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()?)
+                    .ok()
+                    .filter(|s| *s <= 3)?,
                 t: c.es[i]
                     .v
                     .pointer(&format!("/sh/{k}/t"))
@@ -1165,8 +1207,7 @@ fn reroute(c: &mut Ctx) {
             at.push(i);
         }
     }
-    for (l, d) in lns.iter().zip(lanes::replan(&nodes, &lns)) {
-        let i = at[lns.iter().position(|x| x.id == l.id).unwrap_or(0)];
+    for ((l, &i), d) in lns.iter().zip(&at).zip(lanes::replan(&nodes, &lns)) {
         let (na, nb) = (&nodes[&l.a.n], &nodes[&l.b.n]);
         let kname = |n: &str| {
             c.shape(n)
@@ -1317,15 +1358,14 @@ fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
     let mut end = |k: &str, at: (f64, f64)| {
         let out = (|| {
             let n = c.es[i].v.pointer(&format!("/sh/{k}/n"))?.as_str()?;
-            let s = c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()? as u8;
+            let s = u8::try_from(c.es[i].v.pointer(&format!("/sh/{k}/s"))?.as_u64()?)
+                .ok()
+                .filter(|s| *s <= 3)?;
             let j = c.shape(n).ok()?;
             let b = bbox(&c.es[j].v)?;
             own.push([b.0, b.1, b.2, b.3]);
             names.push(node(&c.es[j].v)?.to_string());
-            Some(wb_page::route::normal(
-                kind(&c.es[j].v) == Some("tri"),
-                s % 4,
-            ))
+            Some(wb_page::route::normal(kind(&c.es[j].v) == Some("tri"), s))
         })();
         wb_page::route::End { at, out }
     };
@@ -1458,7 +1498,7 @@ pub fn plan(
         routes: Vec::new(),
         orders: Vec::new(),
         auto,
-        forced: Vec::new(),
+        forced: std::collections::HashSet::new(),
     };
     // the stack, as the board draws it: an edited item sits at its `z`, not at its new seq
     let key = |e: &E| {
@@ -2540,10 +2580,116 @@ mod tests {
         assert!(b.go(json!([{"op":"layout"}])).is_err());
     }
 
+    fn crossing_count(b: &Board) -> u64 {
+        crate::lint::lint(&b.all(), 50)
+            .iter()
+            .find(|f| f["lint"] == "crossings")
+            .and_then(|f| f["count"].as_u64())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn layout_refuses_a_bad_tier_list_and_a_bad_by() {
+        let mut b = four_boxes();
+        let err = |b: &mut Board, ops: Value| b.go(ops).err().expect("refused");
+        // a shape in two tiers
+        let e = err(
+            &mut b,
+            json!([{"op":"layout","tiers":[["a","b"],["b","c"]]}]),
+        );
+        assert!(e.contains("in two tiers"), "{e}");
+        // an id named in ids but in no tier
+        let e = err(
+            &mut b,
+            json!([{"op":"layout","tiers":[["a","b"]],"ids":["a","d"]}]),
+        );
+        assert!(e.contains("in no tier"), "{e}");
+        // an unknown shape
+        let e = err(&mut b, json!([{"op":"layout","tiers":[["a","nope"]]}]));
+        assert!(e.contains("nope"), "{e}");
+        // all with tiers
+        let e = err(
+            &mut b,
+            json!([{"op":"layout","all":true,"tiers":[["a"],["b"]]}]),
+        );
+        assert!(e.contains("not with tiers"), "{e}");
+        // by is group or arrows
+        for by in [json!("sideways"), json!(3), json!(["group"])] {
+            let e = err(&mut b, json!([{"op":"layout","all":true,"by":by}]));
+            assert!(e.contains("group or arrows"), "{e}");
+        }
+        b.go(json!([{"op":"layout","all":true,"by":"arrows"}]))
+            .unwrap();
+        // a frame is not laid out
+        b.go(json!([{"op":"add_shape","name":"f","kind":"frame","x":0.0,"y":0.0,"w":0.5,"h":0.4}]))
+            .unwrap();
+        let e = err(&mut b, json!([{"op":"layout","tiers":[["a"],["f"]]}]));
+        assert!(e.contains("frame"), "{e}");
+        let e = err(&mut b, json!([{"op":"layout","ids":["f"]}]));
+        assert!(e.contains("frame"), "{e}");
+    }
+
+    #[test]
+    fn layout_by_arrows_lowers_crossings_and_survives_a_cycle() {
+        // a-d and b-c cross when a is above b and c above d
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":-0.8,"y":0.1,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"b","x":-0.8,"y":0.5,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"c","x":0.6,"y":0.1,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"d","x":0.6,"y":0.5,"w":0.1,"h":0.06},
+            {"op":"add_line","from":"a","to":"d"},
+            {"op":"add_line","from":"b","to":"c"}]))
+            .unwrap();
+        let before = crossing_count(&b);
+        assert!(before >= 1, "set up with a crossing");
+        b.go(json!([{"op":"layout","mode":"columns","all":true}]))
+            .unwrap();
+        assert!(
+            crossing_count(&b) < before,
+            "{} then {}",
+            before,
+            crossing_count(&b)
+        );
+        // a loop (a to b to a) still lays out: the back edge is ignored, two tiers
+        let mut b = Board::new();
+        b.go(json!([
+            {"op":"add_shape","name":"a","x":0.1,"y":0.2,"w":0.1,"h":0.06},
+            {"op":"add_shape","name":"b","x":0.1,"y":0.3,"w":0.1,"h":0.06},
+            {"op":"add_line","from":"a","to":"b"},
+            {"op":"add_line","from":"b","to":"a"}]))
+            .unwrap();
+        b.go(json!([{"op":"layout","mode":"columns","all":true}]))
+            .unwrap();
+        let (a, bb) = (at(&b, "a"), at(&b, "b"));
+        assert!(a.2 < bb.0 || bb.2 < a.0, "two tiers: {a:?} {bb:?}");
+    }
+
+    #[test]
+    fn layout_all_is_capped() {
+        let mut b = Board::new();
+        let mut ops: Vec<Value> = Vec::new();
+        for k in 0..=MAX_LAYOUT_SHAPES {
+            ops.push(
+                json!({"op":"add_shape","name":format!("s{k}"),"x":0.0,"y":0.0,"w":0.01,"h":0.01}),
+            );
+            if ops.len() == 100 {
+                b.go(Value::Array(std::mem::take(&mut ops))).unwrap();
+            }
+        }
+        b.go(Value::Array(ops)).unwrap();
+        let e = b
+            .go(json!([{"op":"layout","all":true}]))
+            .err()
+            .expect("refused");
+        assert!(e.contains("more than a layout takes"), "{e}");
+    }
+
     #[test]
     fn a_layout_is_one_undo_step() {
         let mut b = four_boxes();
         let before = at(&b, "d");
+        let arrows_before: Vec<Vec<f64>> = (0..4).map(|k| pts(&b.line(k))).collect();
         let mut last = Last::default();
         let p = plan(
             &b.0,
@@ -2560,6 +2706,7 @@ mod tests {
             json: f.to_string(),
         }));
         assert!(at(&b, "d") != before);
+        let arrows_laid_out: Vec<Vec<f64>> = (0..4).map(|k| pts(&b.line(k))).collect();
         let q = plan(&b.0, &json!([{"op":"undo"}]), "n", &last, true).unwrap();
         b.0.retain(|it| !q.undo.contains(&it.id));
         b.0.extend(q.frames.iter().map(|f| Item {
@@ -2568,6 +2715,10 @@ mod tests {
         }));
         assert_eq!(at(&b, "d"), before, "one undo takes the whole layout back");
         assert_eq!(at(&b, "a").0, 0.05);
+        // and the arrows go back with the shapes
+        let arrows: Vec<Vec<f64>> = (0..4).map(|k| pts(&b.line(k))).collect();
+        assert_eq!(arrows, arrows_before, "the arrow points are back too");
+        assert_ne!(arrows, arrows_laid_out);
     }
 
     #[test]
