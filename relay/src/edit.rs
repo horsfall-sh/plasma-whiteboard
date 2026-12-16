@@ -1749,7 +1749,9 @@ mod tests {
         // F3: move and set_group take the shape's name as well as its id
         assert!(run(json!([{"op":"move","id":"mine","dx":0.1}])).is_ok());
         assert!(run(json!([{"op":"move","id":"a1","dx":0.1}])).is_ok());
-        let e = run(json!([{"op":"move","id":"nope","dx":0.1}])).unwrap_err();
+        let e = run(json!([{"op":"move","id":"nope","dx":0.1}]))
+            .err()
+            .expect("an error");
         assert!(e.contains("expected a name or an id"), "{e}");
         // F1: group on add_shape and set_group work; a key no op takes is refused
         assert!(
@@ -1757,9 +1759,13 @@ mod tests {
         );
         assert!(run(json!([{"op":"set_group","id":"mine","group":"tier-2"}])).is_ok());
         assert!(run(json!([{"op":"set_group","ids":["a1"],"group":null}])).is_ok());
-        let e = run(json!([{"op":"set_group","id":"a1","group":"bad name"}])).unwrap_err();
+        let e = run(json!([{"op":"set_group","id":"a1","group":"bad name"}]))
+            .err()
+            .expect("an error");
         assert!(e.contains("group:"), "{e}");
-        let e = run(json!([{"op":"add_shape","name":"g2","x":0.4,"y":0.4,"grp":"x"}])).unwrap_err();
+        let e = run(json!([{"op":"add_shape","name":"g2","x":0.4,"y":0.4,"grp":"x"}]))
+            .err()
+            .expect("an error");
         assert!(
             e.contains("`grp` is not a key") && e.contains("group"),
             "{e}"
