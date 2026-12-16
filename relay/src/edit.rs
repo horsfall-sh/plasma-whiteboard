@@ -190,7 +190,7 @@ fn num(o: &Value, k: &str) -> Result<Option<f64>, String> {
     }
 }
 fn need(o: &Value, k: &str) -> Result<f64, String> {
-    num(o, k)?.ok_or_else(|| format!("{k}: needed"))
+    num(o, k)?.ok_or_else(|| format!("{k}: needed (a number in page units)"))
 }
 fn text_of(o: &Value, k: &str) -> Result<Option<String>, String> {
     match o.get(k) {
@@ -503,19 +503,98 @@ fn end_json(n: &str, s: u8, t: f64, pin: u8) -> Value {
 
 /// Refuse a key an op does not take, naming the valid ones: a dropped key must not pass
 /// silently (`group` once did).
-fn only_keys(o: &Value, op: &str, own: &[&str]) -> Result<(), String> {
-    if let Some(m) = o.as_object() {
-        for k in m.keys() {
-            if k != "op" && !own.contains(&k.as_str()) && !look::STYLE_KEYS.contains(&k.as_str()) {
-                let valid: Vec<&str> = own.iter().chain(look::STYLE_KEYS).copied().collect();
-                return Err(format!(
-                    "{op}: `{k}` is not a key of this op; valid keys: {}",
-                    valid.join(", ")
-                ));
-            }
-        }
+fn only_keys(o: &Value, op: &str) -> Result<(), String> {
+    let (Some(own), Some(m)) = (own_keys(op), o.as_object()) else {
+        return Ok(());
+    };
+    let bad: Vec<&str> = m
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k != "op" && !own.contains(k) && !look::STYLE_KEYS.contains(k))
+        .collect();
+    let what = match bad.len() {
+        0 => return Ok(()),
+        1 => "is not a key",
+        _ => "are not keys",
+    };
+    let valid: Vec<&str> = own.iter().chain(look::STYLE_KEYS).copied().collect();
+    let hint = if bad.iter().any(|k| matches!(*k, "color" | "colour")) {
+        " (colours are stroke, fill and text_color)"
+    } else {
+        ""
+    };
+    Err(format!(
+        "{op}: `{}` {what} of this op{hint}; valid keys: {}",
+        bad.join("`, `"),
+        valid.join(", ")
+    ))
+}
+
+/// The keys an op takes besides the style keys, for the ops that refuse any other.
+fn own_keys(op: &str) -> Option<&'static [&'static str]> {
+    Some(match op {
+        "set_group" => &["id", "ids", "group"],
+        "fit_frame" => &["id", "members", "pad", "title_pad"],
+        "add_shape" => &[
+            "name",
+            "kind",
+            "x",
+            "y",
+            "w",
+            "h",
+            "text",
+            "label",
+            "group",
+            "style",
+            "level_with",
+        ],
+        "add_line" => &["from", "to", "heads", "label", "text", "style"],
+        _ => return None,
+    })
+}
+
+/// What can be told about an op without running it, every fault at once: [`one`] stops at its
+/// first.
+fn faults(o: &Value) -> Vec<String> {
+    let op = o.get("op").and_then(Value::as_str).unwrap_or("");
+    let mut out: Vec<String> = only_keys(o, op).err().into_iter().collect();
+    if matches!(op, "add_shape" | "add_text" | "add_line" | "set_style") {
+        out.extend(look::style_errors(o));
     }
-    Ok(())
+    let needed: &[&str] = match op {
+        "add_shape" if o.get("level_with").is_some_and(|v| !v.is_null()) => &["x"],
+        "add_shape" | "add_text" => &["x", "y"],
+        "resize" => &["w", "h"],
+        _ => &[],
+    };
+    out.extend(needed.iter().filter_map(|k| need(o, k).err()));
+    out
+}
+
+/// The names an op refers to.
+fn refers_to(o: &Value) -> Vec<&str> {
+    let mut out: Vec<&str> = ["from", "to", "id", "level_with"]
+        .iter()
+        .filter_map(|k| {
+            let v = o.get(k)?;
+            v.as_str().or_else(|| v.get("n")?.as_str())
+        })
+        .collect();
+    if let Some(a) = o.get("ids").and_then(Value::as_array) {
+        out.extend(a.iter().filter_map(Value::as_str));
+    }
+    out
+}
+
+/// All the faults of a call in one reply, the first twelve written out.
+pub(crate) fn all_faults(mut errs: Vec<String>) -> String {
+    const SHOWN: usize = 12;
+    let more = errs.len().saturating_sub(SHOWN);
+    errs.truncate(SHOWN);
+    if more > 0 {
+        errs.push(format!("and {more} more"));
+    }
+    errs.join("\n")
 }
 
 /// A group tag from an op: 1 to 40 letters, digits, - or _; null clears it.
@@ -532,7 +611,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
         "set_group" => {
-            only_keys(o, op, &["id", "ids", "group"])?;
+            only_keys(o, op)?;
             let g = group_of(o)?.ok_or("group: needed (a name, or null to clear)")?;
             for id in ids_of(o)? {
                 let i = c.find(&id)?;
@@ -547,7 +626,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             }
         }
         "fit_frame" => {
-            only_keys(o, op, &["id", "members", "pad", "title_pad"])?;
+            only_keys(o, op)?;
             let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
             if kind(&c.es[f].v) != Some("frame") {
                 return Err("fit_frame: id must be a frame".into());
@@ -583,11 +662,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             set_pts(c.edit(f), &[nx0, ny0, 0.5, nx1, ny1, 0.5]);
         }
         "add_shape" => {
-            only_keys(
-                o,
-                op,
-                &["name", "kind", "x", "y", "w", "h", "text", "label", "group", "style", "level_with"],
-            )?;
+            only_keys(o, op)?;
             let name = o.get("name").and_then(Value::as_str).unwrap_or("");
             let kname = o.get("kind").and_then(Value::as_str).unwrap_or("rect");
             let (k, rr) = look::kind(kname).ok_or(format!("kind: {}", look::KINDS))?;
@@ -635,7 +710,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             style_item(c, i, o)?;
         }
         "add_line" => {
-            only_keys(o, op, &["from", "to", "heads", "label", "text", "style"])?;
+            only_keys(o, op)?;
             let name = |k: &str| match o.get(k) {
                 Some(Value::Object(m)) => m.get("n").and_then(Value::as_str).unwrap_or(""),
                 v => v.and_then(Value::as_str).unwrap_or(""),
@@ -1840,9 +1915,33 @@ pub fn plan(
         }
     }
     // an `undo` first, then any further ops of the same call on what is left
+    // every op is tried, so one reply reports every fault; nothing is written if any failed
+    let mut errs = Vec::new();
+    let mut lost: Vec<(&str, usize)> = Vec::new();
     for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
         let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
-        one(&mut c, o).map_err(|e| format!("op {} ({name}): {e}", n + 1))?;
+        let mut here = faults(o);
+        if let Err(e) = one(&mut c, o) {
+            if !here.contains(&e) {
+                // a shape an earlier, refused op should have added is not a fault of its own
+                let after = lost.iter().find(|l| refers_to(o).contains(&l.0));
+                here.push(match after {
+                    Some((_, k)) => format!("{e} (may follow from op {k})"),
+                    None => e,
+                });
+            }
+        }
+        if !here.is_empty() {
+            if name == "add_shape" {
+                if let Some(s) = o.get("name").and_then(Value::as_str) {
+                    lost.push((s, n + 1));
+                }
+            }
+            errs.extend(here.iter().map(|e| format!("op {} ({name}): {e}", n + 1)));
+        }
+    }
+    if !errs.is_empty() {
+        return Err(all_faults(errs));
     }
     if ops.len() > usize::from(undoing) {
         reroute(&mut c);
@@ -1965,6 +2064,29 @@ mod tests {
 
     fn run(ops: Value) -> Result<Plan, String> {
         plan(&mine(), &ops, "n", &Last::default(), true)
+    }
+
+    #[test]
+    fn one_reply_names_every_fault_of_a_call() {
+        let e = run(json!([
+            {"op":"add_shape","name":"a","x":0.1,"y":0.1,"color":"red","stroke_width":3},
+            {"op":"add_shape","name":"f","kind":"frame","y":0.1,"style":{"fil":"red","dash":"x"}},
+            {"op":"add_line","from":"a","to":"f"}
+        ]))
+        .err()
+        .expect("refused");
+        for want in [
+            "op 1 (add_shape): add_shape: `color` is not a key",
+            "colours are stroke, fill and text_color",
+            "op 1 (add_shape): stroke_width: thin, normal, thick, heavy",
+            "in page units",
+            "op 2 (add_shape): style.fil: not a style key",
+            "op 2 (add_shape): dash: solid, dashed or dotted",
+            "op 2 (add_shape): x: needed",
+            "may follow from op 1",
+        ] {
+            assert!(e.contains(want), "{want:?} not in {e}");
+        }
     }
 
     #[test]

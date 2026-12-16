@@ -473,6 +473,28 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         ));
     }
 
+    // every style fault of every node and edge in one reply
+    let mut bad = Vec::new();
+    for n in nodes_in {
+        let who = s(n, "name").unwrap_or("?");
+        bad.extend(
+            look::style_errors(n)
+                .iter()
+                .map(|e| format!("node {who}: {e}")),
+        );
+    }
+    for e in edges_in {
+        let (a, b) = (s(e, "from").unwrap_or("?"), s(e, "to").unwrap_or("?"));
+        bad.extend(
+            look::style_errors(e)
+                .iter()
+                .map(|x| format!("edge {a} to {b}: {x}")),
+        );
+    }
+    if !bad.is_empty() {
+        return Err(crate::edit::all_faults(bad));
+    }
+
     let mut nodes: Vec<Node> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for n in nodes_in {

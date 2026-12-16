@@ -147,6 +147,9 @@ pub fn size_name(fs: f64) -> Value {
     json!(fs)
 }
 
+const WIDTH_WORDS: &str = "stroke_width: thin, normal, thick, heavy or a number from 0.0005 \
+     to 0.05 in page units (normal is 0.003)";
+
 /// An outline width: thin, normal, thick, heavy, or board units from 0.0005 to 0.05.
 pub fn stroke_width(v: &Value) -> Result<f64, String> {
     match v {
@@ -155,13 +158,13 @@ pub fn stroke_width(v: &Value) -> Result<f64, String> {
             "normal" => Ok(LINE_W),
             "thick" => Ok(0.006),
             "heavy" => Ok(0.01),
-            _ => Err("stroke_width: thin, normal, thick, heavy or a number".into()),
+            _ => Err(WIDTH_WORDS.into()),
         },
         Value::Number(n) => n
             .as_f64()
             .filter(|x| (0.0005..=0.05).contains(x))
-            .ok_or_else(|| "stroke_width: a number from 0.0005 to 0.05".to_string()),
-        _ => Err("stroke_width: thin, normal, thick, heavy or a number".into()),
+            .ok_or_else(|| WIDTH_WORDS.to_string()),
+        _ => Err(WIDTH_WORDS.into()),
     }
 }
 
@@ -197,13 +200,10 @@ pub fn requested(o: &Value) -> Result<Map<String, Value>, String> {
     match o.get("style") {
         None | Some(Value::Null) => {}
         Some(Value::Object(s)) => {
+            if let Some(e) = unknown_style_keys(s) {
+                return Err(e);
+            }
             for (k, v) in s {
-                if !STYLE_KEYS.contains(&k.as_str()) {
-                    return Err(format!(
-                        "style.{k}: not a style key; use {}",
-                        STYLE_KEYS.join(", ")
-                    ));
-                }
                 m.insert(k.clone(), v.clone());
             }
         }
@@ -217,6 +217,66 @@ pub fn requested(o: &Value) -> Result<Map<String, Value>, String> {
         }
     }
     Ok(m)
+}
+
+/// The refusal for the keys of a `style` object that are not style keys, all of them at once.
+fn unknown_style_keys(s: &Map<String, Value>) -> Option<String> {
+    let bad: Vec<String> = s
+        .keys()
+        .filter(|k| !STYLE_KEYS.contains(&k.as_str()))
+        .map(|k| format!("style.{k}"))
+        .collect();
+    let what = match bad.len() {
+        0 => return None,
+        1 => "not a style key",
+        _ => "not style keys",
+    };
+    Some(format!(
+        "{}: {what}; use {}",
+        bad.join(", "),
+        STYLE_KEYS.join(", ")
+    ))
+}
+
+/// Every style fault of an op, not only the first: the unknown keys of `style`, `emphasis`,
+/// and each value that does not parse. [`apply`] stops at its first, which made an agent
+/// learn them one refusal at a time.
+pub fn style_errors(o: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut o = o.clone();
+    if let Some(Value::Object(s)) = o.get_mut("style") {
+        if let Some(e) = unknown_style_keys(s) {
+            out.push(e);
+            s.retain(|k, _| STYLE_KEYS.contains(&k.as_str()));
+        }
+    }
+    if let Err(e) = emphasise(&o, &mut Map::new()) {
+        out.push(e);
+    }
+    let st = match requested(&o) {
+        Ok(st) => st,
+        Err(e) => {
+            out.push(e);
+            return out;
+        }
+    };
+    for (key, val) in &st {
+        if key == "route" {
+            if !matches!(val.as_str(), Some("straight" | "elbow" | "curve" | "lazy")) {
+                out.push("route: straight, elbow, curve or lazy".into());
+            }
+            continue;
+        }
+        // try the value on an item of a kind that takes the key
+        let line = key == "avoid" || key.starts_with("label_");
+        let k = if line { "line" } else { "rect" };
+        let mut v = json!({"c":INK,"w":LINE_W,"pts":[0.0,0.0,0.5,0.1,0.1,0.5],"sh":{"k":k}});
+        let one = std::iter::once((key.clone(), val.clone())).collect();
+        if let Err(e) = apply(&mut v, &one) {
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// `emphasis: true` on a node or edge marks the main path: a thick stroke in the accent colour,
