@@ -25,6 +25,21 @@ use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
 
+/// Where each arrow's label sits, as the scene places it, in page units (three decimals) as
+/// `[x0, y0, x1, y1]`, keyed by the id an agent knows the arrow by.
+pub fn label_boxes(items: &[Value]) -> std::collections::HashMap<String, [f64; 4]> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let r = |x: f64| (x / BW * 1000.0).round() / 1000.0;
+    its.iter()
+        .filter_map(|it| {
+            let b = scene.label_box(&it.id, BW)?;
+            let id = it.st.rf.clone().unwrap_or_else(|| it.id.clone());
+            Some((id, [r(b[0]), r(b[1]), r(b[2]), r(b[3])]))
+        })
+        .collect()
+}
+
 /// The faults in `items` (stored item JSON), at most `max`, every kind.
 pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     lint_with(items, max, true)

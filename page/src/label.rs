@@ -554,7 +554,8 @@ pub fn on_line(
     );
     let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
     // the arrow's own route is an obstacle too: a bend of an elbow can pass the label's spot
-    let manual = st.lx.is_some() || st.ly.is_some();
+    let absolute = st.ax.is_some() || st.ay.is_some();
+    let manual = st.lx.is_some() || st.ly.is_some() || absolute;
     let mut obs = obs.clone();
     if !manual {
         obs.lines.push((route.to_vec(), "own".to_string()));
@@ -592,6 +593,13 @@ pub fn on_line(
             if manual {
                 cx += st.lx.unwrap_or(0.0) * bw;
                 cy += st.ly.unwrap_or(0.0) * bw;
+            }
+            // an absolute place wins over the line-relative home: the centre is exactly there
+            if let Some(x) = st.ax {
+                cx = x * bw;
+            }
+            if let Some(y) = st.ay {
+                cy = y * bw;
             }
             let r = [
                 cx - w / 2.0 - HALO,
@@ -999,6 +1007,16 @@ mod tests {
         let nudged = on_line(&line, &s, ink, 1000.0, &mut m, &obs).unwrap();
         assert!((nudged.bounds[0] - home.bounds[0] - 50.0).abs() < 1e-6);
         assert!((nudged.bounds[1] - home.bounds[1] + 20.0).abs() < 1e-6);
+        // an absolute place puts the label centre exactly there, whatever the line does
+        let mut s = st("sql");
+        s.ax = Some(0.3);
+        s.ay = Some(0.1);
+        let at = on_line(&line, &s, ink, 1000.0, &mut m, &obs).unwrap();
+        let c = [
+            (at.bounds[0] + at.bounds[2]) / 2.0,
+            (at.bounds[1] + at.bounds[3]) / 2.0,
+        ];
+        assert!((c[0] - 300.0).abs() < 1e-6 && (c[1] - 100.0).abs() < 1e-6);
         // lt starts the label along the route
         let mut s = st("sql");
         s.lt = Some(0.8);

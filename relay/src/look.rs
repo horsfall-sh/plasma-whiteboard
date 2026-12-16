@@ -175,6 +175,8 @@ pub const STYLE_KEYS: &[&str] = &[
     "label_dx",
     "label_dy",
     "label_t",
+    "label_x",
+    "label_y",
     "shadow",
     "gradient",
 ];
@@ -560,13 +562,15 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                 };
                 set_or_clear(sh_of(v), "lw", lw);
             }
-            "label_dx" | "label_dy" | "label_t" if line => {
+            "label_dx" | "label_dy" | "label_t" | "label_x" | "label_y" if line => {
                 // a hand placement of an arrow's label: a nudge from where the line puts it
                 // (a share of the board width, -1.5 to 1.5) and where along the route it starts
                 // (0 to 1); null puts it back to the placer's own choice
                 let (wire, lo, hi) = match key.as_str() {
                     "label_dx" => ("lx", -1.5, 1.5),
                     "label_dy" => ("ly", -1.5, 1.5),
+                    "label_x" => ("ax", -1.0, 2.0),
+                    "label_y" => ("ay", -0.5625, 1.125),
                     _ => ("lt", 0.0, 1.0),
                 };
                 let x = if clear {
@@ -703,7 +707,13 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         if let Some(x) = get("lw") {
             m.insert("label_max_width".into(), x.clone());
         }
-        for (wire, said) in [("lx", "label_dx"), ("ly", "label_dy"), ("lt", "label_t")] {
+        for (wire, said) in [
+            ("lx", "label_dx"),
+            ("ly", "label_dy"),
+            ("lt", "label_t"),
+            ("ax", "label_x"),
+            ("ay", "label_y"),
+        ] {
             if let Some(x) = get(wire) {
                 m.insert(said.into(), x.clone());
             }

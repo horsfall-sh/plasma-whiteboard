@@ -321,6 +321,10 @@ pub struct Style {
     pub ly: Option<f64>,
     /// Where along an arrow's route its label starts, 0 to 1 (`lt`); absent: the middle.
     pub lt: Option<f64>,
+    /// An absolute place for an arrow's label centre, page units (`ax`, `ay`): the label sits
+    /// exactly there, no search and no nudge; overlaps are reported, never moved.
+    pub ax: Option<f64>,
+    pub ay: Option<f64>,
     /// Corner radius of a box, a share of its shorter side (`rr`).
     pub rr: Option<f64>,
     /// Opacity of the whole item (`o`); absent: opaque.
@@ -432,6 +436,8 @@ impl Style {
             lx: num("lx").map(|x| x.clamp(-1.5, 1.5)),
             ly: num("ly").map(|x| x.clamp(-1.5, 1.5)),
             lt: num("lt").map(|x| x.clamp(0.0, 1.0)),
+            ax: num("ax").map(|x| x.clamp(-1.0, 2.0)),
+            ay: num("ay").map(|x| x.clamp(-0.5625, 1.125)),
             rr: num("rr").map(|x| x.clamp(0.0, 0.5)),
             o: num("o").map(|x| x.clamp(0.05, 1.0)),
             rf: v.get("rf").and_then(Value::as_str).map(str::to_string),
@@ -472,7 +478,13 @@ impl Style {
         if let (false, Some(x)) = (boxy, self.lw) {
             f.push(("lw", J::Num(x)));
         }
-        for (k, v) in [("lx", self.lx), ("ly", self.ly), ("lt", self.lt)] {
+        for (k, v) in [
+            ("lx", self.lx),
+            ("ly", self.ly),
+            ("lt", self.lt),
+            ("ax", self.ax),
+            ("ay", self.ay),
+        ] {
             if let (false, Some(x)) = (boxy, v) {
                 f.push((k, J::Num(x)));
             }
@@ -1142,6 +1154,8 @@ impl Scene {
         let st = Style {
             lx: Some(0.0),
             ly: Some(0.0),
+            ax: None,
+            ay: None,
             ..lab.0.clone()
         };
         let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
