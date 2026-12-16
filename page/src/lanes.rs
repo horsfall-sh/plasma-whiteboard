@@ -107,14 +107,15 @@ fn t_at(side: u8, bb: &[f64; 4], c: f64) -> f64 {
 /// between `node`s that face each other: a head length, and at least a tenth of the side. When
 /// the two sides' safe spans do not meet (the boxes overlap only a little), no straight run can
 /// keep that distance on both, so both ends may come as near as half the overlap; held off their
-/// own corners instead, the run would keep a step.
+/// own corners instead, the run would keep a step. Only for plain rectangles, and only used for
+/// an arrow that is alone on both of its sides.
 fn safe_edge(node: &[Node; 2], i0: usize, i1: usize, span: f64) -> f64 {
     let full = (0.032 / span).max(0.1);
     let (a, b) = (&node[0].bb, &node[1].bb);
     let inset = |r: &[f64; 4]| 0.032_f64.max(0.1 * (r[i1] - r[i0]));
     let meet = (a[i0] + inset(a)).max(b[i0] + inset(b)) <= (a[i1] - inset(a)).min(b[i1] - inset(b));
     let over = a[i1].min(b[i1]) - a[i0].max(b[i0]);
-    if meet || over <= 0.0 {
+    if meet || over <= 0.0 || node.iter().any(|n| n.kind != BoxKind::Rect) {
         return full;
     }
     ((over / 2.0).min(0.032) / span).max(0.1)
@@ -232,6 +233,8 @@ struct W {
     node: [Node; 2],
     name: [String; 2],
     touched: bool,
+    /// alone on its side at both ends
+    lone: bool,
 }
 
 /// The least distance, in page units, between two ends on one side: a head length and a little.
@@ -270,7 +273,11 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
         any |= want.is_some();
         let (t, near) = match want {
             Some(c) => {
-                let near = safe_edge(&w.node, a0, a1, span);
+                let near = if w.lone {
+                    safe_edge(&w.node, a0, a1, span)
+                } else {
+                    edge
+                };
                 (t_at(side, &bb, c).clamp(near, 1.0 - near), near)
             }
             None => (w.t[k], edge),
@@ -344,7 +351,7 @@ fn follow(w: &mut W, alone: [bool; 2]) {
         if span <= 0.0 {
             continue;
         }
-        let edge = safe_edge(&w.node, i0, i1, span);
+        let edge = (0.032 / span).max(0.1);
         let want = t_at(w.s[k], bb, coord[1 - k]);
         if edge < 0.5 && (edge - 1e-9..=1.0 - edge + 1e-9).contains(&want) {
             w.t[k] = want;
@@ -376,6 +383,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
             node: [*na, *nb],
             name: [l.a.n.clone(), l.b.n.clone()],
             touched,
+            lone: false,
         };
         if touched {
             let (sa, sb) = auto_sides(na, nb);
@@ -413,7 +421,8 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                 .iter()
                 .any(|g| g.0 == (w.name[k].clone(), w.s[k]) && g.1.len() == 1 && g.1[0] == (i, k))
         };
-        if alone(0) && alone(1) {
+        w.lone = alone(0) && alone(1);
+        if w.lone {
             level_run(&mut w.t, &w.s, &w.pin, &w.node);
             snap_level(&mut w.t, &w.s, &w.pin, &w.node);
         }
