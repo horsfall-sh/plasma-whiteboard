@@ -257,6 +257,36 @@ fn wrap(text: &str, size: f64, max_w: f64, m: &mut dyn FnMut(&str) -> f64) -> Ve
     out
 }
 
+/// `lines` of a wrapped `text` evened out: the narrowest wrap that takes no more lines, so no
+/// word is left alone under a long line.
+fn balance(
+    text: &str,
+    size: f64,
+    max_w: f64,
+    lines: Vec<(String, f64)>,
+    m: &mut dyn FnMut(&str) -> f64,
+) -> Vec<(String, f64)> {
+    // a line already over the width, or a cut one, stays as it is
+    if lines.len() < 2
+        || lines.iter().any(|l| l.1 > max_w + 1e-6)
+        || lines.last().is_some_and(|l| l.0.ends_with('…'))
+    {
+        return lines;
+    }
+    let (mut lo, mut hi) = (0.0, max_w);
+    let mut best = lines;
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        let t = wrap(text, size, mid, m);
+        if t.len() <= best.len() && t.iter().all(|l| l.1 <= mid + 1e-6) {
+            (best, hi) = (t, mid);
+        } else {
+            lo = mid;
+        }
+    }
+    best
+}
+
 /// The text fitted to `aw` by `ah` px: the size it ended at and its lines with their widths.
 /// It starts at `base` px and shrinks by a tenth at a time to `floor` px; at the floor what
 /// still does not fit loses its last lines, ending in an ellipsis.
@@ -557,6 +587,8 @@ pub fn on_line(
         6.0 * base * geom::LINE_HEIGHT,
         boldm,
     );
+    // A-270 94: one line when it fits, else lines of about one length
+    let lines = balance(text, size, cap, lines, boldm);
     let lh = size * geom::LINE_HEIGHT;
     let (w, h) = (
         lines.iter().map(|l| l.1).fold(0.0, f64::max),
@@ -941,6 +973,17 @@ mod tests {
             "{:?}",
             tight.bounds
         );
+    }
+
+    #[test]
+    fn a_wrapped_arrow_label_is_balanced() {
+        let mut m = |s: &str| s.len() as f64 * 50.0;
+        let text = "aaaa bbbb cccc dd";
+        let greedy = wrap(text, 10.0, 75.0, &mut m);
+        assert_eq!(greedy[1].0, "dd", "{greedy:?}");
+        let even = balance(text, 10.0, 75.0, greedy, &mut m);
+        let words: Vec<&str> = even.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(words, ["aaaa bbbb", "cccc dd"]);
     }
 
     #[test]
