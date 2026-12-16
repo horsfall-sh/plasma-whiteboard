@@ -56,9 +56,11 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
 /// The most jog ops tried for one printed list.
 const MAX_JOG_TRIED: usize = 16;
 
-/// A run of an arrow through frame `id`'s title: the title's box and the run's two ends, in
-/// page units.
-pub(crate) fn title_run(items: &[Value], id: &str) -> Option<([f64; 4], (f64, f64), (f64, f64))> {
+/// A run of an arrow through a frame's title: the title's box and the run's two ends.
+pub(crate) type TitleRun = ([f64; 4], (f64, f64), (f64, f64));
+
+/// The run of an arrow through frame `id`'s title, in page units.
+pub(crate) fn title_run(items: &[Value], id: &str) -> Option<TitleRun> {
     let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
     let scene = Scene::build(its.iter(), |_| false);
     let mut m = wb_page::label::approx_width;
