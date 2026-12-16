@@ -89,6 +89,23 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 8. Look at what the person will see: export, and view the exact link you gave. Lint alone is not enough.
 9. Before sharing a link, confirm it is the live board.
 
+### Compute and pin (offline geometry, up to about 30 boxes)
+
+Work the layout out on paper first, then place it in ONE `wb_edit` call instead of drawing and nudging:
+
+1. List the boxes by tier. Pick a column x for each tier and a row y for each box; give every box the same
+   width and height unless its text needs more, and leave a gap of at least 0.04 between neighbours (more
+   where a heavy arrow passes).
+2. In that one `wb_edit`: `add_shape` for every box at its computed `x, y, w, h`, then `add_line` for every
+   arrow with both ends pinned as `{n, s, t}` (shape name, side, position along the side). Give arrows that
+   share a side different `t` values, so no two ends meet.
+3. Read the result's `quality` summary: if `crossings` or any lint count is not what you planned, change the
+   numbers and redo that one call (the history keeps the old one; `wb_restore` brings it back).
+4. Then `wb_render` once and look. Do not iterate by eye with many small calls.
+
+Above about 30 boxes, split the board in tiers across two boards, or use `wb_diagram` and then pin the
+ends that matter.
+
 ## Where things are kept
 
 `.whiteboard/` in your project:

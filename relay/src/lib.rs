@@ -752,12 +752,7 @@ async fn local_replace(
 /// Retire the live room first so none of its queued writes land on the new content, then let
 /// everything already queued finish before the swap.
 async fn replace_board(app: &Arc<App>, board: i64, data: db::Loaded) -> bool {
-    if let Ok(room) = app.rooms.load(&app.db, board).await {
-        room.retire();
-    }
-    app.rooms.evict(board).await;
-    app.db.flush().await;
-    app.db.replace(board, data).await
+    app.rooms.replace_content(&app.db, board, data).await
 }
 
 /// A-270 S2: the page's history panel. `POST /api/history`, body
@@ -856,13 +851,23 @@ async fn api_history(
             };
             // what is there now is kept first: a restore never destroys anything
             app.db.flush().await;
-            if let Ok(l) = app.db.load(board).await {
-                let _ = h.take(
-                    &store::to_json(&l),
-                    "page",
-                    &format!("before restoring snapshot {}", meta.seq),
-                    None,
-                    now,
+            let Ok(l) = app.db.load(board).await else {
+                return plain(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not read the board to keep it first; nothing was restored",
+                );
+            };
+            if let Err(e) = h.take(
+                &store::to_json(&l),
+                "page",
+                &format!("before restoring snapshot {}", meta.seq),
+                None,
+                now,
+            ) {
+                eprintln!("history: snapshot before restore failed: {e}");
+                return plain(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not keep the current board first; nothing was restored",
                 );
             }
             let mut doc = old;

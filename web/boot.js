@@ -89,7 +89,7 @@ init().then(start, () => { document.getElementById('needsWasm').hidden = false; 
       const d = document.createElement('span');
       d.className = 'diff';
       const prev = all[i + 1];
-      if (prev) {
+      if (prev && i < 20) {
         d.textContent = 'since #' + prev.id + ': ...';
         call({ op: 'diff', from: prev.id, to: s.id }).then((r) => {
           if (r && r.ok) d.textContent = 'since #' + prev.id + ': ' + history_diff(JSON.stringify(r.diff));

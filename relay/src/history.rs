@@ -19,6 +19,9 @@ use std::{
 /// Automatic snapshots kept per board; older ones are removed (named ones never are).
 pub const KEEP_AUTO: usize = 50;
 
+/// Named snapshots are never pruned, so they are capped: a new name past this many is refused.
+pub const MAX_NAMED: usize = 200;
+
 /// What is known about one snapshot without opening its board.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
@@ -70,6 +73,20 @@ impl History {
         }
     }
 
+    /// Refuse a history folder, or the one above it, that is a symbolic link: a snapshot is
+    /// written, and old ones deleted, under it.
+    fn refuse_links(&self) -> io::Result<()> {
+        let up = self.dir.parent().map(Path::to_path_buf);
+        for p in up.iter().chain(std::iter::once(&self.dir)) {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::other(
+                    "refusing to use a history folder that is a symbolic link",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn files(&self) -> Vec<(u64, String, PathBuf)> {
         let mut v: Vec<(u64, String, PathBuf)> = std::fs::read_dir(&self.dir)
             .into_iter()
@@ -96,10 +113,16 @@ impl History {
         name: Option<&str>,
         now: u64,
     ) -> io::Result<Option<Meta>> {
+        self.refuse_links()?;
         let hash = content_hash(doc);
         let files = self.files();
         if name.is_none() && files.iter().any(|f| f.1.ends_with(&format!("-{hash}"))) {
             return Ok(None);
+        }
+        if name.is_some() && files.iter().filter(|f| f.1.contains("-named-")).count() >= MAX_NAMED {
+            return Err(io::Error::other(format!(
+                "this board already has {MAX_NAMED} named snapshots; delete none, name fewer"
+            )));
         }
         if let Some(n) = name {
             if self.list().iter().any(|m| m.name.as_deref() == Some(n)) {
@@ -125,6 +148,16 @@ impl History {
         crate::bridge::write_private(&file, body.to_string().as_bytes())?;
         self.prune();
         Ok(Some(meta))
+    }
+
+    /// The number of the stored snapshot with exactly this content, if there is one.
+    pub fn same_as(&self, doc: &Value) -> Option<u64> {
+        let hash = content_hash(doc);
+        self.files()
+            .iter()
+            .rev()
+            .find(|f| f.1.ends_with(&format!("-{hash}")))
+            .map(|f| f.0)
     }
 
     /// Remove the oldest automatic snapshots past [`KEEP_AUTO`].
@@ -168,6 +201,23 @@ impl History {
 
     /// The board document of a snapshot, by its id (a number) or its name.
     pub fn doc(&self, which: &str) -> Result<(Meta, Value), String> {
+        if let Ok(n) = which.parse::<u64>() {
+            // by id: open that one file, not every snapshot
+            if let Some((_, _, path)) = self.files().into_iter().find(|f| f.0 == n) {
+                let v = self.read(&path).ok_or("the snapshot file is unreadable")?;
+                let m = v.get("snapshot").ok_or("the snapshot file is unreadable")?;
+                let meta = Meta {
+                    seq: n,
+                    ts: m["time"].as_u64().unwrap_or(0),
+                    who: m["who"].as_str().unwrap_or("").into(),
+                    what: m["what"].as_str().unwrap_or("").into(),
+                    name: m["name"].as_str().map(String::from),
+                    items: m["items"].as_u64().unwrap_or(0) as usize,
+                    hash: m["hash"].as_str().unwrap_or("").into(),
+                };
+                return Ok((meta, v["doc"].clone()));
+            }
+        }
         let metas = self.list();
         let meta = match which.parse::<u64>() {
             Ok(n) => metas.iter().find(|m| m.seq == n),
@@ -185,23 +235,32 @@ impl History {
     }
 }
 
-/// The item key an agent knows a stroke by: its name, else its stable reference, else its stroke id.
-fn key_of(s: &Value) -> String {
+/// The name an agent knows a stroke by: its shape name, else its stable reference.
+fn name_of(s: &Value) -> Option<String> {
     let sh: Option<Value> = s["sh"].as_str().and_then(|t| serde_json::from_str(t).ok());
-    sh.as_ref()
-        .and_then(|v| v.get("n").and_then(Value::as_str))
-        .or_else(|| {
-            sh.as_ref()
-                .and_then(|v| v.get("rf").and_then(Value::as_str))
-        })
-        .map(String::from)
-        .unwrap_or_else(|| s["id"].as_str().unwrap_or("").to_string())
+    sh.as_ref().and_then(|v| {
+        v.get("n")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("rf").and_then(Value::as_str))
+            .map(String::from)
+    })
 }
 
-/// What differs between two board documents, by item: `{added, removed, changed}` as the ids
-/// an agent knows, with the counts. `from` is the older one.
+/// The one key a diff uses for an item: its stroke id.
+fn key_of(s: &Value) -> String {
+    s["id"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| name_of(s))
+        .unwrap_or_default()
+}
+
+/// What differs between two board documents, by item: `{added, removed, changed}` as stroke ids
+/// (one kind of key everywhere), `names` giving the shape name or reference of each id listed,
+/// and the counts. `from` is the older one.
 pub fn diff(from: &Value, to: &Value) -> Value {
-    let index = |d: &Value| -> BTreeMap<String, String> {
+    type Index = BTreeMap<String, (String, Option<String>)>;
+    let index = |d: &Value| -> Index {
         d.get("strokes")
             .and_then(Value::as_array)
             .into_iter()
@@ -212,7 +271,7 @@ pub fn diff(from: &Value, to: &Value) -> Value {
                     "{}|{}|{}|{}|{}",
                     s["pts"], s["sh"], s["txt"], s["color"], s["width"]
                 );
-                (key_of(s), body)
+                (key_of(s), (body, name_of(s)))
             })
             .collect()
     };
@@ -221,13 +280,22 @@ pub fn diff(from: &Value, to: &Value) -> Value {
     let removed: Vec<&String> = a.keys().filter(|k| !b.contains_key(*k)).collect();
     let changed: Vec<&String> = b
         .iter()
-        .filter(|(k, v)| a.get(*k).is_some_and(|o| o != *v))
+        .filter(|(k, v)| a.get(*k).is_some_and(|o| o.0 != v.0))
         .map(|(k, _)| k)
         .collect();
     fn cap(v: &[&String]) -> Vec<String> {
         v.iter().take(100).map(|s| (*s).clone()).collect()
     }
+    let mut names = serde_json::Map::new();
+    for (list, side) in [(&added, &b), (&removed, &a), (&changed, &b)] {
+        for k in list.iter().take(100) {
+            if let Some(Some(n)) = side.get(*k).map(|x| x.1.clone()) {
+                names.insert((*k).clone(), json!(n));
+            }
+        }
+    }
     json!({"added":cap(&added),"removed":cap(&removed),"changed":cap(&changed),
+        "names":names,"key":"stroke id",
         "counts":{"added":added.len(),"removed":removed.len(),"changed":changed.len()}})
 }
 
@@ -237,7 +305,7 @@ mod tests {
 
     fn doc(items: &[(&str, &str)]) -> Value {
         json!({"format":"wb-board/1","layers":[],"strokes":items.iter().enumerate().map(|(i,(rf,pts))|
-            json!({"seq":i,"id":format!("s{i}"),"layer":1,"color":"#000000","width":0.003,
+            json!({"seq":i,"id":format!("id-{rf}"),"layer":1,"color":"#000000","width":0.003,
                 "pts":pts,"txt":null,"sh":format!("{{\"k\":\"rect\",\"n\":\"{rf}\",\"rf\":\"{rf}\"}}"),
                 "state":0,"sheet":0})).collect::<Vec<_>>()})
     }
@@ -330,11 +398,49 @@ mod tests {
         let a = doc(&[("one", "[0]"), ("two", "[1]"), ("three", "[2]")]);
         let b = doc(&[("one", "[0]"), ("two", "[9]"), ("four", "[3]")]);
         let d = diff(&a, &b);
-        assert_eq!(d["added"], json!(["four"]));
-        assert_eq!(d["removed"], json!(["three"]));
-        assert_eq!(d["changed"], json!(["two"]));
+        assert_eq!(d["added"], json!(["id-four"]));
+        assert_eq!(d["removed"], json!(["id-three"]));
+        assert_eq!(d["changed"], json!(["id-two"]));
+        // ids are the one key; the names ride alongside
+        assert_eq!(d["names"]["id-four"], "four");
+        assert_eq!(d["names"]["id-three"], "three");
         assert_eq!(d["counts"]["changed"], 1);
         assert_eq!(content_hash(&a), content_hash(&a.clone()));
         assert_ne!(content_hash(&a), content_hash(&b));
+    }
+
+    #[test]
+    fn a_symlinked_history_folder_is_refused_and_named_snapshots_are_capped() {
+        let root = std::env::temp_dir().join(format!("wb-hist-{}", crate::keys::random_key()));
+        std::fs::create_dir_all(root.join("history")).unwrap();
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, root.join("history").join("lnk")).unwrap();
+            let h = History::new(&root, "lnk");
+            let r = h.take(&doc(&[("a", "[]")]), "claude", "x", None, 1);
+            assert!(r.is_err(), "a symlinked board folder is refused");
+            assert_eq!(
+                std::fs::read_dir(&target).unwrap().count(),
+                0,
+                "nothing written through it"
+            );
+        }
+        let h = History::new(&root, "capped");
+        for i in 0..MAX_NAMED {
+            let d = doc(&[(&format!("r{i}"), "[]")]);
+            assert!(h
+                .take(&d, "claude", "x", Some(&format!("n{i}")), 1)
+                .unwrap()
+                .is_some());
+        }
+        let d = doc(&[("over", "[]")]);
+        assert!(h.take(&d, "claude", "x", Some("one-more"), 1).is_err());
+        assert!(
+            h.take(&d, "claude", "x", None, 1).is_ok(),
+            "automatic snapshots still work"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
