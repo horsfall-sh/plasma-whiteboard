@@ -218,8 +218,7 @@ fn search(
             if d != 4 && d != nd {
                 step += TURN;
             }
-            let (nn, ns) = (nj * nx + ni, 0);
-            let _ = ns;
+            let nn = nj * nx + ni;
             let id = sid(nn, nd);
             if c + step < dist[id] {
                 dist[id] = c + step;

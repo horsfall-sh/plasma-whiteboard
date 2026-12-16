@@ -428,7 +428,7 @@ impl Style {
                 .get("ta")
                 .and_then(Value::as_str)
                 .and_then(Align::from_key),
-            lw: num("lw").filter(|x| *x > 0.0),
+            lw: num("lw").filter(|x| *x > 0.0).map(|x| x.clamp(0.05, 3.0)),
             lx: num("lx").map(|x| x.clamp(-1.5, 1.5)),
             ly: num("ly").map(|x| x.clamp(-1.5, 1.5)),
             lt: num("lt").map(|x| x.clamp(0.0, 1.0)),
@@ -2741,5 +2741,15 @@ mod tests {
             serde_json::from_str::<Value>(&sh.to_json().stringify()).unwrap(),
             v
         );
+    }
+
+    #[test]
+    fn a_label_width_read_off_the_wire_is_held_to_the_documented_range() {
+        let lw = |v: Value| Style::from_value(Some(&json!({"k":"line","lw":v}))).lw;
+        assert_eq!(lw(json!(0.001)), Some(0.05));
+        assert_eq!(lw(json!(40.0)), Some(3.0));
+        assert_eq!(lw(json!(0.4)), Some(0.4));
+        assert_eq!(lw(json!(0.0)), None);
+        assert_eq!(lw(json!(-1.0)), None);
     }
 }

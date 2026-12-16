@@ -370,6 +370,20 @@ pub enum Gest {
 }
 
 impl Gest {
+    /// Whether this gesture belongs to the select tool (the others draw new things).
+    fn is_select(&self) -> bool {
+        matches!(
+            self,
+            Gest::Marquee { .. }
+                | Gest::MoveSel { .. }
+                | Gest::ResizeBox { .. }
+                | Gest::LineEnd { .. }
+                | Gest::LineMid { .. }
+                | Gest::BendNode { .. }
+                | Gest::LabelDrag { .. }
+        )
+    }
+
     fn pointer(&self) -> i32 {
         match self {
             Gest::NewBox { pointer, .. }
@@ -878,16 +892,7 @@ impl Input {
             }
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(
-                g,
-                Gest::Marquee { .. }
-                    | Gest::MoveSel { .. }
-                    | Gest::ResizeBox { .. }
-                    | Gest::LineEnd { .. }
-                    | Gest::LineMid { .. }
-                    | Gest::BendNode { .. }
-                    | Gest::LabelDrag { .. }
-            ) {
+            if g.is_select() {
                 self.select_move(h, e);
             } else {
                 self.shape_move(h, e);
@@ -1046,16 +1051,7 @@ impl Input {
             return;
         }
         if let Some(g) = self.gest.as_ref().filter(|g| g.pointer() == e.id) {
-            if matches!(
-                g,
-                Gest::Marquee { .. }
-                    | Gest::MoveSel { .. }
-                    | Gest::ResizeBox { .. }
-                    | Gest::LineEnd { .. }
-                    | Gest::LineMid { .. }
-                    | Gest::BendNode { .. }
-                    | Gest::LabelDrag { .. }
-            ) {
+            if g.is_select() {
                 self.select_end(h, up);
             } else {
                 self.shape_end(h, up);
@@ -4075,15 +4071,15 @@ impl Input {
             let (dx, dy) = (at.0 - home.0, at.1 - home.1);
             let was = (old.st.lx.unwrap_or(0.0), old.st.ly.unwrap_or(0.0));
             let px = Self::per_px(h);
-            let moved = old.st.lx.is_none() && old.st.ly.is_none() && dx.hypot(dy) >= 2.0 * px
-                || (dx - was.0).hypot(dy - was.1) >= 2.0 * px;
-            if moved {
+            if (dx - was.0).hypot(dy - was.1) >= 2.0 * px {
+                // dropped back on its home spot: no nudge at all, not a nudge of zero
+                let home_again = dx.hypot(dy) < 2.0 * px;
                 let nl = Item {
                     id: h.new_id(),
                     q: None,
                     st: Style {
-                        lx: Some(r5(dx)),
-                        ly: Some(r5(dy)),
+                        lx: (!home_again).then(|| r5(dx)),
+                        ly: (!home_again).then(|| r5(dy)),
                         ..old.st.clone()
                     },
                     ..old.clone()
@@ -7964,6 +7960,98 @@ mod tests {
         let n = h.board.strokes.len();
         click(&mut h, &mut i, c.0, c.1, false);
         assert_eq!(h.board.strokes.len(), n);
+    }
+
+    /// A selected straight arrow labelled "calls": its id and the centre of the label (board
+    /// units).
+    fn a_labelled_selected_arrow(h: &mut Rec, i: &mut Input) -> (String, (f64, f64)) {
+        a_selected_straight_line(h, i, 0.4);
+        let id = last_line(h).id;
+        for s in h.board.strokes.iter_mut().filter(|s| s.id == id) {
+            s.st.l = Some("calls".into());
+        }
+        let bw = h.view().bw;
+        let b = h
+            .scene()
+            .label_box(&id, bw)
+            .expect("a label")
+            .map(|v| v / bw);
+        (id, ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))
+    }
+
+    fn label_centre(h: &mut Rec, id: &str) -> (f64, f64) {
+        let bw = h.view().bw;
+        let b = h.scene().label_box(id, bw).unwrap().map(|v| v / bw);
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    }
+
+    #[test]
+    fn a_tap_a_cancel_or_a_tiny_drag_on_an_arrows_label_changes_nothing() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (id, c) = a_labelled_selected_arrow(&mut h, &mut i);
+        let (n, sent) = (h.board.strokes.len(), h.sent.len());
+        let unchanged = |h: &Rec, what: &str| {
+            let ln = last_line(h);
+            assert_eq!(ln.id, id, "{what}: the same item, not a copy");
+            assert_eq!((ln.st.lx, ln.st.ly), (None, None), "{what}");
+            assert_eq!(h.board.strokes.len(), n, "{what}");
+            assert_eq!(
+                h.sent.len(),
+                sent,
+                "{what}: no edit was sent, so no undo step"
+            );
+        };
+        // a tap
+        click(&mut h, &mut i, c.0, c.1, false);
+        unchanged(&h, "tap");
+        // a drag that is let go as a cancel
+        let p = at(&h, c.0, c.1);
+        i.down(&mut h, &p);
+        let p = at(&h, c.0 + 0.1, c.1 + 0.05);
+        i.moved(&mut h, &p, &[]);
+        i.end(&mut h, &p, false);
+        unchanged(&h, "cancel");
+        // a drag of under two pixels
+        drag(&mut h, &mut i, c, (c.0 + 0.0003, c.1));
+        unchanged(&h, "under 2 px");
+    }
+
+    #[test]
+    fn a_label_dragged_off_the_board_stays_on_it_and_a_second_drag_builds_on_the_first() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (id, c) = a_labelled_selected_arrow(&mut h, &mut i);
+        let (n, sent) = (h.board.strokes.len(), h.sent.len());
+        // far past the right and bottom edges of the page: the label is held inside it
+        drag(&mut h, &mut i, c, (c.0 + 9.0, c.1 + 9.0));
+        let bw = h.view().bw;
+        let nid = last_line(&h).id;
+        let b = h.scene().label_box(&nid, bw).unwrap().map(|v| v / bw);
+        assert!(
+            b[2] <= WX + WW + 1e-4
+                && b[3] <= WY + WH + 1e-4
+                && b[0] >= WX - 1e-4
+                && b[1] >= WY - 1e-4,
+            "{b:?}"
+        );
+        assert_eq!((h.board.strokes.len(), h.sent.len()), (n, sent + 1));
+        let first = last_line(&h);
+        assert_ne!(first.id, id, "one edit swapped it for the nudged copy");
+        // a second drag from where the label is now nudges further, as one more edit
+        let c1 = label_centre(&mut h, &first.id);
+        drag(&mut h, &mut i, c1, (c1.0 - 0.1, c1.1 - 0.05));
+        let second = last_line(&h);
+        let c2 = label_centre(&mut h, &second.id);
+        assert!((c2.0 - (c1.0 - 0.1)).abs() < 2e-3 && (c2.1 - (c1.1 - 0.05)).abs() < 2e-3);
+        assert_eq!((h.board.strokes.len(), h.sent.len()), (n, sent + 2));
+        // dropped back on its home spot the nudge is gone altogether (None, not zero)
+        let home = h.scene().label_home(&second.id, bw).unwrap();
+        let home = (home.0 / bw, home.1 / bw);
+        drag(&mut h, &mut i, c2, home);
+        let ln = last_line(&h);
+        assert_eq!((ln.st.lx, ln.st.ly), (None, None));
+        // undo takes the nudge back one step at a time
+        i.key(&mut h, Key::Undo);
+        assert_eq!(last_line(&h).st.lx, second.st.lx);
     }
 
     #[test]

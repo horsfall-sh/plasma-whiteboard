@@ -344,36 +344,6 @@ pub fn in_box(
     })
 }
 
-/// The point halfway along the polyline `pts` (board px), and the direction of the piece it
-/// falls on.
-pub fn midpoint(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
-    let len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
-    let total: f64 = pts.windows(2).map(|w| len(w[0], w[1])).sum();
-    if total <= 0.0 {
-        return None;
-    }
-    let mut left = total / 2.0;
-    for w in pts.windows(2) {
-        let l = len(w[0], w[1]);
-        if l <= 0.0 {
-            continue;
-        }
-        if left <= l {
-            let u = left / l;
-            let d = ((w[1].0 - w[0].0) / l, (w[1].1 - w[0].1) / l);
-            return Some((
-                (
-                    w[0].0 + (w[1].0 - w[0].0) * u,
-                    w[0].1 + (w[1].1 - w[0].1) * u,
-                ),
-                d,
-            ));
-        }
-        left -= l;
-    }
-    None
-}
-
 /// What an arrow's label must stay off, in board px: shapes (solid), frames (their borders only:
 /// a label inside one is fine) and the other lines, as polylines.
 #[derive(Clone, Debug, Default)]
@@ -506,7 +476,13 @@ fn widest(route: &[(f64, f64)], st: &Style, bw: f64) -> (f64, Option<f64>) {
             (cap, b.filter(|b| cap > usual && b.0 > usual).and_then(mid))
         }
         (None, Some(b)) => {
-            let cap = (b.0 - 2.0 * (HALO + GAP)).clamp(usual, 0.6 * bw);
+            // `clamp` panics when its bounds are NaN or crossed, so keep them sane by hand
+            let want = b.0 - 2.0 * (HALO + GAP);
+            let cap = if want.is_nan() {
+                usual
+            } else {
+                want.max(usual).min((0.6 * bw).max(usual))
+            };
             (cap, (cap > usual).then(|| mid(b)).flatten())
         }
         (None, None) => (usual, None),
@@ -526,7 +502,6 @@ pub fn on_line(
     obs: &Obstacles,
 ) -> Option<Placed> {
     let text = st.l.as_deref().filter(|t| !t.trim().is_empty())?;
-    midpoint(route)?;
     let base = st.fs.unwrap_or(EDGE_SIZE) * bw;
     let floor = (FLOOR * bw).min(base);
     let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
@@ -993,5 +968,19 @@ mod tests {
         .unwrap();
         assert_eq!(big.size, small.size);
         assert!(small.bounds[0] < 20.0 && small.bounds[1] < 20.0, "top-left");
+    }
+
+    #[test]
+    fn the_widest_run_never_panics_on_odd_widths() {
+        let route = [(0.0, 0.0), (400.0, 0.0)];
+        let st = Style::default();
+        // a board width that is zero, negative or NaN must not make `clamp` panic
+        for bw in [0.0, -5.0, f64::NAN, 1000.0] {
+            let (cap, _) = widest(&route, &st, bw);
+            assert!(cap.is_nan() || cap.is_finite());
+        }
+        // a long level run widens the label, but never past 0.6 of the board
+        let (cap, _) = widest(&[(0.0, 0.0), (5000.0, 0.0)], &st, 1000.0);
+        assert!((cap - 600.0).abs() < 1e-9, "{cap}");
     }
 }
