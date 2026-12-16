@@ -3,7 +3,7 @@
 //! be and is not counted in the `quality` total.
 //!
 //! Each entry is `{"lint": kind, "id": item, "fix": line}`: `crossing_angle`, `detour`,
-//! `bends`, `frame_size`, `colour`, `contrast`, `flow`, `mixed_edge_style`, `decoration`,
+//! `bends`, `frame_size`, `colour`, `flow`, `mixed_edge_style`, `decoration`,
 //! `label_style`, `group_gap`, `peer_alignment`.
 
 use crate::geomlint::{arrows, Arrow};
@@ -64,21 +64,20 @@ fn advice(lint: &str, id: &str, fix: String) -> Value {
     json!({"lint":lint,"id":id,"fix":fix})
 }
 
-/// Every readability entry for `items` (stored item JSON).
-pub fn readability(items: &[Value]) -> Vec<Value> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
-    let scene = Scene::build(its.iter(), |_| false);
-    let names: HashMap<String, String> = its
-        .iter()
+/// The id an agent knows each item by: its stable reference, else its stroke id.
+fn names_of(its: &[Item]) -> HashMap<String, String> {
+    its.iter()
         .map(|i| {
             (
                 i.id.clone(),
                 i.st.rf.clone().unwrap_or_else(|| i.id.clone()),
             )
         })
-        .collect();
-    let boxes: Vec<Bx> = its
-        .iter()
+        .collect()
+}
+
+fn boxes_of<'a>(its: &'a [Item], names: &HashMap<String, String>) -> Vec<Bx<'a>> {
+    its.iter()
         .filter_map(|it| {
             let Some(Shape::Box { kind, n, .. }) = &it.sh else {
                 return None;
@@ -96,13 +95,29 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
                 r: [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
             })
         })
-        .collect();
+        .collect()
+}
+
+/// The `contrast` entries. They are faults, not advice: `lint` lists and counts them.
+pub(crate) fn contrast_faults(items: &[Value]) -> Vec<Value> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let names = names_of(&its);
+    let mut out = Vec::new();
+    contrast(&its, &boxes_of(&its, &names), &names, &mut out);
+    out
+}
+
+/// Every readability entry for `items` (stored item JSON).
+pub fn readability(items: &[Value]) -> Vec<Value> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let names = names_of(&its);
+    let boxes = boxes_of(&its, &names);
     let mut lines = arrows(&its, &scene, &names);
     let mut out = Vec::new();
     decoration(&boxes, &mut out);
     frames(&boxes, &mut out);
     fills(&boxes, &mut out);
-    contrast(&its, &boxes, &names, &mut out);
     label_style(&boxes, &mut out);
     alignment(&boxes, &mut out);
     edge_style(&lines, &mut out);

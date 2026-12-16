@@ -447,7 +447,6 @@ fn golden_ends_at_partner_centres_with_two_partners_overlapping() {
 fn golden_boards_get_no_advice_on_looks_or_grouping() {
     let quiet = [
         "colour",
-        "contrast",
         "decoration",
         "frame_size",
         "group_gap",
@@ -457,6 +456,9 @@ fn golden_boards_get_no_advice_on_looks_or_grouping() {
     let mut said = Vec::new();
     for (name, args) in fixtures() {
         let items = settle(args).unwrap();
+        for f in crate::readability::contrast_faults(&items) {
+            said.push(format!("{name}: {f}"));
+        }
         for f in crate::readability::readability(&items) {
             if quiet.iter().any(|q| f["lint"] == *q) {
                 said.push(format!("{name}: {f}"));

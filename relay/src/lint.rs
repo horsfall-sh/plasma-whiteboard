@@ -147,6 +147,15 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     // is never longer than `max`; the `crossings` count (a summary other tools read) is kept
     let geo = crate::geomlint::arrows(&its, &scene, &names);
     let widths = crate::geomlint::node_widths(&its);
+    // weak contrast, strokes included; what is already `text_invisible` is not said twice
+    let weak: Vec<Value> = crate::readability::contrast_faults(items)
+        .into_iter()
+        .filter(|f| {
+            !out.iter()
+                .any(|g| g["lint"] == "text_invisible" && g["id"] == f["id"])
+        })
+        .collect();
+    out.extend(weak);
     let mut pair = line_lints(&its, &scene, &names);
     pair.extend(crate::geomlint::end_lints(&geo, &scene));
     pair.extend(crate::geomlint::hug_lints(&geo, &scene, &widths));
@@ -283,6 +292,8 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
     }
     let mut q = json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings});
     let advice = crate::readability::readability(items);
+    // the one verdict: no fault and no advice
+    q["clean"] = json!(total == 0 && advice.is_empty());
     if !advice.is_empty() {
         q["readability"] = grouped(advice);
     }

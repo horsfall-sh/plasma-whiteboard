@@ -1091,18 +1091,9 @@ mod tests {
                     with(at("c",0.6,0.0),"font_size",json!("L"))]}),
             ),
             (
-                "contrast",
-                json!({"nodes":[with(at("a",0.0,0.0),"text_color",json!("amber"))]}),
-            ),
-            (
                 "bends",
                 json!({"nodes":[at("a",0.0,0.0),at("b",0.5,0.3)],
                     "edges":[{"from":"a","to":"b","from_side":"right","to_side":"left","route":"elbow"}]}),
-            ),
-            (
-                "contrast",
-                json!({"nodes":[with(frame("f",-0.05,-0.1,0.5,0.4),"fill",json!("ink")),
-                    at("a",0.0,0.0)]}),
             ),
             (
                 "peer_alignment",
@@ -1149,6 +1140,18 @@ mod tests {
             }
             assert!(advised(&said).contains(lint), "{lint}: {}", said["quality"]);
         }
+        // contrast is a fault, so it shows in the one verdict
+        let said = drawn(
+            "read-contrast",
+            json!({"nodes":[with(at("a",0.0,0.0),"text_color",json!("amber"))]}),
+        )
+        .await;
+        assert_eq!(
+            said["quality"]["counts"]["contrast"], 1,
+            "{}",
+            said["quality"]
+        );
+        assert_eq!(said["quality"]["clean"], false, "{}", said["quality"]);
         let plain = drawn(
             "read-plain",
             json!({"nodes":row(&["a","b"]),"edges":[link("a","b","elbow")]}),
