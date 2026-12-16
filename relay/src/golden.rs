@@ -170,10 +170,10 @@ fn golden_boards_stay_under_their_lint_ceilings() {
         } else {
             over.push_str(&format!("\n{name}: no ceiling recorded"));
         }
-        if name.starts_with("3-") {
+        if name.starts_with("3-") || name.starts_with("7-") {
             for it in &items {
                 let j = it.to_string();
-                report.push_str(&format!("\n        {}", &j[..j.len().min(420)]));
+                report.push_str(&format!("\n        {}", &j[..j.len().min(640)]));
             }
         }
         for f in lint::lint_with(&items, usize::MAX, true) {
