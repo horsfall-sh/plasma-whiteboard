@@ -567,11 +567,11 @@ impl Seeded {
 }
 
 const DENSE_SHAPES: usize = 80;
-const DENSE_GROUPS: usize = 9;
-const DENSE_ARROWS: usize = 150;
+const DENSE_GROUPS: usize = 12;
+const DENSE_ARROWS: usize = 154;
 
-/// 80 shapes in 9 groups with 150 arrows, two in three inside a group. `placed` gives every
-/// shape a place: the groups in a 3 by 3 grid, the members of each in 3 columns.
+/// 80 shapes in 12 groups with 154 arrows, two in three inside a group. `placed` gives every
+/// shape a place: the groups in a 4 by 3 grid, the members of each in 3 columns.
 fn dense(placed: bool) -> Value {
     let mut members = vec![Vec::new(); DENSE_GROUPS];
     let nodes: Vec<Value> = (0..DENSE_SHAPES)
@@ -581,8 +581,8 @@ fn dense(placed: bool) -> Value {
             members[g].push(i);
             let mut n = json!({"name":format!("s{i}"),"group":format!("group {}", g + 1)});
             if placed {
-                n["x"] = json!(-0.87 + (g % 3) as f64 * 0.98 + (k % 3) as f64 * 0.30);
-                n["y"] = json!(-0.41 + (g / 3) as f64 * 0.53 + (k / 3) as f64 * 0.14);
+                n["x"] = json!(-0.87 + (g % 4) as f64 * 0.74 + (k % 3) as f64 * 0.22);
+                n["y"] = json!(-0.41 + (g / 4) as f64 * 0.50 + (k / 3) as f64 * 0.12);
                 n["w"] = json!(0.16);
                 n["h"] = json!(0.07);
             }
@@ -615,8 +615,9 @@ fn report_dense(what: &str, items: &[Value]) {
     let n = |k: &str| q["counts"][k].as_u64().unwrap_or(0);
     let _ = writeln!(
         std::io::stderr(),
-        "DENSE {what}: crossings={} border_hug={} collinear_overlap={}",
+        "DENSE {what}: crossings={} through_frame={} border_hug={} collinear_overlap={}",
         q["crossings"],
+        n("arrow_through_frame"),
         n("border_hug"),
         n("collinear_overlap")
     );
@@ -627,7 +628,7 @@ fn report_dense(what: &str, items: &[Value]) {
 /// every arrow takes minutes on a board this size and barely moves the crossing count.
 #[test]
 fn golden_dense_board_quality_is_reported() {
-    for (what, placed) in [("auto-groups", false), ("placed", true)] {
+    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
         let t = std::time::Instant::now();
         let l = diagram::layout(&dense(placed), "d", true).expect(what);
         let count = |k: &str| l.frames.iter().filter(|f| f["sh"]["k"] == k).count();

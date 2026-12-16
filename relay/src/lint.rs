@@ -11,6 +11,7 @@
 //! - `text_small`: a label shrunk under a readable size.
 //!   `label_overlap` also counts free text, frame titles and shapes' own text.
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
+//! - `arrow_through_frame`: an arrow runs through a frame it has no end in (`frame` names it).
 //! - `parallel_segments`: two arrows that run side by side closer than a lane gap for a good
 //!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
 //!   `run` its length and `gap` the distance, in board px at 1000 px wide).
@@ -28,6 +29,27 @@ use wb_page::proto::Item;
 use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
+
+/// An arrow may clip this much of a frame it has no end in (board px at 1000 px wide).
+const THROUGH_MIN: f64 = 7.0;
+
+/// The length of the segment `p`-`q` inside the box `r`.
+fn within(p: (f64, f64), q: (f64, f64), r: &[f64; 4]) -> f64 {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for (d, at, min, max) in [(dx, p.0, r[0], r[2]), (dy, p.1, r[1], r[3])] {
+        if d.abs() < 1e-9 {
+            if at <= min || at >= max {
+                return 0.0;
+            }
+        } else {
+            let (s, t) = ((min - at) / d, (max - at) / d);
+            lo = lo.max(s.min(t));
+            hi = hi.min(s.max(t));
+        }
+    }
+    (hi - lo).max(0.0) * dx.hypot(dy)
+}
 
 /// A label under this size (board px at 1000 px wide) cannot be read.
 const MIN_TEXT: f64 = 10.0;
@@ -218,6 +240,24 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                 let Some(s) = scene.seg(&it.id) else { continue };
                 let route = s.route(BW);
                 let own = s.attached();
+                let (Some(&a), Some(&b)) = (route.first(), route.last()) else {
+                    continue;
+                };
+                for (r, name) in &outlines {
+                    let holds =
+                        |p: (f64, f64)| p.0 >= r[0] && p.0 <= r[2] && p.1 >= r[1] && p.1 <= r[3];
+                    let filled = || {
+                        scene.nodes.values().any(|nd| {
+                            let c = nd.bb.map(|v| v * BW);
+                            nd.kind != BoxKind::Frame
+                                && holds(((c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0))
+                        })
+                    };
+                    let run: f64 = route.windows(2).map(|w| within(w[0], w[1], r)).sum();
+                    if !holds(a) && !holds(b) && run > THROUGH_MIN && filled() {
+                        out.push(json!({"lint":"arrow_through_frame","id":id,"frame":name}));
+                    }
+                }
                 for (name, nd) in &scene.nodes {
                     if nd.kind == BoxKind::Frame || own.contains(&Some(name.as_str())) {
                         continue;
