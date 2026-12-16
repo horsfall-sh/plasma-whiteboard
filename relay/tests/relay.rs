@@ -2941,8 +2941,8 @@ mod bridge_tests {
         }
         // two boxes over each other: the fault stays listed after an edit that does not touch it
         let over = json!({"ops":[
-            {"op":"add_rect","name":"p","x":0.1,"y":1.5,"w":0.3,"h":0.2},
-            {"op":"add_rect","name":"q","x":0.2,"y":1.55,"w":0.3,"h":0.2}]});
+            {"op":"add_shape","name":"p","x":0.1,"y":1.5,"w":0.3,"h":0.2},
+            {"op":"add_shape","name":"q","x":0.2,"y":1.55,"w":0.3,"h":0.2}]});
         let (t, bad) = tool(&mut b, "wb_edit", over).await;
         assert!(!bad, "{t}");
         let (t, bad) = tool(
