@@ -12,3 +12,5 @@ email addresses, LAN or home network details, secret paths or values, keys or to
   that runs `scripts/scrub-check.sh`.
 - Before every commit run `sh scripts/scrub-check.sh` (it checks the staged diff). Put the real IP, ids and domain
   in the untracked `.scrub-patterns.local` (one extended regex per line) so the check catches them.
+
+Every build, test or type-check: `forge run` in the background (skill: forge). Never write your own waiter loop.
