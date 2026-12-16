@@ -220,8 +220,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .pointer("/origin/y")
         .and_then(Value::as_f64)
         .unwrap_or(0.05);
-    if !(-0.9..=1.9).contains(&ox) || !(-0.4..=1.0).contains(&oy) {
-        return Err("origin: off the board".into());
+    if !(crate::edit::PAGE_X.0..=crate::edit::PAGE_X.1).contains(&ox)
+        || !(crate::edit::PAGE_Y.0..=crate::edit::PAGE_Y.1).contains(&oy)
+    {
+        return Err(format!(
+            "origin: x {ox}, y {oy} is off the page ({}); the page corner is allowed",
+            crate::edit::page_words()
+        ));
     }
 
     let mut nodes: Vec<Node> = Vec::new();
@@ -281,13 +286,21 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             return Err("node x and y: give both or neither".into());
         }
         let w = match pw {
-            Some(v) if (0.02..=2.0).contains(&v) => v,
-            Some(_) => return Err("node w: 0.02 to 2.0 page units".into()),
+            Some(v) if (0.02..=3.0).contains(&v) => v,
+            Some(_) => {
+                return Err(format!(
+                    "node {name}: w 0.02 to 3.0 page units (a frame may span the page)"
+                ))
+            }
             None => w,
         };
         let h = match ph {
-            Some(v) if (0.02..=1.5).contains(&v) => v,
-            Some(_) => return Err("node h: 0.02 to 1.5 page units".into()),
+            Some(v) if (0.02..=1.6875).contains(&v) => v,
+            Some(_) => {
+                return Err(format!(
+                    "node {name}: h 0.02 to 1.6875 page units (a frame may span the page)"
+                ))
+            }
             None => h,
         };
         let fixed = match (px, py) {
@@ -297,7 +310,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     || x + w > 2.0
                     || y + h > 1.125
                 {
-                    return Err("node x, y, w, h: the box is off the board".into());
+                    return Err(format!(
+                        "node {name}: x {x:.3}..{:.3}, y {y:.3}..{:.3} is past the page ({}); move it inside the page",
+                        x + w,
+                        y + h,
+                        crate::edit::page_words()
+                    ));
                 }
                 Some((x, y))
             }
@@ -441,6 +459,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 .fold(0.0, f64::max)
         })
         .collect();
+    // every node placed by hand: the caller chose the positions, so no fit check (each node is
+    // checked against the page when it is read)
+    let all_fixed = nodes.iter().all(|n| n.fixed.is_some());
     let mut fit = Err(String::new());
     for (gap_layer, gap_node) in [(GAP_LAYER, GAP_NODE), (0.08, 0.03), (0.065, 0.025)] {
         let span = |c: &Vec<usize>| -> f64 {
@@ -520,7 +541,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
             (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
         });
-        if far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45) {
+        if !all_fixed
+            && (far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45))
+        {
             fit = Err(format!(
                 "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
                 far_x - ox,
@@ -947,6 +970,43 @@ mod tests {
         assert!(bad(json!({"nodes":[{"name":"cyl_a"}]})).contains("name"));
         let many: Vec<Value> = (0..41).map(|i| json!({"name":format!("n{i}")})).collect();
         assert!(bad(json!({"nodes":many})).contains("nodes"));
+    }
+
+    #[test]
+    fn hand_placed_nodes_skip_the_fit_check_and_errors_name_the_node() {
+        // every node has x,y: a spread wider than 1.95 is the caller's choice
+        let ok = layout(
+            &json!({"nodes":[
+                {"name":"big","shape":"frame","x":-1.0,"y":-0.5625,"w":3.0,"h":1.6875},
+                {"name":"a","x":1.8,"y":1.0,"w":0.2,"h":0.125}]}),
+            "t",
+            true,
+        );
+        assert!(ok.is_ok(), "{:?}", ok.err());
+        // the origin may be the page corner
+        assert!(layout(
+            &json!({"origin":{"x":-1.0,"y":-0.5625},"nodes":[{"name":"a"}]}),
+            "t",
+            true
+        )
+        .is_ok());
+        let e = layout(
+            &json!({"nodes":[{"name":"far","x":1.9,"y":0.2,"w":0.3,"h":0.1}]}),
+            "t",
+            true,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("far") && e.contains("x -1..2"), "{e}");
+        // a node placed by hand and one left to the layout still get the fit check
+        let e = layout(
+            &json!({"origin":{"x":1.9,"y":0.0},"nodes":[{"name":"a"},{"name":"b"}],"edges":[{"from":"a","to":"b"}]}),
+            "t",
+            true,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("fit"), "{e}");
     }
 
     #[test]
