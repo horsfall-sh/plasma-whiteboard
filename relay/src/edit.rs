@@ -2620,10 +2620,27 @@ mod tests {
         b.go(json!([
             {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
             {"op":"add_shape","name":"b","x":0.6,"y":0.4,"w":0.15,"h":0.08},
-            {"op":"add_line","from":"a","to":"b"}]))
+            {"op":"add_line","from":"a","to":"b"},
+            {"op":"add_shape","name":"c","x":0.05,"y":0.7,"w":0.15,"h":0.08},
+            {"op":"add_shape","name":"d","x":0.6,"y":0.7,"w":0.15,"h":0.08},
+            {"op":"add_line","from":{"n":"c","s":2},"to":"d"}]))
             .unwrap();
-        let p = b.go(json!([{"op":"reroute","all":true}])).unwrap();
-        assert_eq!(p.said["changed"], json!([]), "{}", p.said);
+        // only the pinned arrow moves, so only it is listed
+        let p = b
+            .go(json!([{"op":"reroute","all":true,"unpin":true}]))
+            .unwrap();
+        assert_eq!(
+            p.said["changed"].as_array().map(Vec::len),
+            Some(1),
+            "{}",
+            p.said
+        );
+        // asking again moves nothing
+        let e = b
+            .go(json!([{"op":"reroute","all":true}]))
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("nothing changed"), "{e}");
     }
 
     #[test]
