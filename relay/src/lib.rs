@@ -686,6 +686,58 @@ async fn local_import(
     }
 }
 
+/// A-270 S1: put a board back to a document's content, keeping its keys (an in-place restore).
+/// Body: `{"edit": <board edit key>, "doc": <board JSON>}`. Open tabs reconnect and see the old items.
+async fn local_replace(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = local_gate(&app, &headers, addr) {
+        return *r;
+    }
+    app.touch();
+    if app.db.is_full() {
+        return plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage is full; try again later",
+        );
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "not a board file");
+    };
+    let edit = v.get("edit").and_then(|x| x.as_str()).unwrap_or("");
+    let Some((board, Role::Edit)) = app.db.lookup(keys::hash(edit)).await else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    let data = match v.get("doc").map(store::from_json) {
+        Some(Ok(d)) => d,
+        Some(Err(why)) => {
+            return secure(
+                (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    why,
+                )
+                    .into_response(),
+            );
+        }
+        None => return plain(StatusCode::BAD_REQUEST, "not a board file"),
+    };
+    // Retire the live room first so none of its queued writes land on the new content,
+    // then let everything already queued finish before the swap.
+    if let Ok(room) = app.rooms.load(&app.db, board).await {
+        room.retire();
+    }
+    app.db.flush().await;
+    if app.db.replace(board, data).await {
+        json_ok(serde_json::json!({ "ok": true }))
+    } else {
+        plain(StatusCode::INTERNAL_SERVER_ERROR, "could not replace the board")
+    }
+}
+
 /// A-248: the agent endpoint. Every refusal before the JSON-RPC is plain and carries no detail.
 async fn mcp_post(
     State(app): State<Arc<App>>,
@@ -1313,6 +1365,11 @@ pub async fn serve(
         .route(
             "/local/dump",
             post(local_dump).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/local/replace",
+            post(local_replace)
+                .layer(axum::extract::DefaultBodyLimit::max(store::MAX_DOC + 4096)),
         )
         .route(
             "/local/import",

@@ -74,6 +74,12 @@ impl Link {
             (self.on_lost)();
         }
     }
+
+    /// Take the room out of use on purpose (its board is being replaced): its connections
+    /// are told to reconnect, and writes it already queued are skipped.
+    pub fn retire(&self) {
+        self.lose();
+    }
 }
 
 /// Runs on the storage thread once the write it came with is committed.
@@ -100,6 +106,13 @@ enum Cmd {
         view: [u8; 32],
         data: Loaded,
         reply: oneshot::Sender<Option<i64>>,
+    },
+    /// Swap a board's whole content for a document's, in one transaction (an in-place
+    /// restore). Keys and the board's id stay. Reply: whether it committed.
+    Replace {
+        board: i64,
+        data: Loaded,
+        reply: oneshot::Sender<bool>,
     },
     Lookup {
         hash: [u8; 32],
@@ -377,6 +390,14 @@ impl Db {
         rx.await.ok().flatten()
     }
 
+    /// Replace a board's layers, settings and strokes with `data`, keeping its keys.
+    /// True once committed. The caller has retired the board's room first.
+    pub async fn replace(&self, board: i64, data: Loaded) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::Replace { board, data, reply });
+        rx.await.unwrap_or(false)
+    }
+
     /// Find the board a key opens, and mark the board as used now.
     pub async fn lookup(&self, hash: [u8; 32]) -> Option<(i64, Role)> {
         let (reply, rx) = oneshot::channel();
@@ -586,6 +607,44 @@ impl Db {
     }
 }
 
+/// Write a board's layers, settings and strokes (the content of a board document).
+fn fill_board(conn: &Connection, id: i64, data: &Loaded) -> rusqlite::Result<()> {
+    for (n, who, color) in &data.layers {
+        apply(
+            conn,
+            Cmd::AddLayer {
+                board: id,
+                n: *n,
+                who: *who,
+                color: color.clone(),
+            },
+            &mut Vec::new(),
+        )?;
+    }
+    for (k, v) in &data.settings {
+        apply(
+            conn,
+            Cmd::Setting {
+                board: id,
+                k: k.clone(),
+                v: v.clone(),
+            },
+            &mut Vec::new(),
+        )?;
+    }
+    for r in &data.strokes {
+        conn.prepare_cached(
+            "INSERT INTO strokes(board, seq, id, layer, color, width, pts, txt, sh, state, sheet) \
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        )?
+        .execute(params![
+            id, r.seq as i64, r.id, r.layer, r.color, r.width, r.pts, r.txt, r.sh, r.state,
+            r.sheet
+        ])?;
+    }
+    Ok(())
+}
+
 /// Runs after the transaction ends; true if it committed.
 type After = Box<dyn FnOnce(bool)>;
 
@@ -751,39 +810,7 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
                 )?
                 .execute(params![edit, view, t, t])?;
                 let id = conn.last_insert_rowid();
-                for (n, who, color) in &data.layers {
-                    apply(
-                        conn,
-                        Cmd::AddLayer {
-                            board: id,
-                            n: *n,
-                            who: *who,
-                            color: color.clone(),
-                        },
-                        &mut Vec::new(),
-                    )?;
-                }
-                for (k, v) in &data.settings {
-                    apply(
-                        conn,
-                        Cmd::Setting {
-                            board: id,
-                            k: k.clone(),
-                            v: v.clone(),
-                        },
-                        &mut Vec::new(),
-                    )?;
-                }
-                for r in &data.strokes {
-                    conn.prepare_cached(
-                        "INSERT INTO strokes(board, seq, id, layer, color, width, pts, txt, sh, state, sheet) \
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    )?
-                    .execute(params![
-                        id, r.seq as i64, r.id, r.layer, r.color, r.width, r.pts, r.txt, r.sh,
-                        r.state, r.sheet
-                    ])?;
-                }
+                fill_board(conn, id, &data)?;
                 Ok(id)
             })();
             let id = match r {
@@ -798,6 +825,28 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
             };
             after.push(Box::new(move |committed| {
                 let _ = reply.send(id.filter(|_| committed));
+            }));
+        }
+        Cmd::Replace { board, data, reply } => {
+            conn.execute_batch("SAVEPOINT replace")?;
+            let r = (|| -> rusqlite::Result<()> {
+                for table in ["strokes", "layers", "settings"] {
+                    conn.execute(&format!("DELETE FROM {table} WHERE board = ?"), params![board])?;
+                }
+                fill_board(conn, board, &data)
+            })();
+            let ok = match r {
+                Ok(()) => {
+                    conn.execute_batch("RELEASE replace")?;
+                    true
+                }
+                Err(_) => {
+                    conn.execute_batch("ROLLBACK TO replace; RELEASE replace")?;
+                    false
+                }
+            };
+            after.push(Box::new(move |committed| {
+                let _ = reply.send(ok && committed);
             }));
         }
         Cmd::Lookup { hash, reply } => {

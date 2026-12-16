@@ -3361,7 +3361,12 @@ mod bridge_tests {
         let dirs = Dirs::prepare(&root).unwrap();
         let s = start_with(local_cfg(&temp_db("history"))).await;
         let mut b = bridge(&dirs, &s, "claude-test");
-        tool(&mut b, "wb_create", json!({"name":"h"})).await;
+        let (made, _) = tool(&mut b, "wb_create", json!({"name":"h"})).await;
+        let before_link = made
+            .split_whitespace()
+            .find(|w| w.contains("/b/"))
+            .map(|w| w.trim_matches(|c: char| ",.;()".contains(c)).to_string())
+            .expect("wb_create returns the link");
         tool(&mut b, "wb_diagram", draw()).await;
         let (t, bad) = tool(&mut b, "wb_snapshot", json!({"name":"v1"})).await;
         assert!(!bad, "{t}");
@@ -3399,7 +3404,9 @@ mod bridge_tests {
         assert!(t.contains("later"), "{t}");
         // restore v1: the old content comes back on top; what was newer is still in the history
         let (t, bad) = tool(&mut b, "wb_restore", json!({"id":"v1"})).await;
-        assert!(!bad && t.contains("NEW live link"), "{t}");
+        assert!(!bad && t.contains("SAME live link"), "{t}");
+        // S1: restored in place: the link is the one from before
+        assert!(t.contains(&before_link), "same link {before_link}: {t}");
         let (r, _) = tool(&mut b, "wb_read", json!({})).await;
         assert!(r.contains("Alpha") && !r.contains("later"), "{r}");
         let (t, _) = tool(&mut b, "wb_history", json!({})).await;

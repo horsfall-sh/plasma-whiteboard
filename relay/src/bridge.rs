@@ -623,7 +623,7 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_render","description":"Look at the open board: render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also written to exports/NAME.png: file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
         json!({"name":"wb_snapshot","description":"Keep the open board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"name":{"type":"string"}},"required":["name"]}}),
         json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; to may be 'current' for the saved file) returns the items added, removed and changed between two versions. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; default the open board"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
-        json!({"name":"wb_restore","description":"Bring an earlier version of the open board back: id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content becomes a NEW version on top, so nothing newer is deleted. The restored board has a new live link (returned); give that link to the person.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"id":{}},"required":["id"]}}),
+        json!({"name":"wb_restore","description":"Bring an earlier version of the open board back: id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content is put back on the live board in place, so nothing is lost. The live link does not change and open browser tabs update.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; must be the open board"},"id":{}},"required":["id"]}}),
         json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
     ]
 }
@@ -1201,7 +1201,20 @@ impl Bridge {
                 now_secs(),
             )
             .map_err(|e| e.to_string())?;
-        let link = self.put(&name, &old).await?;
+        // in place: same board, same keys, same link. Open tabs reconnect and see the old items.
+        let mut doc = old.clone();
+        if let Some(o) = doc.as_object_mut() {
+            o.remove("board");
+            let st = o.entry("settings").or_insert_with(|| json!({}));
+            if let Some(m) = st.as_object_mut() {
+                m.insert("board_id".into(), json!(board_id(&name)));
+            }
+        }
+        let edit = c.edit.clone();
+        self.local("/local/replace", &json!({"edit":edit.clone(),"doc":doc}))
+            .await?;
+        // the room was replaced: sign in again (same key, so the link does not change)
+        let link = self.sign_in(&name, edit).await?;
         let saved = self.save().await?;
         let back = h
             .take(
@@ -1214,7 +1227,7 @@ impl Bridge {
             .ok()
             .flatten();
         Ok(format!(
-            "restored snapshot {} ({} items) as a new version on top; the version it replaced is {}. The board has a NEW live link, open: {link} (a browser tab on the old link keeps the old version and will not update). Saved to {saved}.{}",
+            "restored snapshot {} ({} items) back on the live board; the version it replaced is {}. The board keeps the SAME live link, open: {link} (a browser tab on it reloads and shows the restored version). Saved to {saved}.{}",
             meta.seq,
             meta.items,
             kept.map_or("already in the history".to_string(), |k| format!("snapshot {}", k.seq)),
