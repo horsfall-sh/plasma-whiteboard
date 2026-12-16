@@ -33,6 +33,8 @@ const HUG_PAD: f64 = 4.0;
 const MIN_SHARED: f64 = 6.0;
 const MIN_PARALLEL: f64 = 0.03 * BW;
 const MIN_HUG: f64 = 20.0;
+/// sin of the least angle a run may meet a border at: 30 degrees.
+const SHALLOW: f64 = 0.5;
 
 pub struct Arrow<'a> {
     pub item: &'a Item,
@@ -228,6 +230,27 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
                 continue;
             }
             let b = nd.bb.map(|v| v * BW);
+            // the last run meets the border at a shallow angle: it should end square to it
+            let (d, l) = dir(p, q);
+            if l > 0.0 {
+                let sides = [
+                    ((q.1 - b[1]).abs(), d.1),
+                    ((q.0 - b[2]).abs(), d.0),
+                    ((q.1 - b[3]).abs(), d.1),
+                    ((q.0 - b[0]).abs(), d.0),
+                ];
+                let (_, cross) =
+                    sides
+                        .iter()
+                        .copied()
+                        .fold((f64::MAX, 1.0), |m, x| if x.0 < m.0 { x } else { m });
+                if cross.abs() < SHALLOW {
+                    out.push(json!({"lint":"shallow_entry","id":a.name,
+                        "end":if e == 1 {"end"} else {"start"},
+                        "shape":a.ends[e].map(|x| x.n.clone()),
+                        "angle":(cross.abs().asin().to_degrees()).round()}));
+                }
+            }
             let corners = [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])];
             let near = corners
                 .iter()
@@ -247,12 +270,8 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
 pub fn hug_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -> Vec<Value> {
     let mut out = Vec::new();
     for a in ar {
-        let own: Vec<&str> = a.ends.iter().flatten().map(|e| e.n.as_str()).collect();
         let mut reported: Vec<String> = Vec::new();
         for (name, nd) in &scene.nodes {
-            if own.contains(&name.as_str()) {
-                continue;
-            }
             let r = nd.bb.map(|v| v * BW);
             let band = a.lw / 2.0 + node_w.get(name).copied().unwrap_or(3.0) / 2.0 + HUG_PAD;
             let mut hug = 0.0f64;
@@ -310,6 +329,8 @@ pub fn label_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -
                 withs.push(format!("outline of {name}"));
             }
         }
+        let mut own_d = f64::MAX;
+        let mut nearest: Option<(f64, &str)> = None;
         for b in ar {
             let d = b
                 .route
@@ -317,10 +338,14 @@ pub fn label_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -
                 .map(|w| seg_rect_dist(w[0], w[1], &lb))
                 .fold(f64::MAX, f64::min);
             if std::ptr::eq(a, b) {
+                own_d = d;
                 if d < a.lw / 2.0 {
                     withs.push("its own stroke".into());
                 }
             } else {
+                if nearest.is_none_or(|n| d < n.0) {
+                    nearest = Some((d, b.name.as_str()));
+                }
                 if d < b.lw / 2.0 {
                     withs.push(format!("stroke of {}", b.name));
                 }
@@ -332,6 +357,18 @@ pub fn label_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -
         }
         if !withs.is_empty() {
             out.push(json!({"lint":"label_clip","id":a.name,"with":withs}));
+        }
+        // a label reads as its line's when that is the nearest line and within a text height
+        if own_d > a.label_h {
+            out.push(
+                json!({"lint":"label_detached","id":a.name,"distance":own_d.round(),
+                "label_height":a.label_h.round(),"nearest":nearest.map(|n| n.1)}),
+            );
+        } else if let Some((d, who)) = nearest.filter(|n| n.0 + 0.5 < own_d) {
+            out.push(
+                json!({"lint":"label_detached","id":a.name,"distance":own_d.round(),
+                "label_height":a.label_h.round(),"nearest":who,"nearest_distance":d.round()}),
+            );
         }
     }
     out
@@ -476,6 +513,41 @@ mod tests {
         assert!(has(&f, "border_hug"), "{f:?}");
         let f = lint(&items(0.1), 50);
         assert!(!has(&f, "border_hug"), "{f:?}");
+    }
+
+    #[test]
+    fn a_route_along_its_own_end_shape_is_border_hug() {
+        let items = |y: f64| {
+            let mut l = free("l", 0.003, [0.2, y, 0.48, y], None);
+            l["sh"]["b"] = json!({"n":"h","s":0,"t":0.9});
+            vec![boxi("h", "rect", [0.3, 0.2, 0.5, 0.4]), l]
+        };
+        let f = lint(&items(0.2), 50);
+        assert!(has(&f, "border_hug"), "{f:?}");
+    }
+
+    #[test]
+    fn a_last_run_at_a_shallow_angle_to_the_border_is_shallow_entry() {
+        let at = |x: f64| {
+            let mut l = free("l", 0.003, [x, 0.1, 0.6, 0.3], None);
+            l["sh"]["b"] = json!({"n":"b","s":1,"t":0.5});
+            lint(&[boxi("b", "rect", [0.4, 0.25, 0.6, 0.35]), l], 50)
+        };
+        assert!(has(&at(0.62), "shallow_entry"), "{:?}", at(0.62));
+        assert!(!has(&at(0.9), "shallow_entry"), "{:?}", at(0.9));
+    }
+
+    #[test]
+    fn a_label_far_from_its_line_or_nearer_another_is_label_detached() {
+        let lab = |ly: f64| {
+            let mut a = free("m", 0.003, [0.1, 0.3, 0.5, 0.3], Some("calls"));
+            a["sh"]["lx"] = json!(0.0);
+            a["sh"]["ly"] = json!(ly);
+            a["sh"]["lt"] = json!(0.5);
+            lint(&[a], 50)
+        };
+        assert!(!has(&lab(-0.0), "label_detached"), "{:?}", lab(0.0));
+        assert!(has(&lab(-0.12), "label_detached"), "{:?}", lab(-0.12));
     }
 
     #[test]
