@@ -1969,7 +1969,14 @@ pub fn plan(
     for (n, o) in ops.iter().enumerate().skip(usize::from(undoing)) {
         let name = o.get("op").and_then(Value::as_str).unwrap_or("?");
         let mut here = faults(o);
-        if let Err(e) = one(&mut c, o) {
+        let done = one(&mut c, o);
+        // now, so a later op of the call (a layout) places the shape at its grown height
+        for e in c.es.iter_mut().filter(|e| !e.dead) {
+            if e.orig.is_none() || e.dirty {
+                look::grow_wrapped(&mut e.v);
+            }
+        }
+        if let Err(e) = done {
             if !here.contains(&e) {
                 // a shape an earlier, refused op should have added is not a fault of its own
                 let after = lost.iter().find(|l| refers_to(o).contains(&l.0));
@@ -2112,6 +2119,68 @@ mod tests {
 
     fn run(ops: Value) -> Result<Plan, String> {
         plan(&mine(), &ops, "n", &Last::default(), true)
+    }
+
+    #[test]
+    fn a_wrapped_three_line_paragraph_is_the_same_in_svg_and_png_and_the_box_grows_taller() {
+        let text = "nnnnnnnnnn oooooooooo uuuuuuuuuu";
+        let add = |wrap: bool| {
+            let p = run(
+                json!([{"op":"add_shape","name":"key","x":0.5,"y":0.3,"w":0.2,"h":0.03,
+                "text":text,"style":{"font_size":0.02,"wrap":wrap}}]),
+            )
+            .expect("planned");
+            wb_page::proto::Item::from_value(&p.frames[0]).expect("an item")
+        };
+        // off (the default): the box keeps the size asked for
+        let plain = add(false);
+        assert!(
+            (plain.pts[4] - plain.pts[1] - 0.03).abs() < 1e-4,
+            "{plain:?}"
+        );
+
+        let it = add(true);
+        let (x, y, w, h) = (
+            it.pts[0],
+            it.pts[1],
+            it.pts[3] - it.pts[0],
+            it.pts[4] - it.pts[1],
+        );
+        assert!((w - 0.2).abs() < 1e-4 && h > 0.072, "w {w} h {h}");
+
+        let svg = wb_page::svg::export(&[it], Some("#ffffff"));
+        assert_eq!(svg.matches("<text").count(), 3, "{svg}");
+        for word in text.split(' ') {
+            assert!(svg.contains(&format!(">{word}<")), "{word}: {svg}");
+        }
+        // the PNG, inside the outline: three separate bands of ink
+        let bw = wb_page::svg::BW;
+        let view = [x * bw + 4.0, y * bw + 4.0, w * bw - 8.0, h * bw - 8.0];
+        let (png, ..) = crate::render::png(&svg, Some(view), None, None).expect("a PNG");
+        let pm = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decoded");
+        let (mut bands, mut inked) = (0, false);
+        for row in pm.data().chunks(pm.width() as usize * 4) {
+            let dark = row.chunks(4).any(|p| p[0] < 128);
+            bands += usize::from(dark && !inked);
+            inked = dark;
+        }
+        assert_eq!(bands, 3, "{svg}");
+    }
+
+    #[test]
+    fn turning_wrap_on_grows_an_existing_box_and_never_widens_it() {
+        let v = json!({"id":"a1","c":INK,"w":LINE_W,"pts":[0.1,0.1,0.5,0.3,0.13,0.5],
+            "sh":{"k":"rect","n":"mine","f":false,"l":"one two three four five six seven eight nine ten eleven twelve"}});
+        let have = vec![Item {
+            id: "a1".into(),
+            json: v.to_string(),
+        }];
+        let ops = json!([{"op":"set_style","id":"mine","style":{"wrap":true}}]);
+        let p = plan(&have, &ops, "n", &Last::default(), true).expect("planned");
+        let pts = &p.frames[0]["pts"];
+        assert_eq!(p.frames[0]["sh"]["wr"], json!(true));
+        assert!((pts[3].as_f64().unwrap() - 0.3).abs() < 1e-6, "{pts}");
+        assert!(pts[4].as_f64().unwrap() > 0.14, "{pts}");
     }
 
     #[test]

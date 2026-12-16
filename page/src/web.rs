@@ -3440,6 +3440,7 @@ impl App {
         let avoid = inp.sel_value(page, "avoid").map(|v| v == "on");
         let shadow = inp.sel_value(page, "shadow").map(|v| v == "on");
         let gradient = inp.sel_value(page, "gradient").map(|v| v == "on");
+        let wrap = inp.sel_value(page, "wrap").map(|v| v == "on");
         for ent in ctx_entries(
             kind,
             page.grid != Grid::Board,
@@ -3447,6 +3448,7 @@ impl App {
             avoid,
             shadow,
             gradient,
+            wrap,
         ) {
             m.append_child(&ent.node()).ok();
         }
@@ -5379,6 +5381,7 @@ fn ctx_entries(
     avoid: Option<bool>,
     shadow: Option<bool>,
     gradient: Option<bool>,
+    wrap: Option<bool>,
 ) -> Vec<Ent> {
     use input::Ctx;
     let mut v = Vec::new();
@@ -5465,6 +5468,13 @@ fn ctx_entries(
                 false,
             ));
             v.push(ctx_row("tc", &CTX_COLOURS));
+            if let Some(on) = wrap {
+                v.push(Ent::Item(
+                    "Wrap text".into(),
+                    format!("wrap:{}", if on { "off" } else { "on" }),
+                    Some(on),
+                ));
+            }
             v.push(Ent::Head("Corners"));
             v.push(ctx_texts("rr", &[("Square", "0"), ("Round", "0.25")]));
             if let Some(on) = gradient {

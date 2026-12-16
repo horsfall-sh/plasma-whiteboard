@@ -199,6 +199,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "label_x",
     "label_y",
     "shadow",
+    "wrap",
     "gradient",
 ];
 
@@ -300,6 +301,16 @@ pub fn emphasise(o: &Value, st: &mut Map<String, Value>) -> Result<(), String> {
         Some(_) => {}
     }
     Ok(())
+}
+
+/// A stored box with wrapped text made tall enough for it (never wider).
+pub fn grow_wrapped(v: &mut Value) {
+    let Some(mut it) = wb_page::proto::Item::from_value(v) else {
+        return;
+    };
+    if wb_page::shape::grow_wrapped(&mut it) {
+        v["pts"] = json!(it.pts);
+    }
 }
 
 /// Where side `side` of a shape of wire kind `kind` meets its box `b` (x0, y0, x1, y1), at the
@@ -676,6 +687,10 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "sd", on.then(|| json!(true)));
             }
+            "wrap" if boxy => {
+                let on = truth(val, key)?;
+                set_or_clear(sh_of(v), "wr", on.then(|| json!(true)));
+            }
             "radius" if boxy => {
                 let r = unit(val, key, 0.0, 0.5)?;
                 set_or_clear(sh_of(v), "rr", (r > 0.0).then(|| json!(r)));
@@ -816,6 +831,9 @@ pub fn describe(k: &str, c: &str, w: f64, sh: Option<&Value>) -> Value {
         }
         if get("sd") == Some(&json!(true)) {
             m.insert("shadow".into(), json!(true));
+        }
+        if get("wr") == Some(&json!(true)) {
+            m.insert("wrap".into(), json!(true));
         }
     }
     Value::Object(m)

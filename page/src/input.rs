@@ -1384,6 +1384,9 @@ impl Input {
             "gradient" if matches!(s.sh, Some(Shape::Box { .. })) => {
                 Some(if s.st.gr.is_some() { "on" } else { "off" }.into())
             }
+            "wrap" if matches!(s.sh, Some(Shape::Box { .. })) && s.st.l.is_some() => {
+                Some(if s.st.wr { "on" } else { "off" }.into())
+            }
             "shadow" if matches!(s.sh, Some(Shape::Box { .. })) => {
                 Some(if s.st.sd { "on" } else { "off" }.into())
             }
@@ -1557,6 +1560,7 @@ impl Input {
                     }
                 }
                 "shadow" if boxy => n.st.sd = val == "on",
+                "wrap" if boxy => n.st.wr = val == "on",
                 "o" => {
                     n.st.o = val
                         .parse::<f64>()
@@ -1605,7 +1609,9 @@ impl Input {
             if self.auto_contrast && liney && key == "stroke" {
                 n.st.tc = crate::colour::arrow_label_colour(&n.c).filter(|c| *c != n.c);
             }
-            if n.c != it.c || n.w != it.w || n.st != it.st || n.sh != it.sh {
+            // wrapped text: a new label, size or weight may need a taller shape
+            shape::grow_wrapped(&mut n);
+            if n.c != it.c || n.w != it.w || n.st != it.st || n.sh != it.sh || n.pts != it.pts {
                 n.id = h.new_id();
                 n.q = None;
                 old.push(it);
@@ -3970,12 +3976,13 @@ impl Input {
                 .any(|(a, b)| (a - b).abs() >= 2.0 * px);
             if moved && bb[2] - bb[0] >= 4.0 * px && bb[3] - bb[1] >= 4.0 * px {
                 let pts = vec![r5(bb[0]), r5(bb[1]), 0.5, r5(bb[2]), r5(bb[3]), 0.5];
-                let nb = Item {
+                let mut nb = Item {
                     id: h.new_id(),
                     q: None,
                     pts,
                     ..old.clone()
                 };
+                shape::grow_wrapped(&mut nb);
                 let mut olds = vec![old];
                 let mut news = vec![nb.clone()];
                 if let Some(t) = text {

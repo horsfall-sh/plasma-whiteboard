@@ -610,6 +610,16 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
             None => h,
         };
+        // wrapped text: the node is as tall as its lines need at this width
+        let h = if kind != "text" && style.get("wrap") == Some(&json!(true)) {
+            let mut v = json!({"id":"n","c":INK,"w":LINE_W,"pts":[0.0,0.0,0.5,w,h,0.5],
+                "sh":{"k":kind,"l":text}});
+            look::apply(&mut v, &style)?;
+            look::grow_wrapped(&mut v);
+            v["pts"][4].as_f64().unwrap_or(h)
+        } else {
+            h
+        };
         let fixed = match (px, py) {
             (Some(x), Some(y)) => {
                 if !(-1.0..=2.0).contains(&x)

@@ -365,7 +365,14 @@ pub fn in_box(
         FLOOR * bw
     };
     let boldm = &mut |s: &str| m(s) * if st.b { 1.06 } else { 1.0 };
-    let (size, lines) = fit(text, base, floor.min(base), aw, ah, boldm);
+    // wrapped text keeps its size and every line, and breaks by the shared estimate, not by
+    // the host's font: the live page, the PNG and the SVG break it in the same places
+    let (size, lines) = if st.wr {
+        let k = if st.b { 1.06 } else { 1.0 };
+        (base, wrap(text, base, aw, &mut |s| approx_width(s) * k))
+    } else {
+        fit(text, base, floor.min(base), aw, ah, boldm)
+    };
     let lh = size * geom::LINE_HEIGHT;
     let align = st.ta.unwrap_or(if kind == BoxKind::Frame {
         Align::Left
@@ -385,7 +392,12 @@ pub fn in_box(
         Align::Right => a[2],
     };
     let wmax = lines.iter().map(|l| l.1).fold(0.0, f64::max);
-    let cut = lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…');
+    // for wrapped text: the shape is too short for its lines
+    let cut = if st.wr {
+        total > ah + 1e-6
+    } else {
+        lines.last().is_some_and(|l| l.0.ends_with('…')) && !text.ends_with('…')
+    };
     let over = wmax > aw + 1e-6;
     let placed: Vec<(String, f64, f64)> = lines
         .into_iter()
@@ -409,6 +421,26 @@ pub fn in_box(
         cut,
         over,
     })
+}
+
+/// The height (board px) the box `bb` needs to hold its wrapped label: at least its own.
+pub fn grown_height(kind: BoxKind, bb: [f64; 4], st: &Style, bw: f64) -> f64 {
+    let [x0, y0, x1, y1] = bb;
+    let mut h = y1 - y0;
+    // the room is not a plain share of the height (a triangle, a cylinder), so close in on it
+    for _ in 0..64 {
+        let b = [x0, y0, x1, y0 + h];
+        let Some(p) = in_box(kind, b, st, "#000000", bw, &mut |s| approx_width(s)) else {
+            break;
+        };
+        let a = area(kind, b);
+        let short = (p.bounds[3] - p.bounds[1]) - (a[3] - a[1]);
+        if short <= 1e-6 {
+            break;
+        }
+        h += short + 0.5;
+    }
+    h
 }
 
 /// What an arrow's label must stay off, in board px: shapes (solid), frames (their borders only:

@@ -337,6 +337,9 @@ pub struct Style {
     pub no_av: bool,
     /// A soft drop shadow under a box (`sd`).
     pub sd: bool,
+    /// A box's label keeps its font size and wraps to the shape, which grows taller to hold it
+    /// (`wr`).
+    pub wr: bool,
     /// Where the item sits in the stack (`z`): the stored position of the item it replaced, so
     /// an edit keeps its place. Absent: its own stored position.
     pub z: Option<f64>,
@@ -447,6 +450,7 @@ impl Style {
                 .and_then(crate::route::RouteKind::from_key),
             no_av: v.get("av").and_then(Value::as_bool) == Some(false),
             sd: v.get("sd").and_then(Value::as_bool) == Some(true),
+            wr: flag("wr"),
             gr: v.get("gr").and_then(Grad::from_value),
             z: v.get("z")
                 .and_then(Value::as_f64)
@@ -503,6 +507,9 @@ impl Style {
         }
         if let (true, true) = (boxy, self.sd) {
             f.push(("sd", J::Bool(true)));
+        }
+        if boxy && self.wr {
+            f.push(("wr", J::Bool(true)));
         }
         if let (true, Some(g)) = (boxy, self.gr) {
             f.push(("gr", g.to_json()));
@@ -1734,6 +1741,26 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
             Some((ops, scene.bbox(&it.id, bw)))
         }
     }
+}
+
+/// Make a box with wrapped text (`wr`) tall enough for it: its bottom moves down, its width
+/// stays. Returns whether it grew.
+pub fn grow_wrapped(it: &mut crate::proto::Item) -> bool {
+    const BW: f64 = 1000.0;
+    let Some(Shape::Box { kind, .. }) = it.sh.as_ref() else {
+        return false;
+    };
+    let Some([x0, y0, x1, y1]) = norm_box(&it.pts).filter(|_| it.st.wr) else {
+        return false;
+    };
+    let bb = [x0 * BW, y0 * BW, x1 * BW, y1 * BW];
+    let h = crate::label::grown_height(*kind, bb, &it.st, BW);
+    if h <= bb[3] - bb[1] + 1e-6 || it.pts.len() != 6 {
+        return false;
+    }
+    let bottom = if it.pts[1] <= it.pts[4] { 4 } else { 1 };
+    it.pts[bottom] = ((bb[1] + h) / BW * 1e5).ceil() / 1e5;
+    true
 }
 
 /// The bound label of a shape or an arrow, laid out in board px for a view `bw` px wide, or
