@@ -123,6 +123,34 @@ fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
     }
 }
 
+/// Two pinned ends on facing sides that were meant to run level but sit a few pixels apart (a
+/// shape was moved or resized and the pinned `t` stayed): move the second end's `t` so the run
+/// is level again. Only a slope under `SLOPE` of the page width is snapped; a real bend stays.
+const SLOPE: f64 = 0.012;
+fn snap_level(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
+    if pin != &[2, 2] || node.iter().any(|n| n.kind != BoxKind::Rect) {
+        return;
+    }
+    let (i0, i1) = match (s[0] % 4, s[1] % 4) {
+        (1, 3) | (3, 1) => (1, 3),
+        (0, 2) | (2, 0) => (0, 2),
+        _ => return,
+    };
+    let (a, b) = (&node[0].bb, &node[1].bb);
+    let (sa, sb) = (a[i1] - a[i0], b[i1] - b[i0]);
+    if sa <= 0.0 || sb <= 0.0 {
+        return;
+    }
+    let (ca, cb) = (a[i0] + t[0] * sa, b[i0] + t[1] * sb);
+    let off = (ca - cb).abs();
+    if off > 1e-9 && off <= SLOPE {
+        let want = (ca - b[i0]) / sb;
+        if (0.05..=0.95).contains(&want) {
+            t[1] = want;
+        }
+    }
+}
+
 /// The coordinate that orders arrow ends along `side`: x for top and bottom, else y.
 fn along(side: u8, p: (f64, f64)) -> f64 {
     if side == 1 || side == 3 {
@@ -205,6 +233,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
         };
         if alone(0) && alone(1) {
             level_run(&mut w.t, &w.s, &w.pin, &w.node);
+            snap_level(&mut w.t, &w.s, &w.pin, &w.node);
         }
     }
     for (_, g) in &groups {
@@ -598,6 +627,24 @@ mod tests {
         let d = replan(&n, &[a, b]);
         assert_eq!(d[1].b, (3, 0.9));
         assert!((d[0].b.1 - 0.9).abs() > 0.2, "{d:?}");
+    }
+
+    #[test]
+    fn a_pinned_run_that_was_level_stays_level_after_a_small_move_but_a_real_bend_stays() {
+        let run = |dy: f64| {
+            let n = nodes(&[("a", [0.0, 0.0, 0.1, 0.1]), ("b", [0.5, dy, 0.6, 0.1 + dy])]);
+            let mut l = ln("x", "a", "b", &n, 1, 3);
+            l.force = true;
+            l.a.pin = 2;
+            l.b.pin = 2;
+            replan(&n, &[l])[0].b
+        };
+        let (s, t) = run(0.004);
+        assert_eq!(s, 3);
+        // the end now sits at y 0.05, level with the other end
+        assert!((0.004 + t * 0.1 - 0.05).abs() < 1e-9, "{t}");
+        // a slope of 5 percent of the page is a bend somebody drew: it is left alone
+        assert_eq!(run(0.05), (3, 0.5));
     }
 
     #[test]
