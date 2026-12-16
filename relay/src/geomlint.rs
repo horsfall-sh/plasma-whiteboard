@@ -272,6 +272,13 @@ pub fn hug_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -> 
     for a in ar {
         let mut reported: Vec<String> = Vec::new();
         for (name, nd) in &scene.nodes {
+            // only a box-outlined shape has its outline on its bounding box
+            if !matches!(
+                nd.kind,
+                BoxKind::Rect | BoxKind::Cyl | BoxKind::Frame | BoxKind::Doc | BoxKind::Para
+            ) {
+                continue;
+            }
             let r = nd.bb.map(|v| v * BW);
             let band = a.lw / 2.0 + node_w.get(name).copied().unwrap_or(3.0) / 2.0 + HUG_PAD;
             let mut hug = 0.0f64;

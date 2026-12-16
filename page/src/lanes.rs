@@ -81,7 +81,7 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
 /// right sides, widths for top and bottom): put both ends at the middle of the overlap, so the
 /// arrow runs level and straight. Ends that are pinned, and triangles, keep their `t`.
 fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
-    if pin.iter().any(|p| *p == 2) || node.iter().any(|n| n.kind == BoxKind::Tri) {
+    if pin.contains(&2) || node.iter().any(|n| n.kind == BoxKind::Tri) {
         return;
     }
     // which axis the run goes along: sides 1 and 3 run across x
@@ -101,7 +101,12 @@ fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
         let bb = &node[k].bb;
         let span = bb[i1] - bb[i0];
         if span > 0.0 {
-            t[k] = ((mid - bb[i0]) / span).clamp(0.1, 0.9);
+            // stay clear of the corners by a full head length, or keep the old spot
+            let edge = (0.032 / span).max(0.1);
+            if edge >= 0.5 {
+                continue;
+            }
+            t[k] = ((mid - bb[i0]) / span).clamp(edge, 1.0 - edge);
         }
     }
 }
