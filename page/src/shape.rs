@@ -1131,7 +1131,10 @@ impl Scene {
         };
         let mut m = |s: &str| s.chars().count() as f64 * 55.0;
         let p = crate::label::on_line(&sg.route(bw), &st, &lab.1, bw, &mut m, &Default::default())?;
-        Some(((p.bounds[0] + p.bounds[2]) / 2.0, (p.bounds[1] + p.bounds[3]) / 2.0))
+        Some((
+            (p.bounds[0] + p.bounds[2]) / 2.0,
+            (p.bounds[1] + p.bounds[3]) / 2.0,
+        ))
     }
 
     pub fn seg(&self, id: &str) -> Option<&Seg> {
@@ -2076,17 +2079,30 @@ mod tests {
         let mut m = |s: &str| s.chars().count() as f64 * 55.0;
         let p1 = label_of(&l1, &sc, 1000.0, &mut m).unwrap();
         let p2 = label_of(&l2, &sc, 1000.0, &mut m).unwrap();
-        let meet = |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
-        assert!(!meet(&p1.bounds, &p2.bounds), "{:?} {:?}", p1.bounds, p2.bounds);
+        let meet =
+            |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        assert!(
+            !meet(&p1.bounds, &p2.bounds),
+            "{:?} {:?}",
+            p1.bounds,
+            p2.bounds
+        );
         // the second one is reported clear, and the scene's box for it is the same spot
-        assert!(p2.overlaps.is_empty() || p2.overlaps.iter().all(|o| o.starts_with("line")), "{:?}", p2.overlaps);
+        assert!(
+            p2.overlaps.is_empty() || p2.overlaps.iter().all(|o| o.starts_with("line")),
+            "{:?}",
+            p2.overlaps
+        );
         assert_eq!(sc.label_box("l1", 1000.0), Some(p1.bounds));
         // a hand nudge on the first one shifts only it
         let l1n = mk("l1", json!({"lx": 0.05, "ly": -0.03}));
         let sc = Scene::build([&l1n, &l2], |_| false);
         let home = sc.label_home("l1", 1000.0).unwrap();
         let n1 = label_of(&l1n, &sc, 1000.0, &mut m).unwrap();
-        let c = ((n1.bounds[0] + n1.bounds[2]) / 2.0, (n1.bounds[1] + n1.bounds[3]) / 2.0);
+        let c = (
+            (n1.bounds[0] + n1.bounds[2]) / 2.0,
+            (n1.bounds[1] + n1.bounds[3]) / 2.0,
+        );
         assert!((c.0 - home.0 - 50.0).abs() < 1e-6 && (c.1 - home.1 + 30.0).abs() < 1e-6);
     }
 

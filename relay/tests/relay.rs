@@ -2796,14 +2796,21 @@ mod bridge_tests {
         let (cw, ch, _) = png_size(&render(&mut b, json!({"max_px":300})).await);
         assert_eq!(cw.max(ch), 300);
         let (rw, rh, _) = png_size(
-            &render(&mut b, json!({"region":{"x":0.0,"y":0.0,"w":0.25,"h":0.1},"file":"part"})).await,
+            &render(
+                &mut b,
+                json!({"region":{"x":0.0,"y":0.0,"w":0.25,"h":0.1},"file":"part"}),
+            )
+            .await,
         );
         assert_eq!((rw, rh), (250, 100));
         let read = tool(&mut b, "wb_read", json!({})).await.0;
         let read: Value = serde_json::from_str(&read).unwrap();
         let id = read["items"][0]["id"].as_str().unwrap().to_string();
         let (iw, ih, _) = png_size(&render(&mut b, json!({"ids":[id]})).await);
-        assert!(iw * ih < w * h, "an id box ({iw}x{ih}) is smaller than the board ({w}x{h})");
+        assert!(
+            iw * ih < w * h,
+            "an id box ({iw}x{ih}) is smaller than the board ({w}x{h})"
+        );
         // refusals
         for a in [
             json!({"region":{"x":0,"y":0,"w":0,"h":1}}),
@@ -2813,7 +2820,11 @@ mod bridge_tests {
             json!({"board":"other"}),
             json!({"scale":-1}),
         ] {
-            assert_eq!(render(&mut b, a.clone()).await["result"]["isError"], true, "{a}");
+            assert_eq!(
+                render(&mut b, a.clone()).await["result"]["isError"],
+                true,
+                "{a}"
+            );
         }
         s.stop().await;
     }

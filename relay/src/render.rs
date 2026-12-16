@@ -81,14 +81,18 @@ pub fn png(
         font: fonts(),
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(&svg, &opt, &res).map_err(|e| format!("cannot read the SVG: {e}"))?;
+    let tree =
+        usvg::Tree::from_str(&svg, &opt, &res).map_err(|e| format!("cannot read the SVG: {e}"))?;
     let (w, h) = (tree.size().width() as f64, tree.size().height() as f64);
     let cap = max_px.unwrap_or(MAX_PX_DEFAULT).clamp(16, MAX_PX_LIMIT) as f64;
     let mut s = scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
     if w.max(h) * s > cap {
         s = cap / w.max(h);
     }
-    let (pw, ph) = (((w * s).round() as u32).max(1), ((h * s).round() as u32).max(1));
+    let (pw, ph) = (
+        ((w * s).round() as u32).max(1),
+        ((h * s).round() as u32).max(1),
+    );
     let mut pm = tiny_skia::Pixmap::new(pw, ph).ok_or("the picture would be empty")?;
     pm.fill(tiny_skia::Color::WHITE);
     resvg::render(
@@ -96,7 +100,9 @@ pub fn png(
         tiny_skia::Transform::from_scale(pw as f32 / w as f32, ph as f32 / h as f32),
         &mut pm.as_mut(),
     );
-    let bytes = pm.encode_png().map_err(|e| format!("cannot encode the PNG: {e}"))?;
+    let bytes = pm
+        .encode_png()
+        .map_err(|e| format!("cannot encode the PNG: {e}"))?;
     Ok((bytes, pw, ph))
 }
 

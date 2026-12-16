@@ -878,7 +878,10 @@ impl Bridge {
             );
         };
         let (name, secret) = (c.name.clone(), c.secret.clone());
-        let a = req.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+        let a = req
+            .pointer("/params/arguments")
+            .cloned()
+            .unwrap_or(Value::Null);
         let bad = |t: &str| said(id, t, true);
         if let Some(b) = a.get("board").and_then(Value::as_str) {
             if !b.is_empty() && b != name {
@@ -899,9 +902,10 @@ impl Bridge {
         let ids: Vec<String> = match a.get("ids").filter(|v| !v.is_null()) {
             None => Vec::new(),
             Some(v) => match v.as_array() {
-                Some(l) if l.len() <= 200 && l.iter().all(Value::is_string) => {
-                    l.iter().filter_map(|i| i.as_str().map(String::from)).collect()
-                }
+                Some(l) if l.len() <= 200 && l.iter().all(Value::is_string) => l
+                    .iter()
+                    .filter_map(|i| i.as_str().map(String::from))
+                    .collect(),
                 _ => return bad("ids: a list of up to 200 item ids"),
             },
         };
@@ -946,7 +950,11 @@ impl Bridge {
         }
         let body = res["result"]["content"][0]["text"].as_str().unwrap_or("");
         if res["result"]["isError"] == true || res.get("error").is_some() {
-            return bad(if body.is_empty() { "the relay could not give the board" } else { body });
+            return bad(if body.is_empty() {
+                "the relay could not give the board"
+            } else {
+                body
+            });
         }
         let Ok(parsed) = serde_json::from_str::<Value>(body) else {
             return bad("the relay's answer could not be read");
@@ -960,10 +968,11 @@ impl Bridge {
             _ => None,
         };
         let view = region.or(view);
-        let out = tokio::task::spawn_blocking(move || crate::render::png(&svg, view, scale, max_px))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
+        let out =
+            tokio::task::spawn_blocking(move || crate::render::png(&svg, view, scale, max_px))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
         let (png, w, h) = match out {
             Ok(x) => x,
             Err(e) => return bad(&format!("render failed: {e}")),
@@ -978,10 +987,10 @@ impl Bridge {
             }
             None => {
                 self.exports += 1;
-                let to = self
-                    .dirs
-                    .exports
-                    .join(format!("{name}-{}-{}.png", now_secs(), self.exports));
+                let to =
+                    self.dirs
+                        .exports
+                        .join(format!("{name}-{}-{}.png", now_secs(), self.exports));
                 std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)

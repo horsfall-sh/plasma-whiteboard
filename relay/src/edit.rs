@@ -697,7 +697,11 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let columns = match o.get("mode").and_then(Value::as_str).unwrap_or("columns") {
         "columns" => true,
         "tiers" | "rows" => false,
-        m => return Err(format!("mode {m:?}: columns, rows or tiers (tiers are rows)")),
+        m => {
+            return Err(format!(
+                "mode {m:?}: columns, rows or tiers (tiers are rows)"
+            ))
+        }
     };
     let gap = num(o, "gap")?.unwrap_or(0.04);
     let tier_gap = num(o, "tier_gap")?.unwrap_or((gap * 2.5).max(0.08));
@@ -723,9 +727,15 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let mut sel: Vec<usize> = Vec::new();
     let mut tiers: Vec<Vec<usize>> = Vec::new();
     if let Some(t) = o.get("tiers") {
-        for tier in t.as_array().ok_or("tiers: a list of lists of shape names")? {
+        for tier in t
+            .as_array()
+            .ok_or("tiers: a list of lists of shape names")?
+        {
             let mut row = Vec::new();
-            for k in tier.as_array().ok_or("tiers: a list of lists of shape names")? {
+            for k in tier
+                .as_array()
+                .ok_or("tiers: a list of lists of shape names")?
+            {
                 let i = shape_by(c, k.as_str().unwrap_or(""))?;
                 if sel.contains(&i) {
                     return Err(format!("{}: in two tiers", k.as_str().unwrap_or("")));
@@ -741,7 +751,12 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let given = !tiers.is_empty();
     if o.get("all").and_then(Value::as_bool) == Some(true) {
         for i in 0..c.es.len() {
-            if !c.es[i].dead && is_shape(&c.es[i].v) && kind(&c.es[i].v) != Some("frame") && !sel.contains(&i) && !given {
+            if !c.es[i].dead
+                && is_shape(&c.es[i].v)
+                && kind(&c.es[i].v) != Some("frame")
+                && !sel.contains(&i)
+                && !given
+            {
                 sel.push(i);
             }
         }
@@ -770,13 +785,23 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     // the shapes as they stand: the order inside a tier starts from it
     let stand = |c: &Ctx, i: usize| {
         let (cx, cy) = here(c, i);
-        if columns { (cy, cx) } else { (cx, cy) }
+        if columns {
+            (cy, cx)
+        } else {
+            (cx, cy)
+        }
     };
     if !given {
         if o.get("by").and_then(Value::as_str) == Some("group") {
             let key = |c: &Ctx, i: usize| -> String {
-                c.es[i].v.pointer("/sh/g").and_then(Value::as_array)
-                    .and_then(|g| g.last()).and_then(Value::as_str).unwrap_or("").to_string()
+                c.es[i]
+                    .v
+                    .pointer("/sh/g")
+                    .and_then(Value::as_array)
+                    .and_then(|g| g.last())
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
             };
             let mut keys: Vec<String> = names("tier_order")?;
             for &i in &sel {
@@ -802,7 +827,11 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
     }
     // order inside a tier: `order` names first, then barycentre (layered) or the current order
     let order = names("order")?;
-    let rank_of = |c: &Ctx, i: usize| order.iter().position(|n| node(&c.es[i].v) == Some(n.as_str()) || reported(&c.es[i].v) == n);
+    let rank_of = |c: &Ctx, i: usize| {
+        order
+            .iter()
+            .position(|n| node(&c.es[i].v) == Some(n.as_str()) || reported(&c.es[i].v) == n)
+    };
     for t in tiers.iter_mut() {
         if !given && order.is_empty() {
             continue; // layered already ordered them
@@ -814,26 +843,50 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
             (Some(x), Some(y)) => x.cmp(&y),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            _ => stand(c, a).partial_cmp(&stand(c, b)).unwrap_or(std::cmp::Ordering::Equal),
+            _ => stand(c, a)
+                .partial_cmp(&stand(c, b))
+                .unwrap_or(std::cmp::Ordering::Equal),
         });
     }
     if o.get("by").is_some() && order.is_empty() {
         for t in tiers.iter_mut() {
-            t.sort_by(|&a, &b| stand(c, a).partial_cmp(&stand(c, b)).unwrap_or(std::cmp::Ordering::Equal));
+            t.sort_by(|&a, &b| {
+                stand(c, a)
+                    .partial_cmp(&stand(c, b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         }
     }
     // sizes: along the tiers (`across`) and inside one (`along`)
     let dims = |c: &Ctx, i: usize| {
         let (_, _, w, h) = size(c, i);
-        if columns { (w, h) } else { (h, w) }
+        if columns {
+            (w, h)
+        } else {
+            (h, w)
+        }
     };
-    let thick: Vec<f64> = tiers.iter().map(|t| t.iter().map(|&i| dims(c, i).0).fold(0.0, f64::max)).collect();
-    let used: Vec<f64> = tiers.iter().map(|t| t.iter().map(|&i| dims(c, i).1).sum::<f64>()).collect();
-    let (lo, hi) = if columns { (PAGE_X, PAGE_Y) } else { (PAGE_Y, PAGE_X) };
+    let thick: Vec<f64> = tiers
+        .iter()
+        .map(|t| t.iter().map(|&i| dims(c, i).0).fold(0.0, f64::max))
+        .collect();
+    let used: Vec<f64> = tiers
+        .iter()
+        .map(|t| t.iter().map(|&i| dims(c, i).1).sum::<f64>())
+        .collect();
+    let (lo, hi) = if columns {
+        (PAGE_X, PAGE_Y)
+    } else {
+        (PAGE_Y, PAGE_X)
+    };
     // lo: the span the tiers run along; hi: the span inside a tier
     let (span_a, span_b) = (lo.1 - lo.0, hi.1 - hi.0);
     let nt = tiers.len() as f64;
-    let longest = tiers.iter().zip(&used).map(|(t, u)| u + gap * (t.len() as f64 - 1.0)).fold(0.0, f64::max);
+    let longest = tiers
+        .iter()
+        .zip(&used)
+        .map(|(t, u)| u + gap * (t.len() as f64 - 1.0))
+        .fold(0.0, f64::max);
     let (mut gap, mut tier_gap) = (gap, tier_gap);
     // shrink the gaps to fit the page; refuse if the sizes alone do not
     let need_a = thick.iter().sum::<f64>();
@@ -847,7 +900,11 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
         gap = ((span_b - need_b) / (widest - 1.0).max(1.0)).max(0.0);
     }
     let across = need_a + tier_gap * (nt - 1.0);
-    let inside = tiers.iter().zip(&used).map(|(t, u)| u + gap * (t.len() as f64 - 1.0)).fold(0.0, f64::max);
+    let inside = tiers
+        .iter()
+        .zip(&used)
+        .map(|(t, u)| u + gap * (t.len() as f64 - 1.0))
+        .fold(0.0, f64::max);
     if across > span_a + 1e-9 || inside > span_b + 1e-9 {
         return Err(format!(
             "layout: the shapes need {:.2} x {:.2} even with no gaps; the page is {}",
@@ -864,7 +921,11 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
         my += cy;
         n += 1.0;
     }
-    let (w, h) = if columns { (across, inside) } else { (inside, across) };
+    let (w, h) = if columns {
+        (across, inside)
+    } else {
+        (inside, across)
+    };
     let x0 = match num(o, "x")? {
         Some(x) => x,
         None => mx / n - w / 2.0,
@@ -914,12 +975,23 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
     let pos = |i: usize| {
         let b = bbox(&c.es[i].v).unwrap_or_default();
         let (cx, cy) = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
-        if columns { (cy, cx) } else { (cx, cy) }
+        if columns {
+            (cy, cx)
+        } else {
+            (cx, cy)
+        }
     };
     let idx = |name: &str| sel.iter().position(|&i| node(&c.es[i].v) == Some(name));
     let mut edges: Vec<(usize, usize)> = Vec::new();
-    for e in c.es.iter().filter(|e| !e.dead && kind(&e.v) == Some("line")) {
-        let end = |k: &str| e.v.pointer(&format!("/sh/{k}/n")).and_then(Value::as_str).and_then(idx);
+    for e in
+        c.es.iter()
+            .filter(|e| !e.dead && kind(&e.v) == Some("line"))
+    {
+        let end = |k: &str| {
+            e.v.pointer(&format!("/sh/{k}/n"))
+                .and_then(Value::as_str)
+                .and_then(idx)
+        };
         if let (Some(a), Some(b)) = (end("a"), end("b")) {
             if a != b && !edges.contains(&(a, b)) {
                 edges.push((a, b));
@@ -930,9 +1002,18 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
     // break cycles: a depth-first walk from the shapes in their present order; an edge to a
     // shape still on the walk is a back edge
     let mut start: Vec<usize> = (0..n).collect();
-    start.sort_by(|&a, &b| pos(sel[a]).partial_cmp(&pos(sel[b])).unwrap_or(std::cmp::Ordering::Equal));
+    start.sort_by(|&a, &b| {
+        pos(sel[a])
+            .partial_cmp(&pos(sel[b]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let (mut state, mut keep) = (vec![0u8; n], edges.clone());
-    fn walk(u: usize, edges: &[(usize, usize)], state: &mut Vec<u8>, keep: &mut Vec<(usize, usize)>) {
+    fn walk(
+        u: usize,
+        edges: &[(usize, usize)],
+        state: &mut Vec<u8>,
+        keep: &mut Vec<(usize, usize)>,
+    ) {
         state[u] = 1;
         for &(a, b) in edges.iter().filter(|e| e.0 == u) {
             match state[b] {
@@ -961,10 +1042,16 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
     }
     // barycentre sweeps, down then up
     let slot = |tiers: &Vec<Vec<usize>>, u: usize| {
-        tiers.iter().find_map(|t| t.iter().position(|&x| x == u).map(|p| p as f64))
+        tiers
+            .iter()
+            .find_map(|t| t.iter().position(|&x| x == u).map(|p| p as f64))
     };
     for pass in 0..4 {
-        let order: Vec<usize> = if pass % 2 == 0 { (1..depth).collect() } else { (0..depth.saturating_sub(1)).rev().collect() };
+        let order: Vec<usize> = if pass % 2 == 0 {
+            (1..depth).collect()
+        } else {
+            (0..depth.saturating_sub(1)).rev().collect()
+        };
         for r in order {
             let toward = if pass % 2 == 0 { r - 1 } else { r + 1 };
             let snapshot = tiers.clone();
@@ -975,18 +1062,37 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
                     let nb: Vec<f64> = keep
                         .iter()
                         .filter_map(|&(a, b)| {
-                            let other = if a == u { b } else if b == u { a } else { return None };
-                            (rank[other] == toward).then(|| slot(&snapshot, other)).flatten()
+                            let other = if a == u {
+                                b
+                            } else if b == u {
+                                a
+                            } else {
+                                return None;
+                            };
+                            (rank[other] == toward)
+                                .then(|| slot(&snapshot, other))
+                                .flatten()
                         })
                         .collect();
-                    (if nb.is_empty() { k as f64 } else { nb.iter().sum::<f64>() / nb.len() as f64 }, u)
+                    (
+                        if nb.is_empty() {
+                            k as f64
+                        } else {
+                            nb.iter().sum::<f64>() / nb.len() as f64
+                        },
+                        u,
+                    )
                 })
                 .collect();
             keyed.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
             tiers[r] = keyed.into_iter().map(|(_, u)| u).collect();
         }
     }
-    tiers.into_iter().filter(|t| !t.is_empty()).map(|t| t.into_iter().map(|u| sel[u]).collect()).collect()
+    tiers
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .map(|t| t.into_iter().map(|u| sel[u]).collect())
+        .collect()
 }
 
 /// Keep arrows joined. Each arrow of yours whose two ends name shapes of yours is redrawn
@@ -2354,15 +2460,26 @@ mod tests {
         let p = pts(&b.line(0));
         let on = |x: f64, y: f64, r: (f64, f64, f64, f64)| {
             let inside = x >= r.0 - 1e-3 && x <= r.2 + 1e-3 && y >= r.1 - 1e-3 && y <= r.3 + 1e-3;
-            let edge = [(x - r.0).abs(), (x - r.2).abs(), (y - r.1).abs(), (y - r.3).abs()];
+            let edge = [
+                (x - r.0).abs(),
+                (x - r.2).abs(),
+                (y - r.1).abs(),
+                (y - r.3).abs(),
+            ];
             inside && edge.iter().any(|d| *d < 1e-3)
         };
-        assert!(on(p[0], p[1], a) && on(p[3], p[4], bb), "{p:?} {a:?} {bb:?}");
+        assert!(
+            on(p[0], p[1], a) && on(p[3], p[4], bb),
+            "{p:?} {a:?} {bb:?}"
+        );
         // rows: tiers run down the page
         b.go(json!([{"op":"layout","mode":"tiers","tiers":[["a"],["b","c"],["d"]],"gap":0.05,"tier_gap":0.1,"x":0.0,"y":0.0}]))
             .unwrap();
         let (a, bb, c, d) = (at(&b, "a"), at(&b, "b"), at(&b, "c"), at(&b, "d"));
-        assert!(bb.1 > a.3 && (bb.1 - c.1).abs() < 0.04 && d.1 > c.3, "{a:?} {bb:?} {c:?} {d:?}");
+        assert!(
+            bb.1 > a.3 && (bb.1 - c.1).abs() < 0.04 && d.1 > c.3,
+            "{a:?} {bb:?} {c:?} {d:?}"
+        );
         assert!(c.0 > bb.2, "b then c left to right");
     }
 
@@ -2382,20 +2499,31 @@ mod tests {
         b.go(json!([{"op":"layout","mode":"columns","all":true,"by":"group","tier_order":["edge","app","data"],"x":-0.5,"y":0.0}]))
             .unwrap();
         let (a, bb, c, d) = (at(&b, "a"), at(&b, "b"), at(&b, "c"), at(&b, "d"));
-        assert!(a.2 < bb.0 && ((bb.0 + bb.2) - (c.0 + c.2)).abs() < 1e-3 && c.2 < d.0, "{a:?} {bb:?} {c:?} {d:?}");
+        assert!(
+            a.2 < bb.0 && ((bb.0 + bb.2) - (c.0 + c.2)).abs() < 1e-3 && c.2 < d.0,
+            "{a:?} {bb:?} {c:?} {d:?}"
+        );
         // by arrows: a feeds b and c, which feed d: three tiers, left to right
         let mut b = four_boxes();
-        b.go(json!([{"op":"layout","mode":"columns","all":true}])).unwrap();
+        b.go(json!([{"op":"layout","mode":"columns","all":true}]))
+            .unwrap();
         let (a, bb, c, d) = (at(&b, "a"), at(&b, "b"), at(&b, "c"), at(&b, "d"));
-        assert!(a.2 < bb.0 && a.2 < c.0 && bb.2 < d.0 && c.2 < d.0, "{a:?} {bb:?} {c:?} {d:?}");
-        assert!(((bb.0 + bb.2) - (c.0 + c.2)).abs() < 1e-3, "b and c share a tier");
+        assert!(
+            a.2 < bb.0 && a.2 < c.0 && bb.2 < d.0 && c.2 < d.0,
+            "{a:?} {bb:?} {c:?} {d:?}"
+        );
+        assert!(
+            ((bb.0 + bb.2) - (c.0 + c.2)).abs() < 1e-3,
+            "b and c share a tier"
+        );
         // inside the page, always
         for n in ["a", "b", "c", "d"] {
             let r = at(&b, n);
             assert!(r.0 >= PAGE_X.0 && r.2 <= PAGE_X.1 && r.1 >= PAGE_Y.0 && r.3 <= PAGE_Y.1);
         }
         // a start past the page is pulled in; a layout that cannot fit is refused naming the page
-        b.go(json!([{"op":"layout","mode":"columns","all":true,"x":3.5,"y":3.5}])).unwrap();
+        b.go(json!([{"op":"layout","mode":"columns","all":true,"x":3.5,"y":3.5}]))
+            .unwrap();
         assert!(at(&b, "d").2 <= PAGE_X.1 + 1e-6 && at(&b, "d").3 <= PAGE_Y.1 + 1e-6);
         let mut big = Board::new();
         let ops: Vec<Value> = (0..12)
@@ -2405,7 +2533,10 @@ mod tests {
         let e = big.go(json!([{"op":"layout","mode":"tiers","tiers":[["s0","s1","s2","s3","s4","s5","s6","s7","s8","s9","s10","s11"]]}])).err().unwrap();
         assert!(e.contains("page is"), "{e}");
         // mistakes are named
-        let e = b.go(json!([{"op":"layout","mode":"sideways","all":true}])).err().unwrap();
+        let e = b
+            .go(json!([{"op":"layout","mode":"sideways","all":true}]))
+            .err()
+            .unwrap();
         assert!(e.starts_with("op 1 (layout)"), "{e}");
         assert!(b.go(json!([{"op":"layout"}])).is_err());
     }
@@ -2415,14 +2546,27 @@ mod tests {
         let mut b = four_boxes();
         let before = at(&b, "d");
         let mut last = Last::default();
-        let p = plan(&b.0, &json!([{"op":"layout","mode":"columns","all":true}]), "m", &last, true).unwrap();
+        let p = plan(
+            &b.0,
+            &json!([{"op":"layout","mode":"columns","all":true}]),
+            "m",
+            &last,
+            true,
+        )
+        .unwrap();
         last = p.last.clone();
         b.0.retain(|it| !p.undo.contains(&it.id));
-        b.0.extend(p.frames.iter().map(|f| Item { id: f["id"].as_str().unwrap().into(), json: f.to_string() }));
+        b.0.extend(p.frames.iter().map(|f| Item {
+            id: f["id"].as_str().unwrap().into(),
+            json: f.to_string(),
+        }));
         assert!(at(&b, "d") != before);
         let q = plan(&b.0, &json!([{"op":"undo"}]), "n", &last, true).unwrap();
         b.0.retain(|it| !q.undo.contains(&it.id));
-        b.0.extend(q.frames.iter().map(|f| Item { id: f["id"].as_str().unwrap().into(), json: f.to_string() }));
+        b.0.extend(q.frames.iter().map(|f| Item {
+            id: f["id"].as_str().unwrap().into(),
+            json: f.to_string(),
+        }));
         assert_eq!(at(&b, "d"), before, "one undo takes the whole layout back");
         assert_eq!(at(&b, "a").0, 0.05);
     }
@@ -2431,20 +2575,41 @@ mod tests {
     fn a_label_nudge_is_a_line_style_and_reads_back() {
         let mut b = two_level();
         let line = b.line(0)["id"].clone();
-        b.go(json!([{"op":"set_style","id":line,"label_dx":0.02,"label_dy":-0.01,"label_t":0.3}])).unwrap();
+        b.go(json!([{"op":"set_style","id":line,"label_dx":0.02,"label_dy":-0.01,"label_t":0.3}]))
+            .unwrap();
         let l = b.line(0);
-        assert_eq!((l["sh"]["lx"].as_f64(), l["sh"]["ly"].as_f64(), l["sh"]["lt"].as_f64()), (Some(0.02), Some(-0.01), Some(0.3)));
+        assert_eq!(
+            (
+                l["sh"]["lx"].as_f64(),
+                l["sh"]["ly"].as_f64(),
+                l["sh"]["lt"].as_f64()
+            ),
+            (Some(0.02), Some(-0.01), Some(0.3))
+        );
         let said = look::describe("line", INK, LINE_W, Some(&l["sh"]));
         assert_eq!(said["label_dx"], 0.02);
         assert_eq!(said["label_t"], 0.3);
         // null clears it, a wild value is refused
         let id = b.line(0)["id"].clone();
-        b.go(json!([{"op":"set_style","id":id,"label_dx":null,"label_dy":null,"label_t":null}])).unwrap();
+        b.go(json!([{"op":"set_style","id":id,"label_dx":null,"label_dy":null,"label_t":null}]))
+            .unwrap();
         assert!(b.line(0)["sh"].get("lx").is_none() && b.line(0)["sh"].get("lt").is_none());
         let id = b.line(0)["id"].clone();
-        assert!(b.go(json!([{"op":"set_style","id":id,"label_t":2}])).is_err());
+        assert!(b
+            .go(json!([{"op":"set_style","id":id,"label_t":2}]))
+            .is_err());
         // the room accepts the new keys on an arrow and refuses them on a shape
-        assert!(crate::room::clean_shape(&json!({"k":"line","h":"end","l":"x","lx":0.1,"ly":-0.1,"lt":0.5}), &[0.1,0.1,0.5,0.4,0.4,0.5], false).is_some());
-        assert!(crate::room::clean_shape(&json!({"k":"rect","n":"a","f":false,"lx":0.1}), &[0.1,0.1,0.5,0.4,0.4,0.5], false).is_none());
+        assert!(crate::room::clean_shape(
+            &json!({"k":"line","h":"end","l":"x","lx":0.1,"ly":-0.1,"lt":0.5}),
+            &[0.1, 0.1, 0.5, 0.4, 0.4, 0.5],
+            false
+        )
+        .is_some());
+        assert!(crate::room::clean_shape(
+            &json!({"k":"rect","n":"a","f":false,"lx":0.1}),
+            &[0.1, 0.1, 0.5, 0.4, 0.4, 0.5],
+            false
+        )
+        .is_none());
     }
 }

@@ -873,7 +873,15 @@ mod tests {
     fn the_placer_keeps_off_other_labels_and_lines_and_respects_a_nudge() {
         let line = [(0.0, 100.0), (400.0, 100.0)];
         let ink = "#000000";
-        let free = on_line(&line, &st("sql"), ink, 1000.0, &mut m, &Obstacles::default()).unwrap();
+        let free = on_line(
+            &line,
+            &st("sql"),
+            ink,
+            1000.0,
+            &mut m,
+            &Obstacles::default(),
+        )
+        .unwrap();
         // another arrow's label sits where this one would: it goes elsewhere
         let obs = Obstacles {
             labels: vec![(free.bounds, "other".into())],
@@ -894,8 +902,10 @@ mod tests {
         assert!(p.overlaps.is_empty(), "{:?}", p.overlaps);
         // boxed in on every side along the whole line: the least-bad spot, and it says so
         let obs = Obstacles {
-            lines: vec![(vec![(-50.0, 50.0), (450.0, 50.0)], "a".into()),
-                        (vec![(-50.0, 150.0), (450.0, 150.0)], "b".into())],
+            lines: vec![
+                (vec![(-50.0, 50.0), (450.0, 50.0)], "a".into()),
+                (vec![(-50.0, 150.0), (450.0, 150.0)], "b".into()),
+            ],
             solid: vec![
                 ([-50.0, 60.0, 450.0, 92.0], "s".into()),
                 ([-50.0, 108.0, 450.0, 140.0], "t".into()),

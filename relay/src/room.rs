@@ -1203,10 +1203,7 @@ impl Room {
 
     /// The source for `wb_render` (local bridge): the whole board's SVG and, when `ids` are given,
     /// the box of just those items (x, y, w, h in the SVG's px, a small margin included).
-    pub fn agent_render_src(
-        &self,
-        ids: &[String],
-    ) -> Result<(String, Option<[f64; 4]>), String> {
+    pub fn agent_render_src(&self, ids: &[String]) -> Result<(String, Option<[f64; 4]>), String> {
         let items: Vec<wb_page::proto::Item> = {
             let st = self.st.lock().unwrap();
             st.strokes
@@ -1242,7 +1239,10 @@ impl Room {
             .filter(|v| v.len() == 4)
             .ok_or("could not measure those items")?;
         let m = vb[2].max(vb[3]) * 0.04;
-        Ok((svg, Some([vb[0] - m, vb[1] - m, vb[2] + 2.0 * m, vb[3] + 2.0 * m])))
+        Ok((
+            svg,
+            Some([vb[0] - m, vb[1] - m, vb[2] + 2.0 * m, vb[3] + 2.0 * m]),
+        ))
     }
 
     /// Layout faults on the board as it stands (see [`crate::lint`]), at most 50.

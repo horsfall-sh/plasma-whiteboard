@@ -3340,7 +3340,10 @@ impl Input {
         if x < b[0] - slop || x > b[2] + slop || y < b[1] - slop || y > b[3] + slop {
             return None;
         }
-        let home = h.scene().label_home(&ln.id, bw).map(|c| (c.0 / bw, c.1 / bw))?;
+        let home = h
+            .scene()
+            .label_home(&ln.id, bw)
+            .map(|c| (c.0 / bw, c.1 / bw))?;
         let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         Some(Gest::LabelDrag {
             pointer,
@@ -7926,7 +7929,11 @@ mod tests {
             s.st.l = Some("calls".into());
         }
         let bw = h.view().bw;
-        let b = h.scene().label_box(&id, bw).expect("a label").map(|v| v / bw);
+        let b = h
+            .scene()
+            .label_box(&id, bw)
+            .expect("a label")
+            .map(|v| v / bw);
         let c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let was = h.board.strokes.len();
         // a drag from the middle of the label, 0.1 right and 0.05 down
@@ -7934,10 +7941,17 @@ mod tests {
         let ln = last_line(&h);
         assert_eq!(ln.st.l.as_deref(), Some("calls"));
         let (lx, ly) = (ln.st.lx.expect("a nudge"), ln.st.ly.expect("a nudge"));
-        let home = h.scene().label_home(&ln.id, bw).map(|c| (c.0 / bw, c.1 / bw)).unwrap();
+        let home = h
+            .scene()
+            .label_home(&ln.id, bw)
+            .map(|c| (c.0 / bw, c.1 / bw))
+            .unwrap();
         let nb = h.scene().label_box(&ln.id, bw).unwrap().map(|v| v / bw);
         let nc = ((nb[0] + nb[2]) / 2.0, (nb[1] + nb[3]) / 2.0);
-        assert!((nc.0 - (c.0 + 0.1)).abs() < 2e-3 && (nc.1 - (c.1 + 0.05)).abs() < 2e-3, "{nc:?} {c:?}");
+        assert!(
+            (nc.0 - (c.0 + 0.1)).abs() < 2e-3 && (nc.1 - (c.1 + 0.05)).abs() < 2e-3,
+            "{nc:?} {c:?}"
+        );
         assert!((home.0 + lx - nc.0).abs() < 1e-3 && (home.1 + ly - nc.1).abs() < 1e-3);
         // the arrow itself did not move; one edit swapped it for the nudged copy
         assert_eq!(h.board.strokes.len(), was);
