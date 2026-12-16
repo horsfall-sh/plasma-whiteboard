@@ -170,7 +170,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
 }
 
 /// The relative luminance of `#rrggbb` (WCAG 2), or `None` for any other colour string.
-fn lum(hex: &str) -> Option<f64> {
+pub(crate) fn lum(hex: &str) -> Option<f64> {
     let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
     let ch = |i: usize| -> Option<f64> {
         let c = f64::from(u8::from_str_radix(&h[i..i + 2], 16).ok()?) / 255.0;
@@ -281,14 +281,32 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
             }
         }
     }
-    json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings})
+    let mut q = json!({"total":total,"counts":counts,"ids":ids,"crossings":crossings});
+    let advice = crate::readability::readability(items);
+    if !advice.is_empty() {
+        q["readability"] = grouped(advice);
+    }
+    q
+}
+
+/// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
+fn grouped(mut advice: Vec<Value>) -> Value {
+    let mut counts = serde_json::Map::new();
+    for f in &advice {
+        let k = f["lint"].as_str().unwrap_or("");
+        let n = counts.get(k).and_then(Value::as_u64).unwrap_or(0) + 1;
+        counts.insert(k.to_string(), json!(n));
+    }
+    let total = advice.len();
+    advice.truncate(MAX_QUALITY_IDS);
+    json!({"total":total,"counts":counts,"faults":advice})
 }
 
 /// The most arrows the pair lints compare (the pairs grow with the square of this).
 const MAX_PAIR_LINES: usize = 500;
 
 /// Where segments `p` and `q` cross strictly inside both (a shared end is not a crossing).
-fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
+pub(crate) fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
     let (r, s) = (
         (p[1].0 - p[0].0, p[1].1 - p[0].1),
         (q[1].0 - q[0].0, q[1].1 - q[0].1),

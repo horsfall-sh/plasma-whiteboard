@@ -72,8 +72,8 @@ fn tools() -> Value {
         "name":"wb_diagram",
         "description":"Draw a whole diagram in one call (layout tips: Readable diagrams in the server instructions). nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path, thick safe-blue); direction?: right|down; origin?: {x,y} (the corner the layout starts from; the page corner works); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. A node's text is a label bound to its shape (centred, wrapped, shrunk to fit) and an edge's label is bound to its arrow; arrows stay attached when shapes move. style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name}]), `quality` (fault counts and ids per kind for the whole board; see wb_read lint) and `notes` when something asked for could not be done. A failed call says why. LIMITS (page, names, text, counts): see wb_read.",
         "inputSchema":{"type":"object","properties":{
-            "nodes":{"type":"array","maxItems":40,"items":{"type":"object"}},
-            "edges":{"type":"array","maxItems":80,"items":{"type":"object"}},
+            "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
+            "edges":{"type":"array","maxItems":400,"items":{"type":"object"}},
             "direction":{"type":"string"},
             "origin":{"type":"object"}
         },"required":["nodes"]}
@@ -82,8 +82,8 @@ fn tools() -> Value {
         "description":"Import a diagram as editable shapes. Give mermaid: a flowchart (graph/flowchart TD|LR; nodes A[t] A(t) A([t]) A[(t)] A{t}; links --> --- -.-> ==> with |label|; subgraph) or the same nodes/edges/direction/origin as wb_diagram. Up to 200 nodes and 400 edges; no pictures. Returns the node names drawn.",
         "inputSchema":{"type":"object","properties":{
             "mermaid":{"type":"string","maxLength":8000},
-            "nodes":{"type":"array","maxItems":40,"items":{"type":"object"}},
-            "edges":{"type":"array","maxItems":80,"items":{"type":"object"}},
+            "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
+            "edges":{"type":"array","maxItems":400,"items":{"type":"object"}},
             "direction":{"type":"string"},
             "origin":{"type":"object"}
         }}
@@ -973,6 +973,204 @@ mod tests {
                 rest = &call[end..];
             }
         }
+    }
+
+    /// One `wb_diagram` call on a board of its own: what it answered.
+    async fn drawn(tag: &str, args: Value) -> Value {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let (rooms, db, _room, _code, path) = board_with_agent(tag, secret).await;
+        let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"wb_diagram","arguments":args}});
+        let d = ans(
+            b.to_string().as_bytes(),
+            Some(secret),
+            "192.0.2.9",
+            &rooms,
+            &db,
+            9,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(d["result"]["isError"], false, "{d}");
+        serde_json::from_str(d["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn advised(said: &Value) -> std::collections::BTreeSet<String> {
+        said["quality"]["readability"]["faults"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                assert!(f["fix"].as_str().is_some_and(|s| !s.is_empty()), "{f}");
+                f["lint"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    fn at(name: &str, x: f64, y: f64) -> Value {
+        json!({"name":name,"x":x,"y":y,"w":0.16,"h":0.08})
+    }
+
+    fn with(mut v: Value, k: &str, val: Value) -> Value {
+        v[k] = val;
+        v
+    }
+
+    fn link(from: &str, to: &str, route: &str) -> Value {
+        json!({"from":from,"to":to,"route":route})
+    }
+
+    /// A-281: each readability lint, entered through the tool.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn readability_lints_say_what_to_change() {
+        let frame = |name: &str, x: f64, y: f64, w: f64, h: f64| json!({"name":name,"shape":"frame","x":x,"y":y,"w":w,"h":h});
+        let mut crowd = vec![frame("f", -0.05, -0.1, 1.0, 0.6)];
+        crowd.extend((0..8).map(|i| {
+            at(
+                &format!("n{i}"),
+                f64::from(i % 4) * 0.22,
+                f64::from(i / 4) * 0.2,
+            )
+        }));
+        let fills = [
+            "blue",
+            "green",
+            "amber",
+            "red",
+            "purple",
+            "teal",
+            "grey",
+            "light-blue",
+        ];
+        let many: Vec<Value> = fills
+            .iter()
+            .enumerate()
+            .map(|(i, f)| with(at(&format!("c{i}"), i as f64 * 0.22, 0.0), "fill", json!(f)))
+            .collect();
+        let row = |n: &[&str]| -> Vec<Value> {
+            n.iter()
+                .enumerate()
+                .map(|(i, n)| at(n, i as f64 * 0.3, 0.0))
+                .collect()
+        };
+        let cases = [
+            ("frame_size", json!({"nodes":crowd})),
+            ("colour", json!({"nodes":many})),
+            (
+                "decoration",
+                json!({"nodes":[with(at("a",0.0,0.0),"shadow",json!(true))]}),
+            ),
+            (
+                "label_style",
+                json!({"nodes":[at("a",0.0,0.0),at("b",0.3,0.0),
+                    with(at("c",0.6,0.0),"font_size",json!("L"))]}),
+            ),
+            (
+                "contrast",
+                json!({"nodes":[with(at("a",0.0,0.0),"text_color",json!("amber"))]}),
+            ),
+            (
+                "peer_alignment",
+                json!({"nodes":[at("a",0.0,0.0),at("b",0.006,0.2)]}),
+            ),
+            (
+                "crossing_angle",
+                json!({"nodes":[at("a",0.0,0.0),at("b",1.0,0.2),at("c",0.0,0.2),at("d",1.0,0.0)],
+                    "edges":[link("a","b","straight"),link("c","d","straight")]}),
+            ),
+            (
+                "detour",
+                json!({"nodes":[with(at("a",0.0,0.0),"h",json!(0.3)),
+                        with(at("b",0.34,0.0),"h",json!(0.3))],
+                    "edges":[{"from":"a","to":"b","from_side":"left","to_side":"right","route":"elbow"}]}),
+            ),
+            (
+                "flow",
+                json!({"nodes":row(&["a","b","c","d","e"]),
+                    "edges":[link("a","b","elbow"),link("b","c","elbow"),link("c","d","elbow"),
+                        link("e","d","elbow")]}),
+            ),
+            (
+                "mixed_edge_style",
+                json!({"nodes":row(&["a","b","c"]),
+                    "edges":[link("a","b","elbow"),link("b","c","curve")]}),
+            ),
+            (
+                "group_gap",
+                json!({"nodes":[frame("f",-0.02,-0.05,0.4,0.45),frame("g",0.39,-0.05,0.4,0.45),
+                    at("a",0.0,0.0),at("b",0.0,0.2),at("c",0.41,0.0),at("d",0.41,0.2)]}),
+            ),
+        ];
+        for (lint, args) in cases {
+            let said = drawn(&format!("read-{lint}"), args).await;
+            assert!(advised(&said).contains(lint), "{lint}: {}", said["quality"]);
+        }
+        let plain = drawn(
+            "read-plain",
+            json!({"nodes":row(&["a","b"]),"edges":[link("a","b","elbow")]}),
+        )
+        .await;
+        assert_eq!(plain["quality"]["readability"], Value::Null, "{plain}");
+    }
+
+    /// A-281: the auto layout draws no crossing where an order without one exists.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_layout_draws_without_crossings() {
+        let said = drawn(
+            "uncross",
+            json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"}],
+                "edges":[{"from":"a","to":"d"},{"from":"b","to":"c"}]}),
+        )
+        .await;
+        assert_eq!(said["quality"]["crossings"], 0, "{said}");
+    }
+
+    /// A-281: a dense board is built in one call; advice is listed and nothing is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dense_diagram_is_built_in_one_call() {
+        let mut nodes = Vec::new();
+        for (side, x0) in [("l", -0.95), ("r", 0.55)] {
+            nodes.push(json!({"name":side,"shape":"frame","x":x0,"y":-0.52,"w":1.42,"h":1.6}));
+            for (half, y0) in [("t", -0.45), ("b", 0.31)] {
+                let inner = format!("{side}{half}");
+                nodes.push(json!({"name":inner,"shape":"frame","x":x0 + 0.04,"y":y0,
+                    "w":1.34,"h":0.72}));
+                for i in 0..20 {
+                    nodes.push(json!({"name":format!("{inner}{i}"),
+                        "x":x0 + 0.09 + f64::from(i % 4) * 0.32,
+                        "y":y0 + 0.07 + f64::from(i / 4) * 0.125,"w":0.16,"h":0.07}));
+                }
+            }
+        }
+        let names: Vec<String> = nodes
+            .iter()
+            .filter(|n| n["shape"] != "frame")
+            .map(|n| n["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!((names.len(), nodes.len()), (80, 86));
+        let edges: Vec<Value> = (0..150)
+            .map(|i| {
+                let (from, step) = if i < 80 { (i, 1) } else { (i - 80, 4) };
+                json!({"from":names[from],"to":names[(from + step) % 80]})
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let said = drawn("dense", json!({"nodes":nodes,"edges":edges})).await;
+        eprintln!("dense planned 80/150/6: {:?}", t.elapsed());
+        assert_eq!(said["drawn"], 236, "{}", said["quality"]);
+        assert!(!advised(&said).is_empty(), "{}", said["quality"]);
+
+        let nodes: Vec<Value> = (0..100).map(|i| json!({"name":format!("n{i}")})).collect();
+        let edges: Vec<Value> = (0..200)
+            .map(|i| {
+                let (from, step) = if i < 100 { (i, 1) } else { (i - 100, 7) };
+                json!({"from":format!("n{from}"),"to":format!("n{}", (from + step) % 100)})
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let said = drawn("dense-auto", json!({"nodes":nodes,"edges":edges})).await;
+        eprintln!("dense auto 100/200: {:?}", t.elapsed());
+        assert_eq!(said["drawn"], 300, "{}", said["quality"]);
     }
 
     /// A board with one owner on it and one approved agent; the rest of the tests' setup.

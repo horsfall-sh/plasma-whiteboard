@@ -438,3 +438,27 @@ fn golden_ends_at_partner_centres_with_two_partners_overlapping() {
         }
     }
 }
+
+/// A-281: the golden boards draw no advice about their looks or grouping.
+#[test]
+fn golden_boards_get_no_advice_on_looks_or_grouping() {
+    let quiet = [
+        "colour",
+        "contrast",
+        "decoration",
+        "frame_size",
+        "group_gap",
+        "label_style",
+        "mixed_edge_style",
+    ];
+    let mut said = Vec::new();
+    for (name, args) in fixtures() {
+        let items = settle(args).unwrap();
+        for f in crate::readability::readability(&items) {
+            if quiet.iter().any(|q| f["lint"] == *q) {
+                said.push(format!("{name}: {f}"));
+            }
+        }
+    }
+    assert!(said.is_empty(), "{said:#?}");
+}
