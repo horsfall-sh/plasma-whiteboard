@@ -145,6 +145,39 @@ fn title_width(group: &str) -> f64 {
 
 /// Each group's frame round the places its members have now, in the order the groups first
 /// appear: `[x0, y0, x1, y1]`, never narrower than its title.
+/// What would make a diagram that runs off the page fit: a new origin when the whole page holds
+/// it, else how much too large it is and which nodes to draw in a first and a second call.
+fn misfit_hint(nodes: &[Node], across: f64, down: f64) -> String {
+    let (x, y) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
+    let over = (across / (x.1 - x.0)).max(down / (y.1 - y.0));
+    if over <= 1.0 {
+        return format!(
+            "origin: {{\"x\":{},\"y\":{}}} holds it whole (or draw it in two calls)",
+            x.0, y.0
+        );
+    }
+    let (on, off): (Vec<&Node>, Vec<&Node>) = nodes
+        .iter()
+        .partition(|n| n.x >= x.0 && n.y >= y.0 && n.x + n.w <= x.1 && n.y + n.h <= y.1);
+    let list = |v: &[&Node]| {
+        let mut s: Vec<&str> = v.iter().take(12).map(|n| n.name.as_str()).collect();
+        if v.len() > s.len() {
+            s.push("...");
+        }
+        s.join(", ")
+    };
+    let split = if on.is_empty() || off.is_empty() {
+        "draw it in two calls".to_string()
+    } else {
+        format!(
+            "draw [{}] in one call and [{}] in another",
+            list(&on),
+            list(&off)
+        )
+    };
+    format!("it is {over:.1}x the whole page: {split}, or shorten the text")
+}
+
 fn group_rects(nodes: &[Node]) -> Vec<(String, [f64; 4])> {
     let mut out: Vec<(String, [f64; 4])> = Vec::new();
     for n in nodes {
@@ -1143,8 +1176,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     || far_y > page_y.1
                     || spots.iter().any(|b| b[0] < page_x.0 || b[1] < page_y.0))
             {
+                let hint = misfit_hint(&nodes, far_x - ox, far_y - oy);
                 fit = Err(format!(
-                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; move the origin up or left, draw it in two calls or shorten the text",
+                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; {hint}",
                     far_x - ox,
                     far_y - oy,
                     page_x.1 - ox,
@@ -1992,6 +2026,22 @@ mod tests {
                 .count();
             assert!(through < 20, "{dir}: {through} arrows through shapes");
         }
+    }
+
+    #[test]
+    fn a_diagram_too_big_for_the_page_says_how_to_make_it_fit() {
+        let nodes: Vec<Value> = (0..40)
+            .map(|i| json!({"name":format!("n{i}"),"text":"a long node title to take room"}))
+            .collect();
+        let edges: Vec<Value> = (1..40)
+            .map(|i| json!({"from":format!("n{}", i - 1),"to":format!("n{i}")}))
+            .collect();
+        let near = json!({"nodes":[{"name":"a"},{"name":"b"}],"edges":[{"from":"a","to":"b"}],
+            "origin":{"x":1.9,"y":0.0}});
+        let said = layout(&near, "t", true).err().unwrap();
+        assert!(said.contains("holds it whole"), "{said}");
+        let said = layout(&json!({"nodes":nodes,"edges":edges}), "t", true).err();
+        assert!(said.is_none_or(|s| s.contains("in another") || s.contains("two calls")));
     }
 
     #[test]
