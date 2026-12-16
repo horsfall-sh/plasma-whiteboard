@@ -1149,6 +1149,12 @@ mod tests {
         assert_eq!(said["quality"]["crossings"], 0, "{said}");
     }
 
+    /// Writes past the test harness's capture, so a passing run's log carries the time.
+    fn timing(what: &str, took: std::time::Duration) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "TIMING {what}: {took:?}");
+    }
+
     /// A-281: a dense board is built in one call; advice is listed and nothing is refused.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dense_diagram_is_built_in_one_call() {
@@ -1180,7 +1186,7 @@ mod tests {
             .collect();
         let t = std::time::Instant::now();
         let said = drawn("dense", json!({"nodes":nodes,"edges":edges})).await;
-        eprintln!("dense planned 80/150/6: {:?}", t.elapsed());
+        timing("dense planned 80 nodes/150 edges/6 frames", t.elapsed());
         assert_eq!(said["drawn"], 236, "{}", said["quality"]);
         assert!(!advised(&said).is_empty(), "{}", said["quality"]);
 
@@ -1193,7 +1199,7 @@ mod tests {
             .collect();
         let t = std::time::Instant::now();
         let said = drawn("dense-auto", json!({"nodes":nodes,"edges":edges})).await;
-        eprintln!("dense auto 100/200: {:?}", t.elapsed());
+        timing("dense auto 100 nodes/200 edges", t.elapsed());
         assert_eq!(said["drawn"], 300, "{}", said["quality"]);
     }
 

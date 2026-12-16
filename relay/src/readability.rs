@@ -501,9 +501,12 @@ fn decoration(boxes: &[Bx], out: &mut Vec<Value>) {
     }
 }
 
+/// (frame, kind) -> the (label size, id) of each box in it.
+type Peers<'a> = HashMap<(Option<usize>, u8), Vec<(u32, &'a str)>>;
+
 /// `label_style`: peers (same kind, same frame) whose label sizes differ from the usual one.
 fn label_style(boxes: &[Bx], out: &mut Vec<Value>) {
-    let mut peers: HashMap<(Option<usize>, u8), Vec<(u32, &str)>> = HashMap::new();
+    let mut peers: Peers = HashMap::new();
     for (i, b) in boxes.iter().enumerate() {
         if b.kind == BoxKind::Frame || b.item.st.l.as_deref().is_none_or(str::is_empty) {
             continue;

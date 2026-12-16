@@ -227,8 +227,8 @@ pub fn untangle(cols: &mut [Vec<usize>], edges: &[(usize, usize)], group: &[Opti
             let down = round % 2 == 0;
             let mut at = places(&now, total);
             if down {
-                for l in 1..now.len() {
-                    sweep(&g, &mut now[l], &mut at, true);
+                for layer in now.iter_mut().skip(1) {
+                    sweep(&g, layer, &mut at, true);
                 }
             } else {
                 for l in (0..now.len() - 1).rev() {
