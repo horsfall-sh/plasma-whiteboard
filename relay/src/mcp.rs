@@ -747,40 +747,41 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lint_only_read_of_a_dense_board_is_a_tenth_of_the_full_one() {
         use crate::db::{Db, Role};
-        use crate::limits::{Bucket, Budget};
-        use std::sync::{Arc, Mutex};
         let path = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
             .join(format!("wb-mcp-narrow-{}.db", std::process::id()));
         let db = Db::open(&path.to_string_lossy()).unwrap();
         let board = db.create_board([1; 32], [2; 32]).await.unwrap();
         let rooms = Rooms::new(
-            db.clone(),
-            crate::room::DEFAULT_BOARD_CAP,
-            crate::room::DEFAULT_GLOBAL_CAP,
+            std::time::Duration::from_secs(60),
+            crate::memory::Memory::new(usize::MAX / 2, 100),
         );
-        let secret = "0123456789abcdef0123456789abcdef";
-        rooms.join(&board, Role::Edit).await.add_agent(secret);
-        let mut budget = Budget {
-            conn: Bucket::full(1000, 1000),
-            ip: Arc::new(Mutex::new(Bucket::full(1000, 1000))),
-            board: Arc::new(Mutex::new(Bucket::full(1000, 1000))),
-        };
-        let mut rpc = |name: &str, args: Value| {
-            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":name,"arguments":args}})
-            .to_string();
-            let answer = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(handle(
-                    &rooms,
-                    Some(secret),
-                    1,
-                    &db,
-                    &mut budget,
-                    &req,
-                ))
+        let (room, _j) = rooms
+            .join(&db, board, |r| {
+                r.join(1, Role::Edit, Some([3; 32]), None, &db, || true)
             })
+            .await
             .unwrap();
+        let handle = room.test_enable_agents();
+        let secret = "0123456789abcdef0123456789abcdef";
+        let call = |name: &str, args: Value| {
+            let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            ans(
+                b.to_string().as_bytes(),
+                Some(secret),
+                "192.0.2.9",
+                &rooms,
+                &db,
+                9,
+            )
+            .unwrap()
+        };
+        let v = call("wb_join", json!({"handle":handle,"label":"me"}));
+        let t = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(room.test_approve_agent(t.rsplit(' ').next().unwrap()));
+        let rpc = |name: &str, args: Value| {
+            let answer = call(name, args);
             (
                 answer["result"]["isError"] == true,
                 answer["result"]["content"][0]["text"]

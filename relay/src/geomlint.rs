@@ -773,9 +773,9 @@ mod tests {
             let top = |a: &Value| {
                 let its: Vec<_> = [a]
                     .into_iter()
-                    .filter_map(wb_page::model::Item::from_value)
+                    .filter_map(wb_page::proto::Item::from_value)
                     .collect();
-                let scene = wb_page::route::Scene::build(its.iter(), |_| false);
+                let scene = wb_page::shape::Scene::build(its.iter(), |_| false);
                 let mut m = wb_page::label::approx_width;
                 wb_page::shape::label_of(&its[0], &scene, 1000.0, &mut m)
                     .expect("a label")
