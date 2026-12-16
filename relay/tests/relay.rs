@@ -2817,7 +2817,7 @@ mod bridge_tests {
             "wb_edit",
             edit_ops(json!([
                 {"op":"add_shape","name":"w","x":0.1,"y":0.4,"w":0.1,"h":0.06,"text":"White"},
-                {"op":"set_style","id":"w","style":{"color":"#ffffff","fill":"none"}}
+                {"op":"set_style","id":"w","style":{"stroke":"#ffffff","text_color":"#ffffff","fill":"none"}}
             ])),
         )
         .await;
