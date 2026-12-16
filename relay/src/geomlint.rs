@@ -19,9 +19,9 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use wb_page::geom::line_w;
 use wb_page::label::seg_meets_rect;
 use wb_page::proto::Item;
-use wb_page::geom::line_w;
 use wb_page::shape::{head_len, Anchor, BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 
@@ -130,14 +130,8 @@ pub fn pair_lints(ar: &[Arrow]) -> Vec<Value> {
     for (x, a) in ar.iter().enumerate() {
         for b in ar.iter().skip(x + 1) {
             let ports = shared_ports(a, b);
-            let ex_a: Vec<usize> = ports
-                .iter()
-                .map(|p| end_seg(p.0, a.route.len()))
-                .collect();
-            let ex_b: Vec<usize> = ports
-                .iter()
-                .map(|p| end_seg(p.1, b.route.len()))
-                .collect();
+            let ex_a: Vec<usize> = ports.iter().map(|p| end_seg(p.0, a.route.len())).collect();
+            let ex_b: Vec<usize> = ports.iter().map(|p| end_seg(p.1, b.route.len())).collect();
             let touch = (a.lw + b.lw) / 2.0;
             let mut shared = 0.0;
             let mut tightest: f64 = f64::MAX;
@@ -296,16 +290,24 @@ pub fn label_lints(ar: &[Arrow], scene: &Scene, node_w: &HashMap<String, f64>) -
         for (name, nd) in &scene.nodes {
             let r = nd.bb.map(|v| v * BW);
             let w = node_w.get(name).copied().unwrap_or(3.0);
-            let outer = [r[0] - w / 2.0, r[1] - w / 2.0, r[2] + w / 2.0, r[3] + w / 2.0];
-            let inner = [r[0] + w / 2.0, r[1] + w / 2.0, r[2] - w / 2.0, r[3] - w / 2.0];
+            let outer = [
+                r[0] - w / 2.0,
+                r[1] - w / 2.0,
+                r[2] + w / 2.0,
+                r[3] + w / 2.0,
+            ];
+            let inner = [
+                r[0] + w / 2.0,
+                r[1] + w / 2.0,
+                r[2] - w / 2.0,
+                r[3] - w / 2.0,
+            ];
             let meets = |x: &[f64; 4]| lb[0] < x[2] && x[0] < lb[2] && lb[1] < x[3] && x[1] < lb[3];
-            let inside = lb[0] >= inner[0] && lb[1] >= inner[1] && lb[2] <= inner[2] && lb[3] <= inner[3];
             // a label wholly inside a shape or a frame is on its face, not on its outline
+            let inside =
+                lb[0] >= inner[0] && lb[1] >= inner[1] && lb[2] <= inner[2] && lb[3] <= inner[3];
             if meets(&outer) && !inside {
-                let fully_in = inner[0] < inner[2] && meets(&inner) && lb[0] >= inner[0] && lb[2] <= inner[2] && lb[1] >= inner[1] && lb[3] <= inner[3];
-                if !fully_in {
-                    withs.push(format!("outline of {name}"));
-                }
+                withs.push(format!("outline of {name}"));
             }
         }
         for b in ar {
@@ -343,4 +345,213 @@ pub fn node_widths(its: &[Item]) -> HashMap<String, f64> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lint::{lint, quality};
+    use serde_json::{json, Value};
+
+    fn boxi(id: &str, kind: &str, p: [f64; 4]) -> Value {
+        json!({"id":id,"l":1,"q":1,"c":"#1f2937","w":0.003,
+            "pts":[p[0],p[1],0.5,p[2],p[3],0.5],"sh":{"k":kind,"n":id,"f":false}})
+    }
+
+    /// A free arrow from `p[0..2]` to `p[2..4]` of stroke width `w`, with an optional label that
+    /// the page places itself.
+    fn free(id: &str, w: f64, p: [f64; 4], label: Option<&str>) -> Value {
+        let mut sh = json!({"k":"line","h":"end"});
+        if let Some(l) = label {
+            sh["l"] = json!(l);
+        }
+        json!({"id":id,"l":1,"q":2,"c":"#1f2937","w":w,
+            "pts":[p[0],p[1],0.5,p[2],p[3],0.5],"sh":sh})
+    }
+
+    /// As `free`, with the label nudged by hand onto the route: the page puts a one-line label
+    /// 15.4 px above a level line (half the line height, plus the gap and the halo), so a nudge
+    /// of 0.0154 down brings its centre onto the stroke.
+    fn on_route(id: &str, p: [f64; 4], label: &str) -> Value {
+        let mut a = free(id, 0.003, p, Some(label));
+        a["sh"]["lx"] = json!(0.0);
+        a["sh"]["ly"] = json!(0.0154);
+        a["sh"]["lt"] = json!(0.5);
+        a
+    }
+
+    fn has(f: &[Value], kind: &str) -> bool {
+        f.iter().any(|x| x["lint"] == kind)
+    }
+
+    #[test]
+    fn collinear_overlap_is_found_and_a_gap_is_not_one() {
+        let f = lint(
+            &[
+                free("p", 0.003, [0.1, 0.3, 0.5, 0.3], None),
+                free("q", 0.003, [0.2, 0.3, 0.6, 0.3], None),
+            ],
+            50,
+        );
+        let c = f
+            .iter()
+            .find(|x| x["lint"] == "collinear_overlap")
+            .expect("{f:?}");
+        assert!(c["shared"].as_f64().unwrap() > 250.0, "{c}");
+        let f = lint(
+            &[
+                free("p", 0.003, [0.1, 0.3, 0.5, 0.3], None),
+                free("q", 0.003, [0.2, 0.34, 0.6, 0.34], None),
+            ],
+            50,
+        );
+        assert!(
+            !has(&f, "collinear_overlap") && !has(&f, "parallel_segments"),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn two_arrows_leaving_one_port_do_not_overlap_on_the_run_out_of_it() {
+        let mut items = vec![boxi("a", "rect", [0.1, 0.30, 0.25, 0.40])];
+        for (id, x) in [("l1", 0.6), ("l2", 0.7)] {
+            let mut l = free(id, 0.003, [0.25, 0.35, x, 0.35], None);
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
+            items.push(l);
+        }
+        let f = lint(&items, 50);
+        assert!(has(&f, "shared_anchor"), "{f:?}");
+        assert!(!has(&f, "collinear_overlap"), "{f:?}");
+    }
+
+    #[test]
+    fn parallel_segments_needs_the_stroke_widths_and_a_pad_between_the_lines() {
+        // heavy strokes (12 px) 14 px apart: the gap is under 12 + 5
+        let f = lint(
+            &[
+                free("p", 0.012, [0.1, 0.30, 0.5, 0.30], None),
+                free("q", 0.012, [0.1, 0.314, 0.5, 0.314], None),
+            ],
+            50,
+        );
+        assert!(has(&f, "parallel_segments"), "{f:?}");
+        // the same gap is fine for thin strokes (3 px: needs 8)
+        let f = lint(
+            &[
+                free("p", 0.003, [0.1, 0.30, 0.5, 0.30], None),
+                free("q", 0.003, [0.1, 0.314, 0.5, 0.314], None),
+            ],
+            50,
+        );
+        assert!(!has(&f, "parallel_segments"), "{f:?}");
+    }
+
+    #[test]
+    fn a_head_with_too_little_straight_run_behind_it_is_short_final_run() {
+        let f = lint(&[free("s", 0.003, [0.1, 0.3, 0.11, 0.3], None)], 50);
+        assert!(has(&f, "short_final_run"), "{f:?}");
+        let f = lint(&[free("s", 0.003, [0.1, 0.3, 0.2, 0.3], None)], 50);
+        assert!(!has(&f, "short_final_run"), "{f:?}");
+    }
+
+    #[test]
+    fn an_arrowhead_next_to_a_corner_is_end_at_corner() {
+        let at = |t: f64| {
+            let mut l = free("l", 0.003, [0.05, 0.3, 0.4, 0.3], None);
+            l["sh"]["b"] = json!({"n":"b","s":3,"t":t});
+            lint(&[boxi("b", "rect", [0.4, 0.25, 0.6, 0.35]), l], 50)
+        };
+        assert!(has(&at(0.02), "end_at_corner"), "{:?}", at(0.02));
+        assert!(!has(&at(0.5), "end_at_corner"), "{:?}", at(0.5));
+    }
+
+    #[test]
+    fn a_route_along_an_outline_it_does_not_end_at_is_border_hug() {
+        let items = |y: f64| {
+            vec![
+                boxi("h", "rect", [0.3, 0.2, 0.5, 0.4]),
+                free("l", 0.003, [0.2, y, 0.6, y], None),
+            ]
+        };
+        let f = lint(&items(0.2), 50);
+        assert!(has(&f, "border_hug"), "{f:?}");
+        let f = lint(&items(0.1), 50);
+        assert!(!has(&f, "border_hug"), "{f:?}");
+    }
+
+    #[test]
+    fn a_label_on_its_own_stroke_or_on_another_one_is_label_clip() {
+        let f = lint(&[on_route("m", [0.1, 0.3, 0.5, 0.3], "calls")], 50);
+        let c = f.iter().find(|x| x["lint"] == "label_clip").expect("{f:?}");
+        assert!(c["with"].to_string().contains("its own stroke"), "{c}");
+        let f = lint(
+            &[
+                on_route("m", [0.1, 0.3, 0.5, 0.3], "calls"),
+                free("n", 0.003, [0.3, 0.1, 0.3, 0.5], None),
+            ],
+            50,
+        );
+        let c = f.iter().find(|x| x["lint"] == "label_clip").expect("{f:?}");
+        assert!(c["with"].to_string().contains("stroke of n"), "{c}");
+        // a label the page places by itself, on a clean arrow, clips nothing
+        let f = lint(&[free("m", 0.003, [0.1, 0.3, 0.5, 0.3], Some("calls"))], 50);
+        assert!(!has(&f, "label_clip"), "{f:?}");
+    }
+
+    #[test]
+    fn a_label_wholly_inside_a_frame_is_not_clipped_by_its_outline() {
+        let f = lint(
+            &[
+                boxi("fr", "frame", [0.1, 0.1, 0.9, 0.6]),
+                free("m", 0.003, [0.2, 0.3, 0.7, 0.3], Some("calls")),
+            ],
+            50,
+        );
+        assert!(!has(&f, "label_clip"), "{f:?}");
+    }
+
+    #[test]
+    fn a_label_with_another_line_within_its_height_is_label_ambiguous() {
+        let near = lint(
+            &[
+                on_route("m", [0.1, 0.3, 0.5, 0.3], "calls"),
+                free("n", 0.003, [0.1, 0.314, 0.5, 0.314], None),
+            ],
+            50,
+        );
+        assert!(has(&near, "label_ambiguous"), "{near:?}");
+        let far = lint(
+            &[
+                on_route("m", [0.1, 0.3, 0.5, 0.3], "calls"),
+                free("n", 0.003, [0.1, 0.4, 0.5, 0.4], None),
+            ],
+            50,
+        );
+        assert!(!has(&far, "label_ambiguous"), "{far:?}");
+    }
+
+    #[test]
+    fn the_quality_summary_counts_every_kind_and_the_crossings() {
+        let items = vec![
+            free("p", 0.003, [0.1, 0.3, 0.5, 0.3], None),
+            free("q", 0.003, [0.2, 0.3, 0.6, 0.3], None),
+            free("x", 0.003, [0.3, 0.1, 0.3, 0.5], None),
+        ];
+        let q = quality(&items, true);
+        assert_eq!(q["counts"]["collinear_overlap"], 1, "{q}");
+        assert_eq!(q["crossings"], 2, "{q}");
+        assert_eq!(
+            q["total"],
+            q["counts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_u64().unwrap())
+                .sum::<u64>(),
+            "{q}"
+        );
+        // a clean board: zero total, and the crossings key is still there
+        let q = quality(&[free("p", 0.003, [0.1, 0.3, 0.5, 0.3], None)], true);
+        assert_eq!(q["total"], 0, "{q}");
+        assert_eq!(q["crossings"], 0, "{q}");
+    }
 }
