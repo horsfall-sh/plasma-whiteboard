@@ -589,3 +589,33 @@ fn one_arrow_gets_one_op_however_many_lines_name_it() {
         "{third}"
     );
 }
+
+#[test]
+fn an_arrow_through_a_frames_title_is_found_and_fit_frame_steps_aside() {
+    let at =
+        |name: &str, x: f64, y: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":0.2,"h":0.1});
+    let mut items = settle(json!({
+        "nodes":[at("top", 0.3, 0.0), at("low", 0.3, 0.3)],
+        "edges":[{"from":"top","to":"low","name":"down"}]
+    }))
+    .unwrap();
+    let stored: Vec<Item> = items
+        .iter()
+        .map(|v| Item {
+            id: v["id"].as_str().unwrap().into(),
+            json: v.to_string(),
+        })
+        .collect();
+    let ops = json!([
+        {"op":"add_shape","name":"fr","kind":"frame","x":0.0,"y":0.0,"w":0.1,"h":0.1,
+         "text":"A title long enough to reach the arrow"},
+        {"op":"fit_frame","id":"fr","members":["low"]}]);
+    let p = plan(&stored, &ops, "w", &Last::default(), true).unwrap();
+    items.retain(|v| !p.undo.iter().any(|u| v["id"] == *u));
+    items.extend(p.frames);
+    let said = lint::printed(&items, 50, false);
+    assert!(
+        !said.iter().any(|f| f["lint"] == "frame_title_covered"),
+        "{said:?}"
+    );
+}

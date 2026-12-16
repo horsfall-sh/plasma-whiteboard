@@ -644,6 +644,53 @@ fn fitted_later(o: &Value, later: &[Value]) -> Option<Value> {
     })
 }
 
+/// Frame `f`'s box, grown left or up until no arrow runs through its title. The box as fitted
+/// when that takes more than three steps, leaves the page, or takes in a shape that is not a
+/// member.
+fn title_clear(c: &mut Ctx, f: usize, members: &[&str], fitted: [f64; 4]) -> [f64; 4] {
+    const AIR: f64 = 0.008;
+    let Some(id) = c.es[f]
+        .v
+        .get("id")
+        .and_then(Value::as_str)
+        .map(String::from)
+    else {
+        return fitted;
+    };
+    let mine: Vec<usize> = members.iter().filter_map(|n| c.shape(n).ok()).collect();
+    let meets =
+        |a: [f64; 4], b: (f64, f64, f64, f64)| a[0] < b.2 && b.0 < a[2] && a[1] < b.3 && b.1 < a[3];
+    let mut bx = fitted;
+    for _ in 0..4 {
+        set_pts(c.edit(f), &[bx[0], bx[1], 0.5, bx[2], bx[3], 0.5]);
+        let live: Vec<Value> =
+            c.es.iter()
+                .filter(|e| !e.dead)
+                .map(|e| e.v.clone())
+                .collect();
+        let Some((t, p, q)) = crate::lint::title_run(&live, &id) else {
+            return bx;
+        };
+        if (p.0 - q.0).abs() < (p.1 - q.1).abs() {
+            bx[0] -= t[2] - p.0.min(q.0) + AIR;
+        } else {
+            bx[1] -= t[3] - p.1.min(q.1) + AIR;
+        }
+        let takes_in = c.es.iter().enumerate().any(|(i, e)| {
+            i != f
+                && !e.dead
+                && !mine.contains(&i)
+                && is_shape(&e.v)
+                && kind(&e.v) != Some("frame")
+                && bbox(&e.v).is_some_and(|b| meets(bx, b) && !meets(fitted, b))
+        });
+        if takes_in || bx[0] < -1.0 || bx[1] < -0.5625 {
+            break;
+        }
+    }
+    fitted
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
@@ -695,17 +742,16 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             let (nx0, ny0, nx1, ny1) = (x0 - pad, y0 - pad - title, x1 + pad, y1 + pad);
             // air or a title band that would pass the page stops at its edge; the members are on
             // the page, so they stay inside
-            set_pts(
-                c.edit(f),
-                &[
-                    nx0.max(-1.0),
-                    ny0.max(-0.5625),
-                    0.5,
-                    nx1.min(2.0),
-                    ny1.min(1.125),
-                    0.5,
-                ],
-            );
+            let fitted = [
+                nx0.max(-1.0),
+                ny0.max(-0.5625),
+                nx1.min(2.0),
+                ny1.min(1.125),
+            ];
+            let at = |b: [f64; 4]| [b[0], b[1], 0.5, b[2], b[3], 0.5];
+            set_pts(c.edit(f), &at(fitted));
+            let clear = title_clear(c, f, &names, fitted);
+            set_pts(c.edit(f), &at(clear));
         }
         "add_shape" => {
             only_keys(o, op)?;

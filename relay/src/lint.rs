@@ -17,7 +17,8 @@
 //! - `crossings`: one entry, no `id`, when arrows cross each other: how many segment pairs cross
 //!   (`count`; one pair of arrows can cross more than once) and the first arrow pairs (`pairs`).
 //! - `pair_lints_capped`: more than 500 arrows, so the three lints above looked at the first 500. Crossings are not always faults; this is for counting.
-//! - `frame_title_covered`: a shape lies over a frame's title text (`with` names it).
+//! - `frame_title_covered`: a shape or an arrow's stroke lies over a frame's title text (`with`
+//!   names it).
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
@@ -53,6 +54,29 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
 
 /// The most jog ops tried for one printed list.
 const MAX_JOG_TRIED: usize = 16;
+
+/// A run of an arrow through frame `id`'s title: the title's box and the run's two ends, in
+/// page units.
+pub(crate) fn title_run(items: &[Value], id: &str) -> Option<([f64; 4], (f64, f64), (f64, f64))> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let mut m = wb_page::label::approx_width;
+    let frame = its.iter().find(|i| i.id == id)?;
+    let t = wb_page::shape::label_of(frame, &scene, BW, &mut m)?;
+    let b = t.bounds;
+    let inner = [b[0] + 2.0, b[1] + 2.0, b[2] - 2.0, b[3] - 2.0];
+    its.iter()
+        .filter(|i| matches!(i.sh, Some(Shape::Line { .. })))
+        .filter_map(|i| scene.seg(&i.id))
+        .find_map(|s| {
+            let route = s.route(BW);
+            let w = route
+                .windows(2)
+                .find(|w| seg_meets_rect(w[0], w[1], &inner))?;
+            let page = |p: (f64, f64)| (p.0 / BW, p.1 / BW);
+            Some((b.map(|v| v / BW), page(w[0]), page(w[1])))
+        })
+}
 
 /// The most ops tried to find one that removes a crossing.
 const MAX_CROSS_TRIED: usize = 64;
@@ -335,6 +359,21 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                             {
                                 out.push(json!({"lint":"frame_title_covered","id":id,
                                     "with":name,"title":it.st.l}));
+                            }
+                        }
+                        let b = t.bounds;
+                        let inner = [b[0] + 2.0, b[1] + 2.0, b[2] - 2.0, b[3] - 2.0];
+                        for line in &its {
+                            if !matches!(line.sh, Some(Shape::Line { .. })) {
+                                continue;
+                            }
+                            let Some(s) = scene.seg(&line.id) else {
+                                continue;
+                            };
+                            let route = s.route(BW);
+                            if route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &inner)) {
+                                out.push(json!({"lint":"frame_title_covered","id":id,
+                                    "with":named(line),"title":it.st.l}));
                             }
                         }
                     }
