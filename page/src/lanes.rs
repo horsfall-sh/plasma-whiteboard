@@ -104,18 +104,20 @@ fn t_at(side: u8, bb: &[f64; 4], c: f64) -> f64 {
 }
 
 /// The least distance from a corner, as a fraction of a side `span` long, for an end of a run
-/// between `node`s that face each other. Boxes that overlap by less than two head lengths share
-/// only the middle of the overlap, so both ends may come that much closer to a corner; without
-/// this each end is held off its own corner and the run keeps a step.
+/// between `node`s that face each other: a head length, and at least a tenth of the side. When
+/// the two sides' safe spans do not meet (the boxes overlap only a little), no straight run can
+/// keep that distance on both, so both ends may come as near as half the overlap; held off their
+/// own corners instead, the run would keep a step.
 fn safe_edge(node: &[Node; 2], i0: usize, i1: usize, span: f64) -> f64 {
+    let full = (0.032 / span).max(0.1);
     let (a, b) = (&node[0].bb, &node[1].bb);
+    let inset = |r: &[f64; 4]| 0.032_f64.max(0.1 * (r[i1] - r[i0]));
+    let meet = (a[i0] + inset(a)).max(b[i0] + inset(b)) <= (a[i1] - inset(a)).min(b[i1] - inset(b));
     let over = a[i1].min(b[i1]) - a[i0].max(b[i0]);
-    let margin = if over > 0.0 {
-        (over / 2.0).min(0.032)
-    } else {
-        0.032
-    };
-    (margin / span).max(0.1)
+    if meet || over <= 0.0 {
+        return full;
+    }
+    ((over / 2.0).min(0.032) / span).max(0.1)
 }
 
 /// The page coordinate (along the side) a free end should sit at to run level with its partner:
@@ -135,14 +137,12 @@ fn level_at(sd: &[u8; 2], node: &[Node; 2], k: usize) -> Option<f64> {
     if hi <= lo {
         return None;
     }
-    let c = match (inside(cb, a), inside(ca, b)) {
+    Some(match (inside(cb, a), inside(ca, b)) {
+        (true, true) => (lo + hi) / 2.0,
         (true, false) => cb,
         (false, true) => ca,
         _ => (lo + hi) / 2.0,
-    };
-    // the same line for both ends, clear of both shapes' corners
-    let margin = ((hi - lo) / 2.0).min(0.032);
-    Some(c.max(lo + margin).min(hi - margin))
+    })
 }
 
 /// Two free ends on facing sides of shapes that overlap across the run (heights for left and
