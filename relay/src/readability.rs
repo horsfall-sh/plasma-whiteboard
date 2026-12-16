@@ -123,7 +123,7 @@ pub(crate) fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
 /// advice says to move the shapes.
 pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
     let mut left = MAX_TRIED;
-    let mut before: Option<usize> = None;
+    let mut before: Option<(usize, usize)> = None;
     for f in &mut list {
         let Some(o) = f.as_object_mut() else {
             continue;
@@ -134,7 +134,11 @@ pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
         let why = why.as_str().unwrap_or_default().to_string();
         let mut good = None;
         let mut all_tried = true;
-        for op in ops.as_array().into_iter().flatten() {
+        let mut ops = ops.as_array().cloned().unwrap_or_default();
+        if o["lint"] == "bends" || o["lint"] == "detour" {
+            ops.push(json!({"op":"reroute","ids":[o["id"]]}));
+        }
+        for op in &ops {
             if left == 0 {
                 all_tried = false;
                 break;
@@ -143,8 +147,10 @@ pub fn checked(items: &[Value], mut list: Vec<Value>) -> Vec<Value> {
             let Some(after) = applied(items, op) else {
                 continue;
             };
-            let was = *before.get_or_insert_with(|| crossing_count(items));
-            if crossing_count(&after) <= was
+            let was = *before
+                .get_or_insert_with(|| (crate::lint::tally(items, false).0, crossing_count(items)));
+            if crossing_count(&after) <= was.1
+                && crate::lint::tally(&after, false).0 <= was.0
                 && !readability(&after)
                     .iter()
                     .any(|g| g["lint"] == o["lint"] && g["id"] == o["id"])

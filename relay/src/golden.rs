@@ -543,3 +543,49 @@ fn golden_printed_fixes_work_when_applied_once() {
         }
     }
 }
+
+#[test]
+fn the_crossing_line_has_an_op_that_removes_one() {
+    let at =
+        |name: &str, x: f64, y: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":0.2,"h":0.1});
+    let items = settle(json!({
+        "nodes":[at("a", 0.0, 0.0), at("b", 0.6, 0.0), at("c", 0.0, 0.3), at("d", 0.6, 0.3)],
+        "edges":[{"from":"a","to":"d","name":"ad","style":{"route":"straight"}},
+                 {"from":"c","to":"b","name":"cb","style":{"route":"straight"}}]
+    }))
+    .unwrap();
+    let (faults, crossings) = lint::tally(&items, false);
+    assert!(crossings > 0, "the two diagonals cross");
+    let said = lint::printed(&items, 50, false);
+    let fix = said.iter().find(|f| f["lint"] == "crossings").unwrap()["fix"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let at = fix
+        .find("{\"op\"")
+        .unwrap_or_else(|| panic!("no op: {fix}"));
+    let op: Value = serde_json::Deserializer::from_str(&fix[at..])
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    let after = crate::readability::applied(&items, &op).unwrap();
+    let now = lint::tally(&after, false);
+    assert!(now.1 < crossings && now.0 <= faults, "{fix}: {now:?}");
+}
+
+#[test]
+fn one_arrow_gets_one_op_however_many_lines_name_it() {
+    let mut list = vec![
+        json!({"fix":"one: {\"op\":\"reroute\",\"ids\":[\"a\"]}"}),
+        json!({"fix":"two: {\"op\":\"repoint\",\"id\":\"a\",\"to_side\":\"top\"}, or move"}),
+        json!({"fix":"three: {\"op\":\"set_style\",\"ids\":[\"a\",\"b\"],\"route\":\"elbow\"}"}),
+    ];
+    lint::one_op_per_arrow(&mut list);
+    assert_eq!(list[1]["fix"], "two: see the op for a above, or move");
+    let third = list[2]["fix"].as_str().unwrap();
+    assert!(
+        third.contains("[\"b\"]") && !third.contains("\"a\""),
+        "{third}"
+    );
+}

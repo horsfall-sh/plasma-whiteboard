@@ -54,16 +54,110 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
 /// The most jog ops tried for one printed list.
 const MAX_JOG_TRIED: usize = 16;
 
+/// The most ops tried to find one that removes a crossing.
+const MAX_CROSS_TRIED: usize = 64;
+
+/// The faults on the board (the crossing line and the capped note apart) and the crossings.
+pub(crate) fn tally(items: &[Value], page_lines: bool) -> (usize, u64) {
+    let (mut faults, mut crossings) = (0, 0);
+    for f in lint_with(items, usize::MAX, page_lines) {
+        match f["lint"].as_str() {
+            Some("crossings") => crossings = f["count"].as_u64().unwrap_or(0),
+            Some("pair_lints_capped") => {}
+            _ => faults += 1,
+        }
+    }
+    (faults, crossings)
+}
+
+/// The first op written in a fix line, with where it starts and ends.
+fn op_in(fix: &str) -> Option<(usize, usize, Value)> {
+    let at = fix.find("{\"op\"")?;
+    let mut read = serde_json::Deserializer::from_str(&fix[at..]).into_iter::<Value>();
+    let op = read.next()?.ok()?;
+    let end = at + read.byte_offset();
+    Some((at, end, op))
+}
+
+/// One printed op per item across the whole list: two ops for one arrow undo each other.
+pub(crate) fn one_op_per_arrow(list: &mut [Value]) {
+    let mut had = std::collections::HashSet::new();
+    for f in list {
+        let fix = f["fix"].as_str().unwrap_or_default().to_string();
+        let Some((at, end, mut op)) = op_in(&fix) else {
+            continue;
+        };
+        let ids: Vec<String> = match op["ids"].as_array() {
+            Some(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            None => op["id"].as_str().map(String::from).into_iter().collect(),
+        };
+        let new: Vec<&String> = ids.iter().filter(|i| !had.contains(*i)).collect();
+        if new.len() == ids.len() {
+            had.extend(ids);
+            continue;
+        }
+        let line = if new.is_empty() {
+            format!("see the op for {} above", ids[0])
+        } else {
+            op["ids"] = json!(new);
+            op.to_string()
+        };
+        had.extend(ids.iter().cloned());
+        f["fix"] = Value::String(format!("{}{line}{}", &fix[..at], &fix[end..]));
+    }
+}
+
+/// An op that leaves fewer crossings and no more faults, for one of the named pairs: a reroute
+/// first, then other sides for an end nobody pinned. `Err` says whether every op was tried.
+fn uncross(items: &[Value], pairs: &Value, page_lines: bool) -> Result<Value, bool> {
+    const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+    let mut arrows: Vec<&str> = Vec::new();
+    for p in pairs.as_array().into_iter().flatten() {
+        for a in p.as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !arrows.contains(&a) {
+                arrows.push(a);
+            }
+        }
+    }
+    let pinned = |name: &str| {
+        items.iter().any(|v| {
+            (v["id"] == name || v["sh"]["rf"] == name || v["st"]["rf"] == name)
+                && (v["sh"]["a"].get("p").is_some() || v["sh"]["b"].get("p").is_some())
+        })
+    };
+    let mut ops: Vec<Value> = arrows
+        .iter()
+        .map(|a| json!({"op":"reroute","ids":[a]}))
+        .collect();
+    for a in arrows.iter().filter(|a| !pinned(a)) {
+        for from in SIDES {
+            for to in SIDES {
+                ops.push(json!({"op":"repoint","id":a,"from_side":from,"to_side":to}));
+            }
+        }
+    }
+    let (faults, crossings) = tally(items, page_lines);
+    for op in ops.iter().take(MAX_CROSS_TRIED) {
+        let Some(after) = crate::readability::applied(items, op) else {
+            continue;
+        };
+        let (f, c) = tally(&after, page_lines);
+        if c < crossings && f <= faults {
+            return Ok(op.clone());
+        }
+    }
+    Err(ops.len() <= MAX_CROSS_TRIED)
+}
+
 /// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that was
-/// tried on a copy of the board, clears that jog and adds no crossing.
+/// tried on a copy of the board, clears that jog and adds no crossing or fault (a reroute is
+/// tried last); the `crossings` line has an op that removes one, or says none does; and no
+/// item gets two ops.
 pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let mut out = lint_with(items, max, page_lines);
-    let crossings = |v: &[Value]| {
-        v.iter()
-            .find(|f| f["lint"] == "crossings")
-            .and_then(|f| f["count"].as_u64())
-            .unwrap_or(0)
-    };
     let mut before = None;
     let mut left = MAX_JOG_TRIED;
     for f in out.iter_mut().filter(|f| f["lint"] == "jog") {
@@ -74,25 +168,24 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         };
         let mut good = None;
         let mut all_tried = true;
-        for (at, _) in ops {
+        let mut list: Vec<Value> = ops
+            .filter_map(|(at, _)| Some(op_in(&fix[at..])?.2))
+            .collect();
+        list.push(json!({"op":"reroute","ids":[f["id"]]}));
+        for op in list {
             if left == 0 {
                 all_tried = false;
                 break;
             }
-            let Some(Ok(op)) = serde_json::Deserializer::from_str(&fix[at..])
-                .into_iter::<Value>()
-                .next()
-            else {
-                continue;
-            };
             left -= 1;
             let Some(after) = crate::readability::applied(items, &op) else {
                 continue;
             };
-            let was =
-                *before.get_or_insert_with(|| crossings(&lint_with(items, usize::MAX, page_lines)));
+            let was = *before.get_or_insert_with(|| tally(items, page_lines));
+            let now = tally(&after, page_lines);
             let then = lint_with(&after, usize::MAX, page_lines);
-            if crossings(&then) <= was
+            if now.0 <= was.0
+                && now.1 <= was.1
                 && !then
                     .iter()
                     .any(|g| g["lint"] == "jog" && g["id"] == f["id"])
@@ -110,6 +203,17 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
             None => format!("{why}fix the faults above first, then lint again"),
         });
     }
+    if let Some(f) = out.iter_mut().find(|f| f["lint"] == "crossings") {
+        let named = f["fix"].as_str().unwrap_or_default();
+        let why = named.split("; move a shape").next().unwrap_or_default();
+        let line = match uncross(items, &f["pairs"], page_lines) {
+            Ok(op) => format!("{why}: {op}"),
+            Err(true) => format!("{why}; no single op removes a crossing: move a shape"),
+            Err(false) => format!("{why}; no op tried removes a crossing: move a shape"),
+        };
+        f["fix"] = Value::String(line);
+    }
+    one_op_per_arrow(&mut out);
     out
 }
 
@@ -447,7 +551,8 @@ fn grouped(items: &[Value], advice: Vec<Value>) -> Value {
     }
     let total = advice.len();
     advice.truncate(MAX_QUALITY_IDS);
-    let advice = crate::readability::checked(items, advice);
+    let mut advice = crate::readability::checked(items, advice);
+    one_op_per_arrow(&mut advice);
     json!({"total":total,"counts":counts,"faults":advice})
 }
 
