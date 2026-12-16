@@ -495,22 +495,28 @@ fn golden_printed_fixes_work_when_applied_once() {
     boards.extend(fixtures());
     for (name, args) in boards {
         let items = settle(args).unwrap();
-        let q = lint::quality(&items, true);
+        let faults = |v: &[Value]| {
+            let mut all = lint::lint(v, 2000);
+            all.extend(crate::readability::readability(v));
+            all
+        };
         let before = crossings(&items);
-        for f in q["readability"]["faults"].as_array().into_iter().flatten() {
+        for f in faults(&items) {
             let fix = f["fix"].as_str().unwrap_or_default();
-            let Some(at) = fix.find("{\"") else { continue };
-            if !matches!(
-                f["lint"].as_str(),
-                Some("detour" | "bends" | "crossing_angle")
-            ) {
+            // every op the line prints; a line with a blank to fill in is not one to paste
+            let ops: Result<Vec<Value>, _> = fix
+                .match_indices("{\"op\"")
+                .map(|(at, _)| {
+                    serde_json::Deserializer::from_str(&fix[at..])
+                        .into_iter()
+                        .next()
+                        .unwrap()
+                })
+                .collect();
+            let Ok(ops) = ops else { continue };
+            if ops.is_empty() {
                 continue;
             }
-            let op: Value = serde_json::Deserializer::from_str(&fix[at..])
-                .into_iter()
-                .next()
-                .unwrap()
-                .unwrap();
             let stored: Vec<Item> = items
                 .iter()
                 .map(|v| Item {
@@ -518,7 +524,7 @@ fn golden_printed_fixes_work_when_applied_once() {
                     json: v.to_string(),
                 })
                 .collect();
-            let p = plan(&stored, &json!([op]), "w", &Last::default(), true)
+            let p = plan(&stored, &json!(ops), "w", &Last::default(), true)
                 .unwrap_or_else(|e| panic!("{name}: {f}: {e}"));
             let mut after: Vec<Value> = items
                 .iter()
@@ -527,13 +533,7 @@ fn golden_printed_fixes_work_when_applied_once() {
                 .collect();
             after.extend(p.frames);
             assert!(crossings(&after) <= before, "{name}: {f} adds a crossing");
-            let again = crate::readability::readability(&after);
-            assert!(
-                !again
-                    .iter()
-                    .any(|g| g["lint"] == f["lint"] && g["id"] == f["id"]),
-                "{name}: {f} came back"
-            );
+            assert!(!faults(&after).contains(&f), "{name}: {f} came back");
         }
     }
 }
