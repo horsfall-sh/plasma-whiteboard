@@ -1145,7 +1145,11 @@ impl Scene {
             ..lab.0.clone()
         };
         let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
-        let p = crate::label::on_line(&sg.route(bw), &st, &lab.1, bw, &mut m, &Default::default())?;
+        let obs = crate::label::Obstacles {
+            own_w: line_w(sg.w, bw, 0.5),
+            ..Default::default()
+        };
+        let p = crate::label::on_line(&sg.route(bw), &st, &lab.1, bw, &mut m, &obs)?;
         Some((
             (p.bounds[0] + p.bounds[2]) / 2.0,
             (p.bounds[1] + p.bounds[3]) / 2.0,
