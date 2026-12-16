@@ -29,19 +29,24 @@ fn settle(args: Value) -> Result<Vec<Value>, String> {
             json: f.to_string(),
         })
         .collect();
-    let p = plan(
+    // a reroute that finds every arrow already where it would put it says "nothing changed"
+    match plan(
         &items,
         &json!([{"op":"reroute","all":true}]),
         "r",
         &Last::default(),
         true,
-    )
-    .expect("reroute");
-    items.retain(|it| !p.undo.contains(&it.id));
-    items.extend(p.frames.iter().map(|f| Item {
-        id: f["id"].as_str().unwrap().into(),
-        json: f.to_string(),
-    }));
+    ) {
+        Ok(p) => {
+            items.retain(|it| !p.undo.contains(&it.id));
+            items.extend(p.frames.iter().map(|f| Item {
+                id: f["id"].as_str().unwrap().into(),
+                json: f.to_string(),
+            }));
+        }
+        Err(e) if e.contains("nothing changed") => {}
+        Err(e) => return Err(format!("reroute: {e}")),
+    }
     Ok(items
         .iter()
         .map(|i| serde_json::from_str(&i.json).unwrap())
