@@ -51,6 +51,68 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     lint_with(items, max, true)
 }
 
+/// The most jog ops tried for one printed list.
+const MAX_JOG_TRIED: usize = 16;
+
+/// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that was
+/// tried on a copy of the board, clears that jog and adds no crossing.
+pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
+    let mut out = lint_with(items, max, page_lines);
+    let crossings = |v: &[Value]| {
+        v.iter()
+            .find(|f| f["lint"] == "crossings")
+            .and_then(|f| f["count"].as_u64())
+            .unwrap_or(0)
+    };
+    let mut before = None;
+    let mut left = MAX_JOG_TRIED;
+    for f in out.iter_mut().filter(|f| f["lint"] == "jog") {
+        let fix = f["fix"].as_str().unwrap_or_default().to_string();
+        let mut ops = fix.match_indices("{\"op\"").peekable();
+        let Some(&(start, _)) = ops.peek() else {
+            continue;
+        };
+        let mut good = None;
+        let mut all_tried = true;
+        for (at, _) in ops {
+            if left == 0 {
+                all_tried = false;
+                break;
+            }
+            let Some(Ok(op)) = serde_json::Deserializer::from_str(&fix[at..])
+                .into_iter::<Value>()
+                .next()
+            else {
+                continue;
+            };
+            left -= 1;
+            let Some(after) = crate::readability::applied(items, &op) else {
+                continue;
+            };
+            let was =
+                *before.get_or_insert_with(|| crossings(&lint_with(items, usize::MAX, page_lines)));
+            let then = lint_with(&after, usize::MAX, page_lines);
+            if crossings(&then) <= was
+                && !then
+                    .iter()
+                    .any(|g| g["lint"] == "jog" && g["id"] == f["id"])
+            {
+                good = Some(op);
+                break;
+            }
+        }
+        let why = &fix[..start];
+        f["fix"] = Value::String(match good {
+            Some(op) => format!("{why}{op}"),
+            None if all_tried => {
+                format!("{why}no op clears this without new trouble: move the shapes")
+            }
+            None => format!("{why}fix the faults above first, then lint again"),
+        });
+    }
+    out
+}
+
 /// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
 /// printed has no use for it, so a board reports it only when asked).
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
