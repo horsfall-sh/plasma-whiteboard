@@ -2764,6 +2764,55 @@ mod bridge_tests {
     }
 
     #[tokio::test]
+    async fn two_elbows_from_one_side_to_targets_at_different_heights_make_no_junction() {
+        let root = store_dir("elbows");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("elbows"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"elbows"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"src","text":"Source","shape":"rrect"},
+                {"name":"hi","text":"High target","shape":"rrect"},
+                {"name":"lo","text":"Low target","shape":"rrect"}],
+              "edges":[{"from":"src","to":"hi"},{"from":"src","to":"lo"}],
+              "direction":"right"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        for kind in ["junction", "collinear_overlap"] {
+            assert!(v["quality"]["counts"].get(kind).is_none(), "{kind}: {t}");
+        }
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+    }
+
+    #[tokio::test]
+    async fn bracketed_groups_and_slash_tokens_in_labels_draw_without_lint_noise() {
+        let root = store_dir("tokens");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("tokens"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"tokens"})).await;
+        let (t, bad) = tool(
+            &mut b,
+            "wb_diagram",
+            json!({"nodes":[
+                {"name":"a","text":"read (cache/hot) [fast path]","shape":"rrect"},
+                {"name":"b","text":"write path/to/file.ext (sync)","shape":"rrect"}],
+              "edges":[{"from":"a","to":"b","label":"/api/v1/items (bulk)"}],
+              "direction":"right"}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["quality"]["crossings"], 0, "{t}");
+        assert!(v["quality"]["counts"].get("junction").is_none(), "{t}");
+    }
+
+    #[tokio::test]
     async fn wb_load_of_a_board_the_relay_holds_returns_the_live_board_and_wb_open_agrees() {
         let root = store_dir("liveload");
         let dirs = Dirs::prepare(&root).unwrap();
