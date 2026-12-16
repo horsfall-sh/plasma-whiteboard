@@ -1035,9 +1035,11 @@ mod tests {
 
     #[test]
     fn emphasis_marks_a_node_and_an_edge_and_leaves_the_rest() {
-        let f = frames(json!({"nodes":[{"name":"a","emphasis":true},{"name":"b","emphasis":false},
+        let f = frames(
+            json!({"nodes":[{"name":"a","emphasis":true},{"name":"b","emphasis":false},
                 {"name":"c","emphasis":true,"style":{"stroke":"safe-vermillion"}}],
-            "edges":[{"from":"a","to":"b","emphasis":true},{"from":"b","to":"c"}]}));
+            "edges":[{"from":"a","to":"b","emphasis":true},{"from":"b","to":"c"}]}),
+        );
         let (a, b, c) = (shape(&f, "a"), shape(&f, "b"), shape(&f, "c"));
         assert_eq!(a["c"], "#0072b2");
         assert_eq!(a["w"], 0.006);
@@ -1046,12 +1048,17 @@ mod tests {
         assert_eq!(c["c"], "#d55e00");
         assert_eq!(c["w"], 0.006);
         let lines: Vec<&Value> = f.iter().filter(|x| x["sh"]["k"] == "line").collect();
-        assert_eq!((&lines[0]["c"], &lines[0]["w"]), (&json!("#0072b2"), &json!(0.006)));
+        assert_eq!(
+            (&lines[0]["c"], &lines[0]["w"]),
+            (&json!("#0072b2"), &json!(0.006))
+        );
         assert_eq!(lines[1]["c"], INK);
-        assert!(layout(&json!({"nodes":[{"name":"a","emphasis":"yes"}]}), "n", true)
-            .err()
-            .unwrap()
-            .contains("emphasis"));
+        assert!(
+            layout(&json!({"nodes":[{"name":"a","emphasis":"yes"}]}), "n", true)
+                .err()
+                .unwrap()
+                .contains("emphasis")
+        );
     }
 
     #[test]
