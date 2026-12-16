@@ -399,3 +399,42 @@ fn golden_hub_fan_out_runs_are_straight() {
         }
     }
 }
+
+/// A-270 round 4, item 88: three arrows leave one side of a tall hub; two partners overlap each
+/// other's heights (their centres are closer than the least gap between ends). Each partner's
+/// centre lies within the hub's side, so every run is straight at creation and after a reroute:
+/// the ends go to the centres, only the colliding two move apart, and the lone ends follow.
+#[test]
+fn golden_ends_at_partner_centres_with_two_partners_overlapping() {
+    let planned = |name: &str, p: [f64; 4]| {
+        json!({"name":name,"text":name,"shape":"rect",
+            "x":p[0],"y":p[1],"w":p[2],"h":p[3]})
+    };
+    let args = json!({"nodes":[
+        planned("hub",[0.0,0.0,0.2,0.5]),
+        planned("t1",[0.6,0.14,0.2,0.12]),
+        planned("t2",[0.6,0.17,0.2,0.12]),
+        planned("t3",[0.6,0.40,0.2,0.08])],
+        "edges":[
+        {"from":"hub","to":"t1","style":{"route":"elbow"}},
+        {"from":"hub","to":"t2","style":{"route":"elbow"}},
+        {"from":"hub","to":"t3","style":{"route":"elbow"}}]});
+    let drawn = diagram::layout(&args, "g", true).unwrap().frames;
+    for (what, items) in [("drawn", drawn), ("rerouted", settle(args).unwrap())] {
+        let arrows: Vec<&Value> = items.iter().filter(|i| i["sh"]["k"] == "line").collect();
+        assert_eq!(arrows.len(), 3, "{what}");
+        for a in arrows {
+            let p = a["pts"].as_array().unwrap();
+            let (y0, y1) = (p[1].as_f64().unwrap(), p[4].as_f64().unwrap());
+            assert!(
+                (y0 - y1).abs() < 0.002,
+                "{what}: not level {y0} vs {y1}: {a}"
+            );
+            let bends = a["sh"]["w"].as_array().map_or(0, Vec::len);
+            assert_eq!(
+                bends, 0,
+                "{what}: a jog in a run that could be straight: {a}"
+            );
+        }
+    }
+}
