@@ -6,7 +6,7 @@
 //! Nothing here touches a room. Items of other layers are never in `items`, so they cannot be
 //! named: the board's own rules for people (layers, node names, limits) apply on top.
 
-use crate::keys::valid_id;
+use crate::keys::{valid_group, valid_id};
 use crate::look;
 use serde_json::{json, Value};
 
@@ -523,8 +523,8 @@ fn group_of(o: &Value) -> Result<Option<Option<String>>, String> {
     match o.get("group") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(g)) if valid_id(g) => Ok(Some(Some(g.clone()))),
-        Some(_) => Err("group: letters, digits, - and _, up to 40 (null clears)".into()),
+        Some(Value::String(g)) if valid_group(g) => Ok(Some(Some(g.clone()))),
+        Some(_) => Err("group: letters, digits, space, - _ ( ), up to 40 (null clears)".into()),
     }
 }
 

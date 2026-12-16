@@ -487,11 +487,16 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
         .collect();
     let loose = boxes.len() - frames.len();
     if frames.is_empty() && loose > MAX_LOOSE {
+        let tags = if boxes.iter().any(|b| !b.item.st.g.is_empty()) {
+            " (group tags draw none; wb_diagram group_frames: true does)"
+        } else {
+            ""
+        };
         out.push(advice(
             "frame_size",
             &boxes[0].id,
             format!(
-                "{loose} shapes and no frames: group related ones: {{\"op\":\"add_shape\",\"name\":\"group-1\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"group-1\",\"members\":[related shapes]}}"
+                "{loose} shapes and no frames{tags}: group related ones: {{\"op\":\"add_shape\",\"name\":\"group-1\",\"kind\":\"frame\"}} then {{\"op\":\"fit_frame\",\"id\":\"group-1\",\"members\":[related shapes]}}"
             ),
         ));
     }

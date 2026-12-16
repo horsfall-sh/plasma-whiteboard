@@ -6,7 +6,7 @@
 //! Connectors are attached by anchor `{n,s,t}` so they follow when a shape moves. A node's text
 //! is the shape's own label (`l`), and an edge's text is the arrow's, so both travel with it.
 
-use crate::keys::valid_id;
+use crate::keys::{valid_group, valid_id};
 use crate::look;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -690,8 +690,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         look::emphasise(n, &mut style)?;
         let group = match s(n, "group") {
             None => None,
-            Some(g) if valid_id(g) => Some(g.to_string()),
-            _ => return Err("group: letters, digits, - and _, up to 40".into()),
+            Some(g) if valid_group(g) => Some(g.to_string()),
+            _ => return Err("group: letters, digits, space, - _ ( ), up to 40".into()),
         };
         // The label wraps to the shape, so size it for its text: a shape that holds its text
         // in less of the box (an ellipse, a diamond, a triangle) is made bigger for it.
@@ -1174,6 +1174,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     // group frames go in first, so the members and arrows are drawn over them
     let mut framed: Vec<String> = Vec::new();
     let mut frame_notes: Vec<String> = Vec::new();
+    if !group_frames && asked_frames.is_none() && nodes.iter().any(|n| n.group.is_some()) {
+        frame_notes
+            .push("groups are only tags: group_frames: true draws a frame round each".into());
+    }
     if group_frames {
         let rects = group_rects(&nodes);
         if rects.is_empty() {
@@ -1186,11 +1190,20 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             // the frame goes by its group's name unless the call already uses it
             let taken =
                 |w: &str| at.contains_key(w) || edges.iter().any(|e| e.name.as_deref() == Some(w));
-            let name = if taken(g) || g.starts_with("cyl_") {
-                format!("frame-{}", g.chars().take(34).collect::<String>())
+            let id_of = g.replace([' ', '(', ')'], "-");
+            let mut name = if taken(&id_of) || id_of.starts_with("cyl_") {
+                format!("frame-{}", id_of.chars().take(34).collect::<String>())
             } else {
-                g.clone()
+                id_of
             };
+            // two titles may differ only in what a name cannot hold
+            if framed.contains(&name) {
+                name = format!(
+                    "{}-{}",
+                    name.chars().take(36).collect::<String>(),
+                    framed.len()
+                );
+            }
             if taken(&name) {
                 return Err(format!("group {g}: rename the node or edge called {name}"));
             }
@@ -1979,6 +1992,13 @@ mod tests {
                 .count();
             assert!(through < 20, "{dir}: {through} arrows through shapes");
         }
+    }
+
+    #[test]
+    fn a_group_may_be_titled_with_spaces_and_brackets() {
+        let nodes = json!([{"name":"a","group":"data (hot)"},{"name":"b","group":"data -hot-"}]);
+        let l = layout(&json!({"nodes":nodes,"group_frames":true}), "t", true).unwrap();
+        assert_eq!(l.nodes, ["a", "b", "data--hot-", "data--hot--1"]);
     }
 
     #[test]
