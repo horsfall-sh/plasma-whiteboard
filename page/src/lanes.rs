@@ -103,6 +103,21 @@ fn t_at(side: u8, bb: &[f64; 4], c: f64) -> f64 {
     }
 }
 
+/// The least distance from a corner, as a fraction of a side `span` long, for an end of a run
+/// between `node`s that face each other. Boxes that overlap by less than two head lengths share
+/// only the middle of the overlap, so both ends may come that much closer to a corner; without
+/// this each end is held off its own corner and the run keeps a step.
+fn safe_edge(node: &[Node; 2], i0: usize, i1: usize, span: f64) -> f64 {
+    let (a, b) = (&node[0].bb, &node[1].bb);
+    let over = a[i1].min(b[i1]) - a[i0].max(b[i0]);
+    let margin = if over > 0.0 {
+        (over / 2.0).min(0.032)
+    } else {
+        0.032
+    };
+    (margin / span).max(0.1)
+}
+
 /// The page coordinate (along the side) a free end should sit at to run level with its partner:
 /// where the partner's centre falls inside this side's span (or this end's centre inside the
 /// partner's), otherwise the middle of the overlap. None when the sides do not face, the
@@ -120,12 +135,14 @@ fn level_at(sd: &[u8; 2], node: &[Node; 2], k: usize) -> Option<f64> {
     if hi <= lo {
         return None;
     }
-    Some(match (inside(cb, a), inside(ca, b)) {
-        (true, true) => (lo + hi) / 2.0,
+    let c = match (inside(cb, a), inside(ca, b)) {
         (true, false) => cb,
         (false, true) => ca,
         _ => (lo + hi) / 2.0,
-    })
+    };
+    // the same line for both ends, clear of both shapes' corners
+    let margin = ((hi - lo) / 2.0).min(0.032);
+    Some(c.max(lo + margin).min(hi - margin))
 }
 
 /// Two free ends on facing sides of shapes that overlap across the run (heights for left and
@@ -152,8 +169,8 @@ fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
         let bb = &node[k].bb;
         let span = bb[i1] - bb[i0];
         if span > 0.0 {
-            // stay clear of the corners by a full head length, or keep the old spot
-            let edge = (0.032 / span).max(0.1);
+            // stay clear of the corners, or keep the old spot
+            let edge = safe_edge(node, i0, i1, span);
             if edge >= 0.5 {
                 continue;
             }
@@ -240,8 +257,8 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
     if edge >= 0.5 || gap * (g.len() as f64 - 1.0) > 1.0 - 2.0 * edge {
         return;
     }
-    // (t now, can move, end)
-    let mut ends: Vec<(f64, bool, (usize, usize))> = Vec::new();
+    // (t now, can move, end, how close to a corner it may sit)
+    let mut ends: Vec<(f64, bool, (usize, usize), f64)> = Vec::new();
     let mut any = false;
     for &(i, k) in g {
         let w = ws[i].as_ref().expect("grouped");
@@ -251,11 +268,14 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
             level_at(&w.s, &w.node, k)
         };
         any |= want.is_some();
-        let t = match want {
-            Some(c) => t_at(side, &bb, c).clamp(edge, 1.0 - edge),
-            None => w.t[k],
+        let (t, near) = match want {
+            Some(c) => {
+                let near = safe_edge(&w.node, a0, a1, span);
+                (t_at(side, &bb, c).clamp(near, 1.0 - near), near)
+            }
+            None => (w.t[k], edge),
         };
-        ends.push((t, w.pin[k] != 2, (i, k)));
+        ends.push((t, w.pin[k] != 2, (i, k), near));
     }
     if !any {
         return;
@@ -277,12 +297,12 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
     }
     if ends
         .iter()
-        .any(|e| e.1 && !(edge - 1e-9..=1.0 - edge + 1e-9).contains(&e.0))
+        .any(|e| e.1 && !(e.3 - 1e-9..=1.0 - e.3 + 1e-9).contains(&e.0))
         || ends.windows(2).any(|p| p[1].0 - p[0].0 < gap - 1e-9)
     {
         return;
     }
-    for (t, movable, (i, k)) in ends {
+    for (t, movable, (i, k), _) in ends {
         if movable {
             ws[i].as_mut().expect("grouped").t[k] = t;
         }
@@ -324,7 +344,7 @@ fn follow(w: &mut W, alone: [bool; 2]) {
         if span <= 0.0 {
             continue;
         }
-        let edge = (0.032 / span).max(0.1);
+        let edge = safe_edge(&w.node, i0, i1, span);
         let want = t_at(w.s[k], bb, coord[1 - k]);
         if edge < 0.5 && (edge - 1e-9..=1.0 - edge + 1e-9).contains(&want) {
             w.t[k] = want;

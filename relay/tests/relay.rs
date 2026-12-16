@@ -2181,8 +2181,8 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
         .await;
     assert_eq!(a.want("no").await["id"], "q2");
     a.quiet().await;
-    a.send(json!({"t": "x", "a": (0..257).map(|i| rect(&format!("m{i}"), &format!("k{i}"), 0.7)).collect::<Vec<_>>()})).await;
-    for i in 0..256 {
+    a.send(json!({"t": "x", "a": (0..1025).map(|i| rect(&format!("m{i}"), &format!("k{i}"), 0.7)).collect::<Vec<_>>()})).await;
+    for i in 0..1024 {
         assert_eq!(a.want("no").await["id"], format!("m{i}"));
     }
     a.send(json!({"t": "x", "a": []})).await;
