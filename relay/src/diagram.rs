@@ -1562,6 +1562,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
+        // a coloured stroke colours the line, never the words (A-270 r7 127)
+        if auto {
+            look::contrast(&mut f, &e.style);
+        }
         // an arrow to or from a placed node bends once by default; a plain straight run would
         // slant across the board when the two are not level
         let placed = blocked || nodes[e.a].fixed.is_some() || nodes[e.b].fixed.is_some();
@@ -2228,6 +2232,36 @@ mod tests {
                 .count();
             assert!(through < 20, "{dir}: {through} arrows through shapes");
         }
+    }
+
+    #[test]
+    fn edge_labels_share_the_ink_whatever_their_stroke() {
+        let nodes: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|n| json!({ "name": n }))
+            .collect();
+        let edges = json!([
+            {"from":"a","to":"b","label":"plain"},
+            {"from":"b","to":"c","label":"pale","style":{"stroke":"safe-yellow"}},
+            {"from":"c","to":"d","label":"main","emphasis":true},
+        ]);
+        let l = layout(&json!({"nodes":nodes,"edges":edges}), "t", true).unwrap();
+        let inks: Vec<&str> = l
+            .frames
+            .iter()
+            .filter(|f| f["sh"]["k"] == "line")
+            .map(|f| {
+                f["sh"]["tc"]
+                    .as_str()
+                    .unwrap_or_else(|| f["c"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(inks, [INK; 3]);
+        let faults: Vec<Value> = crate::lint::lint(&l.frames, 200)
+            .into_iter()
+            .filter(|x| x["lint"] == "contrast" && x.to_string().contains("its text"))
+            .collect();
+        assert!(faults.is_empty(), "{faults:?}");
     }
 
     #[test]
