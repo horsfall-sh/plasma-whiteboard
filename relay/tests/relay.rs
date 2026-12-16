@@ -4111,7 +4111,11 @@ async fn a_local_board_connects_at_once() {
         let took = from.elapsed();
         // written past the harness's capture, so a passing run's log carries the number
         use std::io::Write as _;
-        writeln!(std::io::stderr(), "local board {round} load and join: {took:?}").unwrap();
+        writeln!(
+            std::io::stderr(),
+            "local board {round} load and join: {took:?}"
+        )
+        .unwrap();
         assert!(took < Duration::from_millis(300), "{round}: {took:?}");
         drop(c);
     }
