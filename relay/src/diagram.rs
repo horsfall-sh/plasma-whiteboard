@@ -15,8 +15,9 @@ use std::collections::HashMap;
 pub const MAX_NODES: usize = 200;
 pub const MAX_EDGES: usize = 400;
 pub const MAX_LABEL: usize = 80;
-/// Most items one diagram may add: 1 per node and 1 per edge, under the batch limit of 1024.
-pub const MAX_ITEMS: usize = MAX_NODES + MAX_EDGES;
+/// Most items one diagram may add: 1 per node, 1 per edge and 1 frame per group (at most one per
+/// node), under the batch limit of 1024.
+pub const MAX_ITEMS: usize = 2 * MAX_NODES + MAX_EDGES;
 
 const FONT: f64 = 0.018;
 const CHAR_W: f64 = 0.55 * FONT;
@@ -27,6 +28,9 @@ const GAP_LAYER: f64 = 0.11;
 const GAP_NODE: f64 = 0.04;
 /// Over this many nodes a diagram may start at the page corner, close up further or fill a grid.
 const BIG: usize = 40;
+/// A group frame's air round its members and the band at its top for the title, as `fit_frame`.
+const FRAME_PAD: f64 = 0.02;
+const FRAME_TITLE: f64 = 0.04;
 const INK: &str = look::INK;
 const LINE_W: f64 = look::LINE_W;
 
@@ -128,6 +132,225 @@ fn apart_facing(nodes: &[Node], pairs: &[(usize, usize)], picked: &[(u8, u8)], t
     }
 }
 
+impl Node {
+    /// The group whose frame holds this node; a frame the caller drew is held by none.
+    fn framed(&self) -> Option<&str> {
+        self.group.as_deref().filter(|_| self.kind != "frame")
+    }
+}
+
+fn title_width(group: &str) -> f64 {
+    group.chars().count() as f64 * CHAR_W + 2.0 * FRAME_PAD
+}
+
+/// Each group's frame round the places its members have now, in the order the groups first
+/// appear: `[x0, y0, x1, y1]`, never narrower than its title.
+fn group_rects(nodes: &[Node]) -> Vec<(String, [f64; 4])> {
+    let mut out: Vec<(String, [f64; 4])> = Vec::new();
+    for n in nodes {
+        let Some(g) = n.framed() else { continue };
+        let b = [n.x, n.y, n.x + n.w, n.y + n.h];
+        match out.iter_mut().find(|(name, _)| name == g) {
+            Some((_, a)) => {
+                *a = [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }
+            None => out.push((g.to_string(), b)),
+        }
+    }
+    for (name, a) in &mut out {
+        let more = ((title_width(name) - (a[2] - a[0] + 2.0 * FRAME_PAD)) / 2.0).max(0.0);
+        *a = [
+            a[0] - FRAME_PAD - more,
+            a[1] - FRAME_PAD - FRAME_TITLE,
+            a[2] + FRAME_PAD + more,
+            a[3] + FRAME_PAD,
+        ];
+    }
+    out
+}
+
+/// What one frame holds, or the ungrouped nodes of one layer: it takes a band of its own across
+/// the flow for the layers it spans, so no frame meets another or a node that is not its member.
+struct Block {
+    group: Option<String>,
+    /// Its members by layer, in the order the layer holds them.
+    layers: std::collections::BTreeMap<usize, Vec<usize>>,
+    /// Where its members sit in their layers, 0 to 1, summed; and how many.
+    rank: f64,
+    count: usize,
+    len: f64,
+    off: f64,
+}
+
+impl Block {
+    fn lo(&self) -> usize {
+        self.layers.keys().next().copied().unwrap_or(0)
+    }
+    fn hi(&self) -> usize {
+        self.layers.keys().next_back().copied().unwrap_or(0)
+    }
+}
+
+/// Places for a layout with `group_frames` (A-270 H4). `links` are the edges as
+/// `(from, to, label characters)`: where a frame begins or ends between two layers, the gap
+/// there holds both frames' air and the widest label that crosses it.
+#[allow(clippy::too_many_arguments)]
+fn place_framed(
+    nodes: &mut [Node],
+    cols: &[Vec<usize>],
+    links: &[(usize, usize, usize)],
+    right: bool,
+    origin: (f64, f64),
+    gap_layer: f64,
+    gap_node: f64,
+) {
+    let mut blocks: Vec<Block> = Vec::new();
+    for (li, c) in cols.iter().enumerate() {
+        for (at, &i) in c.iter().enumerate() {
+            let group = nodes[i].framed().map(str::to_string);
+            let found = blocks
+                .iter()
+                .position(|b| b.group == group && (group.is_some() || b.lo() == li));
+            let k = found.unwrap_or_else(|| {
+                blocks.push(Block {
+                    group,
+                    layers: Default::default(),
+                    rank: 0.0,
+                    count: 0,
+                    len: 0.0,
+                    off: 0.0,
+                });
+                blocks.len() - 1
+            });
+            let b = &mut blocks[k];
+            b.layers.entry(li).or_default().push(i);
+            b.rank += (at as f64 + 0.5) / c.len() as f64;
+            b.count += 1;
+        }
+    }
+    let along = |n: &Node| if right { n.h } else { n.w };
+    let thick_of = |n: &Node| if right { n.w } else { n.h };
+    let stack = |nodes: &[Node], c: &[usize]| {
+        c.iter().map(|&i| along(&nodes[i])).sum::<f64>()
+            + gap_node * c.len().saturating_sub(1) as f64
+    };
+    // the air before a block's members: across the flow, then along it
+    let head = if right {
+        FRAME_PAD + FRAME_TITLE
+    } else {
+        FRAME_PAD
+    };
+    let mut thick: Vec<f64> = cols
+        .iter()
+        .map(|c| c.iter().map(|&i| thick_of(&nodes[i])).fold(0.0, f64::max))
+        .collect();
+    for b in &mut blocks {
+        b.len = b
+            .layers
+            .values()
+            .map(|c| stack(nodes, c))
+            .fold(0.0, f64::max);
+        if let Some(g) = &b.group {
+            b.len += head + FRAME_PAD;
+            if !right {
+                b.len = b.len.max(title_width(g));
+            } else if b.lo() == b.hi() {
+                let li = b.lo();
+                thick[li] = thick[li].max(title_width(g) - 2.0 * FRAME_PAD);
+            }
+        }
+    }
+    blocks.sort_by(|a, b| (a.rank / a.count as f64).total_cmp(&(b.rank / b.count as f64)));
+    let meet = |a: &Block, b: &Block| a.lo() <= b.hi() && b.lo() <= a.hi();
+    for k in 0..blocks.len() {
+        blocks[k].off = blocks[..k]
+            .iter()
+            .filter(|p| meet(p, &blocks[k]))
+            .map(|p| p.off + p.len + gap_node)
+            .fold(0.0, f64::max);
+    }
+    // each run of layers whose blocks share rows is centred on the longest
+    let mut spans: Vec<(usize, usize, f64)> = blocks
+        .iter()
+        .map(|b| (b.lo(), b.hi(), b.off + b.len))
+        .collect();
+    spans.sort_by_key(|s| s.0);
+    let mut runs: Vec<(usize, usize, f64)> = Vec::new();
+    for (lo, hi, len) in spans {
+        match runs.last_mut() {
+            Some(run) if lo <= run.1 => {
+                run.1 = run.1.max(hi);
+                run.2 = run.2.max(len);
+            }
+            _ => runs.push((lo, hi, len)),
+        }
+    }
+    let longest = runs.iter().map(|r| r.2).fold(0.0, f64::max);
+    let mut starts = Vec::with_capacity(cols.len());
+    let mut pos = if right {
+        FRAME_PAD
+    } else {
+        FRAME_PAD + FRAME_TITLE
+    };
+    for li in 0..cols.len() {
+        if li > 0 {
+            let bound = blocks
+                .iter()
+                .any(|b| b.group.is_some() && (b.hi() == li - 1 || b.lo() == li));
+            let mut gap = gap_layer;
+            if bound {
+                let label = links
+                    .iter()
+                    .filter(|&&(a, b, chars)| {
+                        let (x, y) = (nodes[a].layer, nodes[b].layer);
+                        chars > 0 && x.min(y) < li && li <= x.max(y)
+                    })
+                    .map(|&(_, _, chars)| {
+                        if right {
+                            (chars as f64 * CHAR_W).min(0.24)
+                        } else {
+                            LINE_H
+                        }
+                    })
+                    .fold(0.0, f64::max);
+                let title = if right { 0.0 } else { FRAME_TITLE };
+                gap = gap.max(2.0 * FRAME_PAD + title + label + 0.02);
+            }
+            pos += gap;
+        }
+        starts.push(pos);
+        pos += thick[li];
+    }
+    for b in &blocks {
+        let run = runs.iter().find(|r| r.0 <= b.lo() && b.lo() <= r.1);
+        let shift = run.map_or(0.0, |r| (longest - r.2) / 2.0);
+        let (lead, inner) = match b.group {
+            Some(_) => (head, b.len - head - FRAME_PAD),
+            None => (0.0, b.len),
+        };
+        for (&li, c) in &b.layers {
+            let mut off = b.off + shift + lead + (inner - stack(nodes, c)) / 2.0;
+            for &i in c {
+                let across = (thick[li] - thick_of(&nodes[i])) / 2.0;
+                let n = &mut nodes[i];
+                if right {
+                    n.x = origin.0 + starts[li] + across;
+                    n.y = origin.1 + off;
+                } else {
+                    n.x = origin.0 + off;
+                    n.y = origin.1 + starts[li] + across;
+                }
+                off += along(n) + gap_node;
+            }
+        }
+    }
+}
+
 /// Which side to leave `n` by and enter `m` by, for a layout that flows `right` or down.
 fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8) {
     // Box sides run top, right, bottom, left; a triangle's run right edge, base, left edge.
@@ -219,6 +442,11 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         Some("none") => false,
         _ => return Err("align: partners or none".into()),
     };
+    let group_frames = match args.get("group_frames") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("group_frames: true or false".into()),
+    };
     let ox = args
         .pointer("/origin/x")
         .and_then(Value::as_f64)
@@ -299,7 +527,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some(_) => {
                 return Err(format!(
                     "node {name}: w 0.02 to 3.0 page units (a frame may span the page)"
-                ))
+                ));
             }
             None => w,
         };
@@ -308,7 +536,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some(_) => {
                 return Err(format!(
                     "node {name}: h 0.02 to 1.6875 page units (a frame may span the page)"
-                ))
+                ));
             }
             None => h,
         };
@@ -533,6 +761,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let all_fixed = nodes.iter().all(|n| n.fixed.is_some());
     let mut fit = Err(String::new());
     let mut notes_first: Vec<String> = Vec::new();
+    let links: Vec<(usize, usize, usize)> = edges
+        .iter()
+        .map(|e| (e.a, e.b, e.label.chars().count()))
+        .collect();
     for (ox, oy, cols, grid) in &tries {
         let (ox, oy) = (*ox, *oy);
         // the layer numbers this try reads while it lines partners up
@@ -580,7 +812,17 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 }
                 pos += thick[li] + gap_layer;
             }
-            if partners || targets.iter().any(Option::is_some) {
+            if group_frames {
+                place_framed(
+                    &mut nodes,
+                    cols,
+                    &links,
+                    right,
+                    (ox, oy),
+                    gap_layer,
+                    gap_node,
+                );
+            } else if partners || targets.iter().any(Option::is_some) {
                 // line the layers up in order: a node sits level with the node it names, or with
                 // the middle of its partners in the layers before it; then the nodes of a layer are
                 // pushed apart by the gap, going down (or across)
@@ -631,15 +873,23 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     nd.y = y;
                 }
             }
-            let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
-                (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
-            });
+            // every box that has to be on the page: the nodes, and the group frames when drawn
+            let mut spots: Vec<[f64; 4]> = nodes
+                .iter()
+                .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+                .collect();
+            if group_frames {
+                spots.extend(group_rects(&nodes).into_iter().map(|g| g.1));
+            }
+            let (far_x, far_y) = spots
+                .iter()
+                .fold((0.0f64, 0.0f64), |m, b| (m.0.max(b[2]), m.1.max(b[3])));
             // the bounding box only has to be on the page (A-270 91)
             let (page_x, page_y) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
             if !all_fixed
                 && (far_x > page_x.1
                     || far_y > page_y.1
-                    || nodes.iter().any(|n| n.x < page_x.0 || n.y < page_y.0))
+                    || spots.iter().any(|b| b[0] < page_x.0 || b[1] < page_y.0))
             {
                 fit = Err(format!(
                     "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; move the origin up or left, draw it in two calls or shorten the text",
@@ -669,6 +919,46 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         k += 1;
         format!("{nonce}{k}")
     };
+    // group frames go in first, so the members and arrows are drawn over them
+    let mut framed: Vec<String> = Vec::new();
+    let mut frame_notes: Vec<String> = Vec::new();
+    if group_frames {
+        let rects = group_rects(&nodes);
+        if rects.is_empty() {
+            frame_notes.push("group_frames: no node has a group, so no frame is drawn".into());
+        }
+        if partners || targets.iter().any(Option::is_some) {
+            frame_notes.push("align and level_with are not applied with group_frames".into());
+        }
+        for (g, b) in &rects {
+            // the frame goes by its group's name unless the call already uses it
+            let taken =
+                |w: &str| at.contains_key(w) || edges.iter().any(|e| e.name.as_deref() == Some(w));
+            let name = if taken(g) || g.starts_with("cyl_") {
+                format!("frame-{}", g.chars().take(34).collect::<String>())
+            } else {
+                g.clone()
+            };
+            if taken(&name) {
+                return Err(format!("group {g}: rename the node or edge called {name}"));
+            }
+            let i = id();
+            let sh = json!({"k":"frame","n":name,"f":false,"l":g,"g":[g],"rf":i});
+            frames.push(json!({"t":"s","id":i,"c":INK,"w":LINE_W,
+                "pts":[r(b[0]),r(b[1]),0.5,r(b[2]),r(b[3]),0.5],"sh":sh}));
+            framed.push(name);
+        }
+        // placed nodes are where the caller put them, so their frames may meet
+        for (k, (g, a)) in rects.iter().enumerate() {
+            for (h, b) in &rects[k + 1..] {
+                if a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3] {
+                    frame_notes.push(format!(
+                        "group frames {g} and {h} overlap: move their nodes"
+                    ));
+                }
+            }
+        }
+    }
     for nd in &nodes {
         if nd.kind == "text" {
             // a free text: no outline, ink text; it takes part in the layout like a shape
@@ -886,11 +1176,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
     }
     let mut notes = notes_first;
+    notes.extend(frame_notes);
     notes.extend(place_labels(&mut frames, &wanted));
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
         frames,
-        nodes: nodes.iter().map(|n| n.name.clone()).collect(),
+        nodes: nodes.iter().map(|n| n.name.clone()).chain(framed).collect(),
         edges: said,
         notes,
     })
@@ -1175,6 +1466,96 @@ mod tests {
         let bad = |v: Value| layout(&v, "t", true).err().unwrap();
         assert!(bad(json!({"nodes":[{"name":"a","style":{"fill":"mauve"}}]})).contains("fill"));
         assert!(bad(json!({"nodes":[{"name":"a","style":{"nope":1}}]})).contains("style"));
+    }
+
+    fn boxed(f: &[Value], name: &str) -> [f64; 4] {
+        let p = &shape(f, name)["pts"];
+        let at = |i: usize| p[i].as_f64().unwrap();
+        [at(0), at(1), at(3), at(4)]
+    }
+    fn meets(a: [f64; 4], b: [f64; 4]) -> bool {
+        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+    }
+
+    #[test]
+    fn group_frames_hold_their_members_apart_with_room_for_the_labels() {
+        // two tiers as groups, one lane group spanning both, and a node in none
+        let nodes = json!([
+            {"name":"web","group":"front"},{"name":"app","group":"front"},
+            {"name":"db","group":"back"},{"name":"cache","group":"back"},
+            {"name":"log1","group":"ops"},{"name":"log2","group":"ops"},{"name":"lone"}]);
+        let edges = json!([
+            {"from":"web","to":"db","label":"reads and writes"},{"from":"app","to":"cache"},
+            {"from":"log1","to":"log2"},{"from":"web","to":"lone"}]);
+        let members = [
+            ("front", vec!["web", "app"]),
+            ("back", vec!["db", "cache"]),
+            ("ops", vec!["log1", "log2"]),
+        ];
+        for dir in ["right", "down"] {
+            let l = layout(
+                &json!({"nodes":nodes,"edges":edges,"direction":dir,"group_frames":true}),
+                "t",
+                true,
+            )
+            .unwrap();
+            let f = &l.frames;
+            assert_eq!(l.nodes.len(), 10, "{dir}: the frames are named too");
+            assert_eq!(f[0]["sh"]["k"], "frame", "{dir}: frames are under the rest");
+            for (g, mine) in &members {
+                let r = boxed(f, g);
+                assert_eq!(shape(f, g)["sh"]["l"], *g);
+                for other in ["web", "app", "db", "cache", "log1", "log2", "lone"] {
+                    let b = boxed(f, other);
+                    if mine.contains(&other) {
+                        assert!(
+                            b[0] > r[0] && b[2] < r[2] && b[1] >= r[1] + 0.05 && b[3] < r[3],
+                            "{dir}: {other} inside {g} under its title: {b:?} {r:?}"
+                        );
+                    } else {
+                        assert!(!meets(b, r), "{dir}: {other} is not in {g}: {b:?} {r:?}");
+                    }
+                }
+                for (h, _) in &members {
+                    assert!(g == h || !meets(r, boxed(f, h)), "{dir}: {g} meets {h}");
+                }
+            }
+            let (a, b) = (boxed(f, "front"), boxed(f, "back"));
+            let (gap, need) = if dir == "right" {
+                (b[0] - a[2], 16.0 * CHAR_W)
+            } else {
+                (b[1] - a[3], LINE_H)
+            };
+            assert!(
+                gap > need,
+                "{dir}: {gap} between the frames holds the label"
+            );
+            let faults: Vec<Value> = crate::lint::lint(f, 50)
+                .into_iter()
+                .filter(|x| x["lint"] == "frame_title_covered" || x["lint"] == "label_overlap")
+                .collect();
+            assert!(faults.is_empty(), "{dir}: {faults:?}");
+        }
+    }
+
+    #[test]
+    fn group_frames_is_opt_in_and_says_what_it_cannot_do() {
+        let nodes = json!([{"name":"g","group":"g"},{"name":"b"}]);
+        assert_eq!(frames(json!({"nodes":nodes})).len(), 2);
+        let l = layout(
+            &json!({"nodes":nodes,"group_frames":true,"align":"partners"}),
+            "t",
+            true,
+        )
+        .unwrap();
+        assert_eq!(l.nodes, ["g", "b", "frame-g"]);
+        assert!(
+            l.notes.iter().any(|n| n.contains("not applied")),
+            "{:?}",
+            l.notes
+        );
+        let bad = layout(&json!({"nodes":nodes,"group_frames":"yes"}), "t", true);
+        assert!(bad.err().unwrap().contains("group_frames"));
     }
 
     #[test]
