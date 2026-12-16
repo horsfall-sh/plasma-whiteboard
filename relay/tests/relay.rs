@@ -3486,6 +3486,12 @@ mod bridge_tests {
         let ans = render(&mut b, json!({"board":"one"})).await;
         assert_eq!(ans["result"]["isError"], false, "{ans}");
         assert_eq!(b.open_name(), Some("two"));
+        // a board that is only a saved file is not loaded onto the relay by a render
+        std::fs::write(dirs.boards.join("ghost.wb.json"), "{}").unwrap();
+        let ans = render(&mut b, json!({"board":"ghost"})).await;
+        assert_eq!(ans["result"]["isError"], true, "{ans}");
+        assert!(ans.to_string().contains("wb_open ghost"), "{ans}");
+        assert_eq!(b.open_name(), Some("two"));
         // R63: an automatic snapshot skipped as a duplicate is said so
         let ans = b
             .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wb_edit","arguments":{"ops":[{"op":"add_shape","name":"more","x":0.5,"y":0.3,"w":0.1,"h":0.1}]}}}))

@@ -106,16 +106,22 @@ impl Rooms {
     /// forgotten, queued writes finish, and the content is replaced, all while the cell is held, so
     /// a join or agent call that arrives meanwhile waits and then loads the NEW content.
     pub async fn replace_content(&self, db: &Db, board: i64, data: crate::db::Loaded) -> bool {
-        let cell = self.map.lock().unwrap().entry(board).or_default().clone();
-        let mut slot = cell.room.lock().await;
-        if let Some(r) = slot.as_ref() {
-            r.retire();
+        loop {
+            let cell = self.map.lock().unwrap().entry(board).or_default().clone();
+            let mut slot = cell.room.lock().await;
+            // a cell dropped while this waited is not the one a joiner now holds: take the new one
+            if !self.is_current(board, &cell) {
+                continue;
+            }
+            if let Some(r) = slot.as_ref() {
+                r.retire();
+            }
+            *slot = None;
+            db.flush().await;
+            let ok = db.replace(board, data).await;
+            self.remove(board, &cell);
+            return ok;
         }
-        *slot = None;
-        db.flush().await;
-        let ok = db.replace(board, data).await;
-        self.remove(board, &cell);
-        ok
     }
 
     /// The loaded room for which `is` holds. A board being joined or loaded is waited for a
