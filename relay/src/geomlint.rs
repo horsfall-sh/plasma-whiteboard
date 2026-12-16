@@ -301,6 +301,34 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
                     "fix":"line the two ends up (same height or same column) so the run is straight"}));
             }
         }
+        // an elbow whose two runs are parallel and whose end shapes overlap across the run
+        // could be one straight line: the jog is a fault
+        if n == 4 {
+            let seg = |i: usize| {
+                (
+                    a.route[i + 1].0 - a.route[i].0,
+                    a.route[i + 1].1 - a.route[i].1,
+                )
+            };
+            let (s0, s1, s2) = (seg(0), seg(1), seg(2));
+            let level = s0.1.abs() < 0.5 && s2.1.abs() < 0.5 && s1.0.abs() < 0.5;
+            let plumb = s0.0.abs() < 0.5 && s2.0.abs() < 0.5 && s1.1.abs() < 0.5;
+            let boxes = [0, 1].map(|k| {
+                a.ends[k]
+                    .and_then(|an| scene.nodes.get(&an.n))
+                    .filter(|nd| nd.kind == BoxKind::Rect)
+                    .map(|nd| nd.bb.map(|v| v * BW))
+            });
+            if let (true, [Some(x), Some(y)]) = (level || plumb, boxes) {
+                let (i0, i1) = if level { (1, 3) } else { (0, 2) };
+                let room = x[i1].min(y[i1]) - x[i0].max(y[i0]);
+                let jog = if level { s1.1.abs() } else { s1.0.abs() };
+                if jog > 0.5 && room > 0.032 * BW {
+                    out.push(json!({"lint":"jog","id":a.name,"jog":jog.round(),
+                        "fix":"the ends overlap across the run: line the two shapes up (align or level_with) or repoint the free ends so the run is straight"}));
+                }
+            }
+        }
         for e in 0..2 {
             if !a.heads[e] {
                 continue;
@@ -312,8 +340,26 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             };
             let run = (q.0 - p.0).hypot(q.1 - p.1);
             if run + 0.5 < a.hl {
-                out.push(json!({"lint":"short_final_run","id":a.name,
-                    "end":if e == 1 {"end"} else {"start"},"run":run.round(),"need":a.hl.round()}));
+                let mut f = json!({"lint":"short_final_run","id":a.name,
+                    "end":if e == 1 {"end"} else {"start"},"run":run.round(),"need":a.hl.round()});
+                // a bend just behind the head: name it, the fix is to take the jog out
+                let r2 = if e == 1 {
+                    a.route.get(n.wrapping_sub(3))
+                } else {
+                    a.route.get(2)
+                };
+                if let Some(&r2) = r2 {
+                    let jog = (p.0 - r2.0).hypot(p.1 - r2.1);
+                    let turn = (q.0 - p.0) * (p.0 - r2.0) + (q.1 - p.1) * (p.1 - r2.1);
+                    if n >= 4 && turn.abs() < 1e-6 && jog > 0.5 {
+                        f["jog"] = json!(jog.round());
+                        f["cause"] = json!(format!(
+                            "a jog of {} px just behind the head; line the ends up so the run is straight",
+                            jog.round()
+                        ));
+                    }
+                }
+                out.push(f);
             }
             let Some(nd) = a.ends[e].and_then(|an| scene.nodes.get(&an.n)) else {
                 continue;
@@ -597,6 +643,26 @@ mod tests {
         };
         assert!(has(&at(0.304), "facing_heads"), "{:?}", at(0.304));
         assert!(!has(&at(0.5), "facing_heads"), "{:?}", at(0.5));
+    }
+
+    #[test]
+    fn an_elbow_between_overlapping_boxes_is_a_jog_and_names_itself_in_short_final_run() {
+        let mk = |ay: f64| {
+            let mut l = free("l", 0.003, [0.2, 0.3, 0.6, ay], None);
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
+            l["sh"]["b"] = json!({"n":"b","s":3,"t":0.5});
+            l["sh"]["rt"] = json!("elbow");
+            lint(
+                &[
+                    boxi("a", "rect", [0.0, 0.25, 0.2, 0.35]),
+                    boxi("b", "rect", [0.6, 0.27, 0.8, 0.37]),
+                    l,
+                ],
+                50,
+            )
+        };
+        let f = mk(0.32);
+        assert!(has(&f, "jog"), "{f:?}");
     }
 
     #[test]
