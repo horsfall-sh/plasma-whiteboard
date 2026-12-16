@@ -115,7 +115,8 @@ fn safe_edge(node: &[Node; 2], i0: usize, i1: usize, span: f64) -> f64 {
     let inset = |r: &[f64; 4]| 0.032_f64.max(0.1 * (r[i1] - r[i0]));
     let meet = (a[i0] + inset(a)).max(b[i0] + inset(b)) <= (a[i1] - inset(a)).min(b[i1] - inset(b));
     let over = a[i1].min(b[i1]) - a[i0].max(b[i0]);
-    if meet || over <= 0.0 || node.iter().any(|n| n.kind != BoxKind::Rect) {
+    let short = [a, b].iter().any(|r| r[i1] - r[i0] <= 2.0 * inset(r));
+    if meet || short || over <= 0.0 || node.iter().any(|n| n.kind != BoxKind::Rect) {
         return full;
     }
     ((over / 2.0).min(0.032) / span).max(0.1)
@@ -278,7 +279,12 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
                 } else {
                     edge
                 };
-                (t_at(side, &bb, c).clamp(near, 1.0 - near), near)
+                if near < edge {
+                    // `level_run` already put both ends on one line: do not move one of them
+                    (w.t[k], near)
+                } else {
+                    (t_at(side, &bb, c).clamp(near, 1.0 - near), near)
+                }
             }
             None => (w.t[k], edge),
         };
