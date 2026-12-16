@@ -104,19 +104,18 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: large, complex diagrams are supported; lints advise, never block.\n\
-1. No edge crossings; if one is forced, cross near 90 degrees. [crossings]\n\
-2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog]\n\
+1. No edge crossings; if one is forced, cross near 90 degrees. [crossings, crossing_angle, arrow_crosses_shape]\n\
+2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog, bends, detour]\n\
 3. Every label touches what it names; no legend lookups. [label_detached, label_ambiguous]\n\
-4. Chunk to stay readable: frames of 4-7 related boxes, levels or more boards. (by eye)\n\
-5. One flow direction: sources left or top. (by eye)\n\
-6. Never colour alone: add a word, shape or dash; at most 6 fills, from the safe-* colours. (by eye)\n\
-7. Contrast 4.5:1 for text, 3:1 for lines. [text_invisible catches only under 1.5:1]\n\
+4. Chunk to stay readable: frames of 4-7 related boxes, levels or more boards. [frame_size]\n\
+5. One flow direction: sources left or top. [flow]\n\
+6. Never colour alone: add a word, shape or dash; at most 6 fills: safe-black|orange|sky|green|yellow|blue|vermillion|purple, light-safe-* to fill. (by eye)\n\
+7. Contrast 4.5:1 for text, 3:1 for lines. [contrast, text_invisible]\n\
 8. One label style; emphasis on the main path only. (by eye)\n\
 9. No shadow, gradient or decoration that says nothing. (by eye)\n10. Dense: a frame per subsystem, main path emphasised, rest muted, layout to cut crossings. [crossings]\n\
 \n\
 Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
-- Names and groups are 1 to 40 letters, digits, - or _. A group is only a tag: wb_diagram group_frames draws its frame. wb_diagram node text is up to 80 characters and 4 lines; wb_edit labels up to 200; every op that takes ids takes up to 50 per op; up to 100 ops per wb_edit call (the request may be 512 KiB on this local relay; a shared board takes 8 KiB).\n\
 - move is RELATIVE (dx, dy); `move_by` is the same op. undo must be the first op of a call.\n\
 - repoint and add_line take a shape name, or {n, s, t} per end: s the side (0 top, 1 right, 2 bottom, 3 left), t 0-1 along that side, clockwise: top 0 is left, right 0 is top, bottom 0 is RIGHT, left 0 is BOTTOM. An end you give s or t for is pinned and keeps them through moves and resizes; a plain name is free, and arrows re-pick free sides on their own when a shape moves. reroute {id | ids | all, unpin?} re-picks and re-routes on demand (ids may be arrows or shapes). layout {mode: columns|rows|tiers (tiers = rows), tiers: [[names]..] | by: group|arrows (none: by arrows), ids | all (up to 500 shapes, not with tiers), gap?, tier_gap?, order?} puts shapes into tiers in one step (sizes kept, inside the page, arrows re-routed). Labels place themselves off other lines, labels and shapes; nudge one with the label_dx, label_dy and label_t styles. The label_max_width style lets a label widen along a long level run.\n\
 - A failed call says `op N (name): reason` and changes nothing. The edit result lists `added`, `changed`, `removed` and the full `lint` list. An arrow can be named by id, name or `from>to`. The crosses_page_line lint is off unless set_board {lint_page_lines: true}.\n\
