@@ -1505,6 +1505,25 @@ fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
 
 /// Store the bends `w` as line `i`'s route `how`, when they differ from what it has.
 fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
+    // a bend on the line between its neighbours is no bend (an elbow levelled out straight)
+    let w = match c.es[i].v["pts"].as_array().map(|p| {
+        let g = |k: usize| p.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        ((g(0), g(1)), (g(3), g(4)))
+    }) {
+        Some((a, b)) if how == "elbow" => {
+            let mut kept: Vec<(f64, f64)> = Vec::new();
+            for k in 0..w.len() {
+                let p = kept.last().copied().unwrap_or(a);
+                let n = w.get(k + 1).copied().unwrap_or(b);
+                let q = w[k];
+                if ((q.0 - p.0) * (n.1 - q.1) - (q.1 - p.1) * (n.0 - q.0)).abs() > 1e-6 {
+                    kept.push(q);
+                }
+            }
+            kept
+        }
+        _ => w,
+    };
     let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
         .as_array()
         .map(|w| {

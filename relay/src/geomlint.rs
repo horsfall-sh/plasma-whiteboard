@@ -220,7 +220,8 @@ pub fn pair_lints(ar: &[Arrow]) -> Vec<Value> {
 fn facing_heads(ar: &[Arrow]) -> Vec<Value> {
     let mut out = Vec::new();
     // (arrow index, tip, unit direction into the tip) for every drawn head
-    let mut tips: Vec<(usize, (f64, f64), (f64, f64))> = Vec::new();
+    type Tip = (usize, (f64, f64), (f64, f64));
+    let mut tips: Vec<Tip> = Vec::new();
     for (i, a) in ar.iter().enumerate() {
         let n = a.route.len();
         if n < 2 {

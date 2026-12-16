@@ -711,11 +711,27 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     let mut runs: Vec<Vec<(f64, f64)>> = lane_runs.iter().map(|(_, r)| r.clone()).collect();
     wb_page::lanes::separate(&mut runs, &gaps, &boxes);
     for ((i, _), run) in lane_runs.iter().zip(runs) {
-        let w: Vec<Value> = run[1..run.len() - 1]
+        // a bend that lies on the line between its neighbours is no bend: a run that
+        // levelled out to a straight line keeps no waypoints
+        let mut kept: Vec<(f64, f64)> = vec![run[0]];
+        for k in 1..run.len() - 1 {
+            let (p, q, n) = (*kept.last().unwrap(), run[k], run[k + 1]);
+            let cross = (q.0 - p.0) * (n.1 - q.1) - (q.1 - p.1) * (n.0 - q.0);
+            if cross.abs() > 1e-6 {
+                kept.push(q);
+            }
+        }
+        let w: Vec<Value> = kept[1..]
             .iter()
             .map(|&(x, y)| json!([r(x), r(y)]))
             .collect();
-        frames[*i]["sh"]["w"] = Value::Array(w);
+        if w.is_empty() {
+            if let Some(sh) = frames[*i]["sh"].as_object_mut() {
+                sh.remove("w");
+            }
+        } else {
+            frames[*i]["sh"]["w"] = Value::Array(w);
+        }
     }
     debug_assert!(frames.len() <= MAX_ITEMS);
     Ok(Laid {
