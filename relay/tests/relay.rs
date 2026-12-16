@@ -3426,6 +3426,52 @@ mod bridge_tests {
         s.stop().await;
     }
 
+    #[tokio::test]
+    async fn history_says_who_for_page_and_claude_and_survives_a_restart() {
+        let root = store_dir("whohist");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("whohist"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (made, _) = tool(&mut b, "wb_create", json!({"name":"wh"})).await;
+        let link = made
+            .split_whitespace()
+            .find(|w| w.contains("/b/"))
+            .map(|w| w.trim_matches(|c: char| ",.;()".contains(c)).to_string())
+            .expect("wb_create returns the link");
+        let edit = link.rsplit('/').next().unwrap().to_string();
+        tool(&mut b, "wb_diagram", draw()).await;
+        // a person draws on the page, then Claude changes the board again
+        let (mut page, _, _) = Client::join(&s.addr, &edit, None).await;
+        page.draw("by-hand").await;
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        let who = |t: &str| -> Vec<String> {
+            let h: Value = serde_json::from_str(t).unwrap();
+            h["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["who"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (t, bad) = tool(&mut b, "wb_history", json!({})).await;
+        assert!(!bad, "{t}");
+        let before = who(&t);
+        assert!(before.iter().any(|w| w == "claude"), "{t}");
+        assert!(before.iter().any(|w| w == "page"), "{t}");
+        // S4: the history is on disk, so a new bridge on the same data folder lists it again
+        drop(b);
+        let mut b2 = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b2, "wb_history", json!({"board":"wh"})).await;
+        assert!(!bad, "{t}");
+        assert_eq!(who(&t), before, "{t}");
+        s.stop().await;
+    }
+
     /// POST a JSON body to the page's history route the way a browser tab on the board does.
     async fn page_history(addr: &str, origin: Option<&str>, body: Value) -> (u16, Value) {
         let body = body.to_string();

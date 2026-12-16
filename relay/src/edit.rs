@@ -1618,12 +1618,24 @@ pub fn plan(
             .map(|(f, _)| reported(&json!({"id":f["id"],"sh":f["sh"]})).to_string())
             .collect()
     };
-    let (added, changed) = (refs_of(true), refs_of(false));
-    let gone: Vec<&str> =
+    let (mut added, mut changed) = (refs_of(true), refs_of(false));
+    let mut gone: Vec<&str> =
         c.es.iter()
             .filter(|e| e.dead && e.orig.is_some())
             .map(|e| reported(&e.v))
             .collect();
+    if undoing {
+        // an undo puts back the item an edit replaced: its reference was taken away and given
+        // back in one call, which is a change, not an add and a remove (feedback 40)
+        let both: Vec<String> = added
+            .iter()
+            .filter(|a| gone.contains(&a.as_str()))
+            .cloned()
+            .collect();
+        added.retain(|a| !both.contains(a));
+        gone.retain(|g| !both.iter().any(|b| b == g));
+        changed.extend(both);
+    }
     let said = json!({"added":added,"changed":changed,"removed":gone});
     Ok(Plan {
         undo,
@@ -2683,6 +2695,42 @@ mod tests {
             .err()
             .expect("refused");
         assert!(e.contains("more than a layout takes"), "{e}");
+    }
+
+    #[test]
+    fn an_undo_never_lists_one_id_as_both_added_and_removed() {
+        let mut b = Board::new();
+        b.go(json!([{"op":"add_shape","name":"a","x":0.3,"y":0.3}]))
+            .unwrap();
+        let id = b.id("a");
+        let p = plan(
+            &b.0,
+            &json!([{"op":"move","id":id,"dx":0.1}]),
+            "m",
+            &Last::default(),
+            true,
+        )
+        .unwrap();
+        let last = p.last.clone();
+        b.0.retain(|it| !p.undo.contains(&it.id));
+        b.0.extend(p.frames.iter().map(|f| Item {
+            id: f["id"].as_str().unwrap().into(),
+            json: f.to_string(),
+        }));
+        let q = plan(&b.0, &json!([{"op":"undo"}]), "m", &last, true).unwrap();
+        let list = |k: &str| -> Vec<String> {
+            q.said[k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let (added, removed) = (list("added"), list("removed"));
+        assert!(
+            added.iter().all(|a| !removed.contains(a)),
+            "{added:?} {removed:?}"
+        );
     }
 
     #[test]
