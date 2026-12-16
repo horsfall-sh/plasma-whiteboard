@@ -1515,7 +1515,11 @@ impl Room {
         };
         let label_box: serde_json::Map<String, serde_json::Value> = mine
             .iter()
-            .filter_map(|i| boxes.get(i.as_str()).map(|b| (i.clone(), serde_json::json!(b))))
+            .filter_map(|i| {
+                boxes
+                    .get(i.as_str())
+                    .map(|b| (i.clone(), serde_json::json!(b)))
+            })
             .collect();
         if !label_box.is_empty() {
             said["label_box"] = serde_json::Value::Object(label_box);

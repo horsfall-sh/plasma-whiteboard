@@ -2674,7 +2674,10 @@ mod bridge_tests {
         tool(&mut b, "wb_create", json!({"name":"other"})).await;
         tool(&mut b, "wb_open", json!({"name":"lb"})).await;
         let (t, _) = tool(&mut b, "wb_boards", json!({})).await;
-        assert!(t.contains("lb (open)") && !t.contains("other (open)"), "{t}");
+        assert!(
+            t.contains("lb (open)") && !t.contains("other (open)"),
+            "{t}"
+        );
         let (t, bad) = tool(
             &mut b,
             "wb_edit",
@@ -2701,7 +2704,10 @@ mod bridge_tests {
         )
         .await;
         let v: Value = serde_json::from_str(&t).unwrap();
-        assert!(v["label_box"].as_object().is_some_and(|m| !m.is_empty()), "{t}");
+        assert!(
+            v["label_box"].as_object().is_some_and(|m| !m.is_empty()),
+            "{t}"
+        );
     }
 
     /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
