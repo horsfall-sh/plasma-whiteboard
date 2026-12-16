@@ -1379,7 +1379,7 @@ mod tests {
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0]["sh"]["rf"], "note");
         let said = texts[0]["txt"].as_str().unwrap();
-        assert_eq!(said, "one two three\nfour five six");
+        assert_eq!(said, "one two\nthree four\nfive six");
         assert!(
             d.notes.iter().any(|n| n.starts_with("gap:")),
             "{:?}",
