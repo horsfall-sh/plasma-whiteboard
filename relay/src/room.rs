@@ -1314,7 +1314,12 @@ impl Room {
 
     /// Why new diagram names cannot be used: an edge name that a shape or item already has, or
     /// a node name that an arrow already goes by. A name must point at one thing.
-    pub fn name_clash(&self, nodes: &[String], edges: &[serde_json::Value]) -> Option<String> {
+    pub fn name_clash(
+        &self,
+        nodes: &[String],
+        edges: &[serde_json::Value],
+        texts: &[&str],
+    ) -> Option<String> {
         let st = self.st.lock().unwrap();
         let live: Vec<(String, serde_json::Value)> = st
             .strokes
@@ -1334,6 +1339,12 @@ impl Room {
                 if let Some(n) = nodes.iter().find(|n| *n == rf) {
                     return Some(format!("node name {n}: an arrow already has that name"));
                 }
+            }
+            if sh["k"] == "text" && nodes.iter().any(|n| n == rf) {
+                return Some(format!("node name {rf}: a text already has that name"));
+            }
+            if let Some(n) = texts.iter().find(|n| sh["n"] == **n) {
+                return Some(format!("node name {n}: a shape already has that name"));
             }
         }
         None

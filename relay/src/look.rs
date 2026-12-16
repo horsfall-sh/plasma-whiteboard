@@ -39,6 +39,15 @@ pub const PALETTE: &[(&str, &str)] = &[
     ("safe-blue", "#0072b2"),
     ("safe-vermillion", "#d55e00"),
     ("safe-purple", "#cc79a7"),
+    // and a quarter-strength tint of each, for fills
+    ("light-safe-black", "#d9d9d9"),
+    ("light-safe-orange", "#fae8bf"),
+    ("light-safe-sky", "#d5ecf9"),
+    ("light-safe-green", "#bfe7dc"),
+    ("light-safe-yellow", "#fbf8c6"),
+    ("light-safe-blue", "#bfdcec"),
+    ("light-safe-vermillion", "#f5d7bf"),
+    ("light-safe-purple", "#f2dde9"),
 ];
 
 /// A colour by name (`blue`, `light-blue`, `blue-light`, `gray`) or `#rrggbb` / `#rgb`, as
@@ -279,14 +288,14 @@ pub fn style_errors(o: &Value) -> Vec<String> {
     out
 }
 
-/// `emphasis: true` on a node or edge marks the main path: a thick stroke in the accent colour,
-/// which reads as text too (over 4.5:1 on the board). A `stroke` or `stroke_width` of its own wins.
+/// `emphasis: true` on a node or edge marks the main path by colour, never by width (a heavy
+/// line is a class of its own in a legend): an accent stroke, and on a node a light fill of it.
+/// A `stroke` or `fill` of its own wins.
 pub fn emphasise(o: &Value, st: &mut Map<String, Value>) -> Result<(), String> {
     match o.get("emphasis") {
         None | Some(Value::Null) => {}
         Some(v) if truth(v, "emphasis")? => {
             st.entry("stroke").or_insert_with(|| json!("safe-blue"));
-            st.entry("stroke_width").or_insert_with(|| json!("thick"));
         }
         Some(_) => {}
     }
@@ -685,8 +694,8 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
 /// that reads on the result as the item's `tc`. Evaluated once, here, like any text colour; a
 /// `text_color` in the same style wins, and one set later wins until the next fill change.
 /// No fill clears the stored colour, as the label then sits on the plain board. An arrow's
-/// label is written in its stroke colour: after a `stroke`, `tc` is that colour darkened until
-/// it reads on the board (WCAG 4.5:1), or cleared when the stroke already does.
+/// label is written in ink: after a `stroke` of another colour, `tc` is ink, so that the stroke
+/// colours the line and the words stay easy to read.
 pub fn contrast(v: &mut Value, st: &Map<String, Value>) {
     if st.contains_key("text_color") {
         return;
@@ -699,9 +708,7 @@ pub fn contrast(v: &mut Value, st: &Map<String, Value>) {
                 .and_then(Value::as_str)
                 .unwrap_or(INK)
                 .to_string();
-            let tc = wb_page::colour::arrow_label_colour(&c)
-                .filter(|d| *d != c)
-                .map(|d| json!(d));
+            let tc = (c != INK).then(|| json!(INK));
             set_or_clear(sh_of(v), "tc", tc);
         }
         return;

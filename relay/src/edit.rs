@@ -715,6 +715,37 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 Some(Value::Object(m)) => m.get("n").and_then(Value::as_str).unwrap_or(""),
                 v => v.and_then(Value::as_str).unwrap_or(""),
             };
+            let point = |k: &str| -> Result<Option<(f64, f64)>, String> {
+                let Some(m) = o.get(k).and_then(Value::as_object) else {
+                    return Ok(None);
+                };
+                if !m.contains_key("x") && !m.contains_key("y") {
+                    return Ok(None);
+                }
+                if m.keys().any(|k| k != "x" && k != "y") {
+                    return Err(format!("{k}: a free end takes x and y only"));
+                }
+                Ok(Some((need(&o[k], "x")?, need(&o[k], "y")?)))
+            };
+            match (point("from")?, point("to")?) {
+                (None, None) => {}
+                (Some((x0, y0)), Some((x1, y1))) => {
+                    let ends = ["from_side", "from_t", "to_side", "to_t"];
+                    if ends.iter().any(|k| o.get(*k).is_some()) {
+                        return Err("a free line takes no side or t".into());
+                    }
+                    let heads = heads_of(o)?.unwrap_or("none");
+                    let mut sh = json!({"k":"line","h":heads});
+                    if let Some(t) = label_of(o)? {
+                        sh["l"] = json!(t);
+                    }
+                    let i = c.add(json!({"c":INK,"w":LINE_W,
+                        "pts":[r(x0),r(y0),0.5,r(x1),r(y1),0.5],"sh":sh}));
+                    style_item(c, i, o)?;
+                    return Ok(());
+                }
+                _ => return Err("a free line takes {x, y} at both ends".into()),
+            }
             let from = c.shape(name("from"))?;
             let to = c.shape(name("to"))?;
             let (a, b) = (c.es[from].v.clone(), c.es[to].v.clone());
@@ -2922,7 +2953,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_contrast_darkens_an_arrows_label_colour_from_its_stroke_and_the_setting_turns_it_off() {
+    fn auto_contrast_writes_a_coloured_arrows_label_in_ink_and_the_setting_turns_it_off() {
         let line = |auto: bool, stroke: &str| {
             let ops = json!([
                 {"op":"add_shape","name":"a","x":0.05,"y":0.4,"w":0.15,"h":0.08},
@@ -2935,16 +2966,10 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        // a pale amber stroke does not read on white: the label gets a darker one of its hue
-        let l = line(true, "#fbbf24");
-        let tc = l["sh"]["tc"].as_str().expect("a label colour");
-        assert_ne!(tc, "#fbbf24");
-        assert_eq!(
-            Some(tc.to_string()),
-            wb_page::colour::arrow_label_colour("#fbbf24")
-        );
-        // a stroke that already reads keeps the label on it (no colour stored)
-        assert!(line(true, "#1f2937")["sh"].get("tc").is_none());
+        // the stroke colours the line; the label is written in ink
+        assert_eq!(line(true, "#fbbf24")["sh"]["tc"], INK);
+        // an ink stroke needs no colour of its own
+        assert!(line(true, INK)["sh"].get("tc").is_none());
         // with auto-contrast off nothing is stored
         assert!(line(false, "#fbbf24")["sh"].get("tc").is_none());
         // a text_color given with the stroke wins

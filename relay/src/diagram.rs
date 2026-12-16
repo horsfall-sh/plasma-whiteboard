@@ -34,6 +34,25 @@ const FRAME_TITLE: f64 = 0.04;
 const INK: &str = look::INK;
 const LINE_W: f64 = look::LINE_W;
 
+/// Breaks each line between words so none is longer than `per_line`; a longer word stays whole.
+fn wrap(text: &str, per_line: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut cur = String::new();
+        for word in line.split_whitespace() {
+            if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > per_line {
+                out.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+        out.push(cur);
+    }
+    out.join("\n")
+}
+
 struct Node {
     name: String,
     text: String,
@@ -518,6 +537,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         };
         let mut style = look::requested(n)?;
         look::emphasise(n, &mut style)?;
+        if kind != "text"
+            && n.get("emphasis") == Some(&json!(true))
+            && style.get("stroke") == Some(&json!("safe-blue"))
+        {
+            style
+                .entry("fill")
+                .or_insert_with(|| json!("light-safe-blue"));
+        }
         let group = match s(n, "group") {
             None => None,
             Some(g) if valid_id(g) => Some(g.to_string()),
@@ -565,6 +592,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                 ));
             }
             None => w,
+        };
+        // a text node with a width of its own wraps at it
+        let (text, h) = if kind == "text" && pw.is_some() {
+            let text = wrap(&text, (w / CHAR_W).floor() as usize);
+            let rows = text.lines().count().max(1) as f64;
+            (text, (rows * LINE_H * 1.1 + pad * 1.4).max(MIN_H))
+        } else {
+            (text, h)
         };
         let h = match ph {
             Some(v) if (0.02..=1.6875).contains(&v) => v,
@@ -995,15 +1030,22 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
         }
     }
-    for nd in &nodes {
+    for (at_node, nd) in nodes.iter().enumerate() {
         if nd.kind == "text" && nd.text.is_empty() {
-            return Err(format!("node {}: a text node needs some text", nd.name));
+            if edges.iter().any(|e| e.a == at_node || e.b == at_node) {
+                return Err(format!(
+                    "node {}: an arrow needs some text to end on",
+                    nd.name
+                ));
+            }
+            frame_notes.push(format!("{}: empty text, nothing drawn", nd.name));
+            continue;
         }
         if nd.kind == "text" {
             // a free text: no outline, ink text; it takes part in the layout like a shape
             let i = id();
             let mut f = json!({"t":"s","id":i,"c":INK,"w":0.02,"txt":nd.text,
-                "sh":{"k":"text","rf":i},"pts":[r(nd.x),r(nd.y),0.5]});
+                "sh":{"k":"text","rf":nd.name},"pts":[r(nd.x),r(nd.y),0.5]});
             look::apply(&mut f, &nd.style)?;
             frames.push(f);
             continue;
@@ -1327,6 +1369,28 @@ fn place_labels(frames: &mut [Value], wanted: &[(usize, &str, (f64, f64))]) -> V
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_text_node_keeps_its_name_wraps_at_its_width_and_may_be_empty() {
+        let v = json!({"nodes":[
+            {"name":"note","shape":"text","text":"one two three four five six","w":0.1},
+            {"name":"gap","shape":"text","text":""},
+            {"name":"b"}]});
+        let d = layout(&v, "t", true).unwrap();
+        let texts: Vec<&Value> = d.frames.iter().filter(|f| f["sh"]["k"] == "text").collect();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0]["sh"]["rf"], "note");
+        let said = texts[0]["txt"].as_str().unwrap();
+        assert_eq!(said, "one two three\nfour five six");
+        assert!(
+            d.notes.iter().any(|n| n.starts_with("gap:")),
+            "{:?}",
+            d.notes
+        );
+        let v = json!({"nodes":[{"name":"a","shape":"text","text":" "},{"name":"b"}],
+            "edges":[{"from":"a","to":"b"}]});
+        assert!(layout(&v, "t", true).is_err());
+    }
+
+    #[test]
     fn a_blank_text_is_no_label() {
         let v = json!({"nodes":[{"name":"a","text":" "},{"name":"b"}],
             "edges":[{"from":"a","to":"b","label":" "}]});
@@ -1439,15 +1503,17 @@ mod tests {
         );
         let (a, b, c) = (shape(&f, "a"), shape(&f, "b"), shape(&f, "c"));
         assert_eq!(a["c"], "#0072b2");
-        assert_eq!(a["w"], 0.006);
+        assert_eq!(a["w"], LINE_W);
+        assert_eq!(a["sh"]["fc"], "#bfdcec");
+        assert!(c["sh"].get("fc").is_none());
         assert_eq!(b["c"], INK);
         assert_eq!(b["w"], LINE_W);
         assert_eq!(c["c"], "#d55e00");
-        assert_eq!(c["w"], 0.006);
+        assert_eq!(c["w"], LINE_W);
         let lines: Vec<&Value> = f.iter().filter(|x| x["sh"]["k"] == "line").collect();
         assert_eq!(
             (&lines[0]["c"], &lines[0]["w"]),
-            (&json!("#0072b2"), &json!(0.006))
+            (&json!("#0072b2"), &lines[1]["w"])
         );
         assert_eq!(lines[1]["c"], INK);
         assert!(
