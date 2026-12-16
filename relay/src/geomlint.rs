@@ -494,7 +494,12 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             let step = if level { s1.1.abs() } else { s1.0.abs() };
             let mut jogged = false;
             // a heavy line shows a smaller step
-            let tol = if a.lw > JOG_TOL + 1.0 { 1.0 } else { JOG_TOL };
+            // under `JOG_TOL` by half a pixel, so that a step of 2 px is one
+            let tol = if a.lw > JOG_TOL + 1.0 {
+                1.0
+            } else {
+                JOG_TOL - 0.5
+            };
             if (level || plumb) && step > tol {
                 let fix = jog_fix(a, scene, level).or_else(|| {
                     (step > NEAR_STEP && !shares_a_side(a, ar))
@@ -753,6 +758,88 @@ mod tests {
 
     fn has(f: &[Value], kind: &str) -> bool {
         f.iter().any(|x| x["lint"] == kind)
+    }
+
+    fn count(f: &[Value], kind: &str) -> usize {
+        f.iter().filter(|x| x["lint"] == kind).count()
+    }
+
+    #[test]
+    fn a_label_on_the_stroke_of_a_frames_border_is_found() {
+        // the label's top, `down` px under the frame's top edge at y = 100 px
+        let at = |down: f64| {
+            let frame = boxi("g", "frame", [0.2, 0.1, 0.8, 0.5]);
+            let mut a = free("p", 0.003, [0.35, 0.3, 0.65, 0.3], Some("sends"));
+            let top = |a: &Value| {
+                let its: Vec<_> = [a]
+                    .into_iter()
+                    .filter_map(wb_page::model::Item::from_value)
+                    .collect();
+                let scene = wb_page::route::Scene::build(its.iter(), |_| false);
+                let mut m = wb_page::label::approx_width;
+                wb_page::shape::label_of(&its[0], &scene, 1000.0, &mut m)
+                    .expect("a label")
+                    .bounds[1]
+            };
+            let by = (100.0 + down - top(&a)) / 1000.0;
+            a["sh"]["lx"] = json!(0.0);
+            a["sh"]["ly"] = json!(by);
+            lint(&[frame, a], 50)
+        };
+        assert_eq!(count(&at(0.5), "label_overlap"), 1, "{:?}", at(0.5));
+        assert_eq!(count(&at(12.0), "label_overlap"), 0, "{:?}", at(12.0));
+    }
+
+    #[test]
+    fn a_label_drawn_wider_than_its_box_is_found() {
+        let with = |text: &str| {
+            let mut b = boxi("a", "rect", [0.1, 0.1, 0.22, 0.16]);
+            b["sh"]["l"] = json!(text);
+            lint(&[b], 50)
+        };
+        let wide = with("WWWWWWWWWWW");
+        assert_eq!(count(&wide, "label_overflow"), 1, "{wide:?}");
+        let fits = with("web servers");
+        assert_eq!(count(&fits, "label_overflow"), 0, "{fits:?}");
+    }
+
+    #[test]
+    fn a_step_of_two_pixels_on_an_elbow_is_found_on_each_arrow() {
+        let with = |dy: f64| {
+            let elbow = |id: &str, y: f64| {
+                let mut a = free(id, 0.003, [0.1, y, 0.5, y + dy], None);
+                a["sh"]["rt"] = json!("elbow");
+                a
+            };
+            let f = lint(&[elbow("p", 0.2), elbow("q", 0.4)], 50);
+            count(&f, "near_level") + count(&f, "jog")
+        };
+        assert_eq!(with(0.002), 2);
+        assert_eq!(with(0.0), 0);
+    }
+
+    #[test]
+    fn an_arrow_through_a_frame_that_holds_neither_end_is_found() {
+        let with = |y: f64| {
+            let frame = boxi("g", "frame", [0.3, 0.1, 0.5, 0.3]);
+            lint(&[frame, free("p", 0.003, [0.1, y, 0.8, y], None)], 50)
+        };
+        assert_eq!(
+            count(&with(0.2), "arrow_crosses_frame"),
+            1,
+            "{:?}",
+            with(0.2)
+        );
+        assert_eq!(count(&with(0.4), "arrow_crosses_frame"), 0);
+        // an end inside the frame: the arrow belongs to it
+        let into = lint(
+            &[
+                boxi("g", "frame", [0.3, 0.1, 0.5, 0.3]),
+                free("p", 0.003, [0.1, 0.2, 0.4, 0.2], None),
+            ],
+            50,
+        );
+        assert_eq!(count(&into, "arrow_crosses_frame"), 0, "{into:?}");
     }
 
     #[test]

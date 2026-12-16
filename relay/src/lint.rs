@@ -10,6 +10,7 @@
 //! - `text_small`: a label shrunk under a readable size.
 //!   `label_overlap` also counts free text, frame titles and shapes' own text.
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
+//! - `arrow_crosses_frame`: an arrow's route passes through a frame that holds neither end.
 //! - `parallel_segments`: two arrows that run side by side closer than a lane gap for a good
 //!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
 //!   `run` its length and `gap` the distance, in board px at 1000 px wide).
@@ -245,6 +246,49 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out
 }
 
+/// The width of `s` in em as a real sans draws it, by class of glyph. Labels are laid out at
+/// 0.55 em a character, which capitals, `m`, `W` and CJK exceed.
+fn drawn_em(s: &str) -> f64 {
+    s.chars()
+        .map(|c| match c {
+            'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.26,
+            ' ' | 'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | 'I' | '/' => 0.34,
+            'M' | 'W' | '@' | '%' => 0.9,
+            'm' | 'w' => 0.82,
+            'A'..='Z' => 0.68,
+            c if c >= '\u{2e80}' => 1.0,
+            _ => 0.56,
+        })
+        .sum()
+}
+
+/// Whether a box's label, its lines at `size` px as drawn, is wider than the box itself.
+fn wider_than_shape(it: &Item, p: &wb_page::label::Placed) -> bool {
+    let Some(Shape::Box { .. }) = &it.sh else {
+        return false;
+    };
+    let Some(b) = wb_page::shape::norm_box(&it.pts) else {
+        return false;
+    };
+    let width = (b[2] - b[0]) * BW;
+    let bold = if it.st.b { 1.06 } else { 1.0 };
+    p.lines
+        .iter()
+        .any(|l| drawn_em(&l.0) * p.size * bold > width + 1.0)
+}
+
+/// Whether a route goes through a frame that holds neither of its ends.
+fn passes_through(route: &[(f64, f64)], b: [f64; 4]) -> bool {
+    let holds = |p: &(f64, f64)| {
+        p.0 >= b[0] - 2.0 && p.0 <= b[2] + 2.0 && p.1 >= b[1] - 2.0 && p.1 <= b[3] + 2.0
+    };
+    let (Some(first), Some(last)) = (route.first(), route.last()) else {
+        return false;
+    };
+    let r = [b[0] + 4.0, b[1] + 4.0, b[2] - 4.0, b[3] - 4.0];
+    !holds(first) && !holds(last) && route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r))
+}
+
 /// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
 /// printed has no use for it, so a board reports it only when asked).
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
@@ -259,7 +303,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     // the text an arrow's label must not sit on: free text, frame titles, shapes' own labels;
     // and every frame's outline, named or not
     let mut texts: Vec<([f64; 4], String, String)> = Vec::new();
-    let mut outlines: Vec<([f64; 4], String)> = Vec::new();
+    let mut outlines: Vec<([f64; 4], String, f64)> = Vec::new();
     for it in &its {
         let id = named(it);
         if let Some(t) = &it.txt {
@@ -273,7 +317,8 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         let frame = *kind == BoxKind::Frame;
         if frame {
             if let Some(b) = wb_page::shape::norm_box(&it.pts) {
-                outlines.push((b.map(|v| v * BW), name.clone()));
+                // half the stroke: the border is that much wider than the outline
+                outlines.push((b.map(|v| v * BW), name.clone(), it.w * BW / 2.0));
             }
         }
         if let Some(t) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
@@ -288,9 +333,9 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
             if p.cut {
                 out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
             }
-            if p.over {
+            if p.over || wider_than_shape(it, &p) {
                 out.push(json!({"lint":"label_overflow","id":id,"label":it.st.l,
-                    "fix":"a word is wider than the room: shorten it, widen the shape, or lower label_max_width's pressure"}));
+                    "fix":"the text is wider than its shape: shorten it, widen the shape, or lower label_max_width's pressure"}));
             }
             let mut on = p.overlaps.clone();
             if matches!(sh, Shape::Line { .. }) {
@@ -301,10 +346,14 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                         on.push(what.clone());
                     }
                 }
-                for (r, name) in &outlines {
-                    let inside = b[0] >= r[0] && b[1] >= r[1] && b[2] <= r[2] && b[3] <= r[3];
+                for (r, name, half) in &outlines {
+                    let grown = [r[0] - half, r[1] - half, r[2] + half, r[3] + half];
+                    let inside = b[0] >= r[0] + half
+                        && b[1] >= r[1] + half
+                        && b[2] <= r[2] - half
+                        && b[3] <= r[3] - half;
                     let what = format!("frame border {name}");
-                    if meets(r) && !inside && !on.contains(&what) {
+                    if meets(&grown) && !inside && !on.contains(&what) {
                         on.push(what);
                     }
                 }
@@ -334,7 +383,13 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                 let route = s.route(BW);
                 let own = s.attached();
                 for (name, nd) in &scene.nodes {
-                    if nd.kind == BoxKind::Frame || own.contains(&Some(name.as_str())) {
+                    if own.contains(&Some(name.as_str())) {
+                        continue;
+                    }
+                    if nd.kind == BoxKind::Frame {
+                        if passes_through(&route, nd.bb.map(|v| v * BW)) {
+                            out.push(json!({"lint":"arrow_crosses_frame","id":id,"frame":name}));
+                        }
                         continue;
                     }
                     // shrunk a hair, so grazing the outline is not crossing the shape
