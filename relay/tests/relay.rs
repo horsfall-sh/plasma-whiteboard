@@ -3252,10 +3252,12 @@ mod bridge_tests {
             serde_json::from_slice(&std::fs::read(root.join("relay.json")).unwrap()).unwrap();
         assert_eq!(info["port"].as_u64(), Some(relay.port as u64));
         let pid = info["pid"].as_u64().unwrap();
-        std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status()
-            .unwrap();
+        // SIGTERM in-process: the CI image has no `kill` binary, and the test owns no Child.
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let rc = unsafe { kill(pid as i32, 15) };
+        assert_eq!(rc, 0, "SIGTERM to the relay failed");
         for _ in 0..50 {
             if !relay.proves_itself().await {
                 break;
