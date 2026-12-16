@@ -44,6 +44,7 @@ fn config(db: &str) -> Config {
         catch_up_min: wb_relay::CATCH_UP_MIN,
         catch_up_rate: wb_relay::CATCH_UP_RATE,
         local_key: None,
+        data_dir: None,
         idle_exit: None,
     }
 }
@@ -1760,6 +1761,7 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
         catch_up_min: Duration::from_secs(2),
         catch_up_rate: 1 << 40,
         local_key: None,
+        data_dir: None,
         idle_exit: None,
         ..config(&db)
     };
@@ -2420,6 +2422,7 @@ async fn local_relay_exits_when_idle_but_not_while_a_socket_is_open() {
     let db = temp_db("localidle");
     let s = start_with(Config {
         local_key: Some(RUN_KEY.into()),
+        data_dir: None,
         idle_exit: Some(Duration::from_secs(2)),
         ..config(&db)
     })
@@ -3361,7 +3364,12 @@ mod bridge_tests {
         let dirs = Dirs::prepare(&root).unwrap();
         let s = start_with(local_cfg(&temp_db("history"))).await;
         let mut b = bridge(&dirs, &s, "claude-test");
-        tool(&mut b, "wb_create", json!({"name":"h"})).await;
+        let (made, _) = tool(&mut b, "wb_create", json!({"name":"h"})).await;
+        let before_link = made
+            .split_whitespace()
+            .find(|w| w.contains("/b/"))
+            .map(|w| w.trim_matches(|c: char| ",.;()".contains(c)).to_string())
+            .expect("wb_create returns the link");
         tool(&mut b, "wb_diagram", draw()).await;
         let (t, bad) = tool(&mut b, "wb_snapshot", json!({"name":"v1"})).await;
         assert!(!bad, "{t}");
@@ -3399,7 +3407,9 @@ mod bridge_tests {
         assert!(t.contains("later"), "{t}");
         // restore v1: the old content comes back on top; what was newer is still in the history
         let (t, bad) = tool(&mut b, "wb_restore", json!({"id":"v1"})).await;
-        assert!(!bad && t.contains("NEW live link"), "{t}");
+        assert!(!bad && t.contains("SAME live link"), "{t}");
+        // S1: restored in place: the link is the one from before
+        assert!(t.contains(&before_link), "same link {before_link}: {t}");
         let (r, _) = tool(&mut b, "wb_read", json!({})).await;
         assert!(r.contains("Alpha") && !r.contains("later"), "{r}");
         let (t, _) = tool(&mut b, "wb_history", json!({})).await;
@@ -3413,6 +3423,169 @@ mod bridge_tests {
         let file: Value =
             serde_json::from_slice(&std::fs::read(root.join("boards/h.wb.json")).unwrap()).unwrap();
         assert_eq!(file["board"]["name"], "h");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn history_says_who_for_page_and_claude_and_survives_a_restart() {
+        let root = store_dir("whohist");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("whohist"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (made, _) = tool(&mut b, "wb_create", json!({"name":"wh"})).await;
+        let link = made
+            .split_whitespace()
+            .find(|w| w.contains("/b/"))
+            .map(|w| w.trim_matches(|c: char| ",.;()".contains(c)).to_string())
+            .expect("wb_create returns the link");
+        let edit = link.rsplit('/').next().unwrap().to_string();
+        tool(&mut b, "wb_diagram", draw()).await;
+        // a person draws on the page, then Claude changes the board again
+        let (mut page, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+        page.draw("by-hand").await;
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        let who = |t: &str| -> Vec<String> {
+            let h: Value = serde_json::from_str(t).unwrap();
+            h["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["who"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (t, bad) = tool(&mut b, "wb_history", json!({})).await;
+        assert!(!bad, "{t}");
+        let before = who(&t);
+        assert!(before.iter().any(|w| w == "claude"), "{t}");
+        assert!(before.iter().any(|w| w == "page"), "{t}");
+        // S4: the history is on disk, so a new bridge on the same data folder lists it again
+        drop(b);
+        let mut b2 = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b2, "wb_history", json!({"board":"wh"})).await;
+        assert!(!bad, "{t}");
+        assert_eq!(who(&t), before, "{t}");
+        s.stop().await;
+    }
+
+    /// POST a JSON body to the page's history route the way a browser tab on the board does.
+    async fn page_history(addr: &str, origin: Option<&str>, body: Value) -> (u16, Value) {
+        let body = body.to_string();
+        let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /api/history HTTP/1.1\r\nHost: {addr}\r\n{origin}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        send_tolerant(&mut c, req.as_bytes()).await;
+        let mut buf = Vec::new();
+        read_tolerant(&mut c, &mut buf).await;
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(rest).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_page_keeps_and_restores_snapshots_through_the_history_route() {
+        let root = store_dir("pagehist");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let cfg = Config {
+            data_dir: Some(root.clone()),
+            ..local_cfg(&temp_db("pagehist"))
+        };
+        let s = start_with(cfg).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (made, _) = tool(&mut b, "wb_create", json!({"name":"ph"})).await;
+        let link = made
+            .split_whitespace()
+            .find(|w| w.contains("/b/"))
+            .map(|w| w.trim_matches(|c: char| ",.;()".contains(c)).to_string())
+            .expect("wb_create returns the link");
+        let edit = link.rsplit('/').next().unwrap().to_string();
+        tool(&mut b, "wb_diagram", draw()).await;
+        // a named snapshot made in the page lands in the history the agent reads
+        let (st, r) = page_history(
+            &s.addr,
+            None,
+            json!({"edit":edit,"op":"take","name":"from-page"}),
+        )
+        .await;
+        assert!(st == 200 && r["ok"] == true, "{st} {r}");
+        let (st, r) = page_history(
+            &s.addr,
+            None,
+            json!({"edit":edit,"op":"take","name":"from-page"}),
+        )
+        .await;
+        assert!(st == 200 && r["ok"] == false, "a name is used once: {r}");
+        let (st, r) = page_history(
+            &s.addr,
+            None,
+            json!({"edit":edit,"op":"take","name":"../x"}),
+        )
+        .await;
+        assert!(st == 200 && r["ok"] == false, "a bad name is refused: {r}");
+        let (t, _) = tool(&mut b, "wb_history", json!({})).await;
+        let h: Value = serde_json::from_str(&t).unwrap();
+        assert!(
+            h["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "from-page" && m["who"] == "page"),
+            "{t}"
+        );
+        // the panel lists it too
+        let (_, r) = page_history(&s.addr, None, json!({"edit":edit,"op":"list"})).await;
+        let ids: Vec<&Value> = r["snapshots"].as_array().unwrap().iter().collect();
+        assert!(ids.iter().any(|m| m["name"] == "from-page"), "{r}");
+        // the agent changes the board; the page restores the named version in place
+        tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.3,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        let (_, r) = page_history(
+            &s.addr,
+            None,
+            json!({"edit":edit,"op":"diff","from":"from-page","to":"from-page"}),
+        )
+        .await;
+        assert_eq!(r["diff"]["counts"]["added"], 0, "{r}");
+        let (st, r) = page_history(
+            &s.addr,
+            None,
+            json!({"edit":edit,"op":"restore","id":"from-page"}),
+        )
+        .await;
+        assert!(st == 200 && r["ok"] == true, "{st} {r}");
+        let (rd, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(rd.contains("Alpha") && !rd.contains("later"), "{rd}");
+        // the board kept its key: the same edit link still opens it
+        let (_, r) = page_history(&s.addr, None, json!({"edit":edit,"op":"list"})).await;
+        assert!(
+            r["snapshots"].as_array().unwrap().iter().any(|m| m["what"]
+                .as_str()
+                .unwrap_or("")
+                .contains("before restoring")),
+            "the replaced version is kept: {r}"
+        );
+        // not an edit key, not a board, or a page from another site: nothing
+        let (st, _) = page_history(&s.addr, None, json!({"edit":"nope","op":"list"})).await;
+        assert_eq!(st, 404);
+        let (st, _) = page_history(
+            &s.addr,
+            Some("http://evil.example"),
+            json!({"edit":edit,"op":"list"}),
+        )
+        .await;
+        assert_eq!(st, 403);
         s.stop().await;
     }
 

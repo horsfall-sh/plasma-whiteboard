@@ -5220,6 +5220,18 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     let _ = card.remove_attribute("hidden");
 }
 
+/// A-270 S2: one history-panel row as text (see `history_view`); `boot.js` only shows it.
+#[wasm_bindgen]
+pub fn history_row(snapshot: &str, now: f64) -> String {
+    crate::history_view::row(snapshot, now as u64)
+}
+
+/// A-270 S2: a diff summary as one line of text.
+#[wasm_bindgen]
+pub fn history_diff(summary: &str) -> String {
+    crate::history_view::diff(summary)
+}
+
 /// The page's entry point, called by `boot.js` once the module is loaded.
 #[wasm_bindgen]
 pub fn start() {

@@ -301,6 +301,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reopened_history_lists_the_same_snapshots_and_numbers_on() {
+        let root = tmp();
+        let h = History::new(&root, "b");
+        h.take(&doc(&[("a", "[1]")]), "claude", "x", Some("kept"), 1)
+            .unwrap();
+        h.take(&doc(&[("a", "[2]")]), "page", "y", None, 2).unwrap();
+        let before: Vec<_> = h.list().iter().map(|m| (m.seq, m.who.clone())).collect();
+        let again = History::new(&root, "b");
+        let after: Vec<_> = again
+            .list()
+            .iter()
+            .map(|m| (m.seq, m.who.clone()))
+            .collect();
+        assert_eq!(before, after);
+        again
+            .take(&doc(&[("a", "[3]")]), "claude", "z", None, 3)
+            .unwrap();
+        assert_eq!(
+            again.list().last().unwrap().seq,
+            before.last().unwrap().0 + 1
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_diff_names_added_removed_and_changed_items() {
         let a = doc(&[("one", "[0]"), ("two", "[1]"), ("three", "[2]")]);
         let b = doc(&[("one", "[0]"), ("two", "[9]"), ("four", "[3]")]);

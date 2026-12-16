@@ -88,6 +88,9 @@ pub struct Config {
     pub local_key: Option<String>,
     /// A-265: in local mode, stop serving after this long with no request and no open socket.
     pub idle_exit: Option<Duration>,
+    /// A-270 S2: the local data folder (its `history/` is what the page's history panel reads).
+    /// `None` on a public relay, where the panel is off.
+    pub data_dir: Option<PathBuf>,
 }
 
 struct App {
@@ -101,6 +104,8 @@ struct App {
     sockets: AtomicUsize,
     started: std::time::Instant,
     assets: Vec<Asset>,
+    /// A-270 S2: the name a local bridge has signed each board in under (history is kept by name).
+    names: std::sync::Mutex<std::collections::HashMap<i64, String>>,
 }
 
 struct Asset {
@@ -607,6 +612,14 @@ async fn local_admit(
     let Ok(room) = app.rooms.load(&app.db, board).await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "not available");
     };
+    // A-270 S2: remember the name this board is kept under (its history folder). Only a valid
+    // board name is kept, so no path is ever built from anything else.
+    let name = get("name");
+    if local::valid_board_name(&name) {
+        if let Ok(mut m) = app.names.lock() {
+            m.insert(board, name);
+        }
+    }
     match room.agent_admit_direct(&secret, &label) {
         Ok(()) => json_ok(serde_json::json!({ "ok": true })),
         Err(_) => plain(StatusCode::BAD_REQUEST, "not available"),
@@ -684,6 +697,189 @@ async fn local_import(
             StatusCode::INTERNAL_SERVER_ERROR,
             "could not make the board",
         ),
+    }
+}
+
+/// A-270 S1: put a board back to a document's content, keeping its keys (an in-place restore).
+/// Body: `{"edit": <board edit key>, "doc": <board JSON>}`. Open tabs reconnect and see the old items.
+async fn local_replace(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = local_gate(&app, &headers, addr) {
+        return *r;
+    }
+    app.touch();
+    if app.db.is_full() {
+        return plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage is full; try again later",
+        );
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "not a board file");
+    };
+    let edit = v.get("edit").and_then(|x| x.as_str()).unwrap_or("");
+    let Some((board, Role::Edit)) = app.db.lookup(keys::hash(edit)).await else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    let data = match v.get("doc").map(store::from_json) {
+        Some(Ok(d)) => d,
+        Some(Err(why)) => {
+            return secure(
+                (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    why,
+                )
+                    .into_response(),
+            );
+        }
+        None => return plain(StatusCode::BAD_REQUEST, "not a board file"),
+    };
+    if replace_board(&app, board, data).await {
+        json_ok(serde_json::json!({ "ok": true }))
+    } else {
+        plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not replace the board",
+        )
+    }
+}
+
+/// Retire the live room first so none of its queued writes land on the new content, then let
+/// everything already queued finish before the swap.
+async fn replace_board(app: &Arc<App>, board: i64, data: db::Loaded) -> bool {
+    if let Ok(room) = app.rooms.load(&app.db, board).await {
+        room.retire();
+    }
+    app.rooms.evict(board).await;
+    app.db.flush().await;
+    app.db.replace(board, data).await
+}
+
+/// A-270 S2: the page's history panel. `POST /api/history`, body
+/// `{edit, op: "list"|"take"|"restore"|"diff", name?, id?, from?, to?}`. Needs the board's edit
+/// key and a local relay whose bridge has signed the board in under its name; a public relay
+/// answers 404. The history folder comes from that registered name only, never from the body.
+async fn api_history(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if foreign_origin(&headers) || !loopback_host(&headers) {
+        return plain(StatusCode::FORBIDDEN, "wrong origin");
+    }
+    app.touch();
+    let Some(root) = app.cfg.data_dir.clone() else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "not available");
+    };
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    let edit = text("edit").unwrap_or_default();
+    let Some((board, Role::Edit)) = app.db.lookup(keys::hash(&edit)).await else {
+        return plain(StatusCode::NOT_FOUND, "not available");
+    };
+    let name = app.names.lock().ok().and_then(|m| m.get(&board).cloned());
+    let Some(name) = name.filter(|n| local::valid_board_name(n)) else {
+        return plain(
+            StatusCode::NOT_FOUND,
+            "history is not available for this board",
+        );
+    };
+    let h = history::History::new(&root, &name);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let fail = |why: String| json_ok(serde_json::json!({ "ok": false, "error": why }));
+    // the id a person picked: a number as text, or a name
+    let which = |k: &str| {
+        v.get(k).map(|x| {
+            x.as_str()
+                .map(String::from)
+                .unwrap_or_else(|| x.to_string())
+        })
+    };
+    match text("op").as_deref() {
+        Some("list") => {
+            let rows: Vec<_> = h.list().iter().map(|m| m.to_json()).collect();
+            json_ok(serde_json::json!({ "ok": true, "snapshots": rows }))
+        }
+        Some("take") => {
+            let Some(n) = text("name").filter(|n| local::valid_board_name(n)) else {
+                return fail("a snapshot name: 1-40 letters, digits, - or _".into());
+            };
+            app.db.flush().await;
+            let Ok(l) = app.db.load(board).await else {
+                return plain(StatusCode::SERVICE_UNAVAILABLE, "not available");
+            };
+            match h.take(
+                &store::to_json(&l),
+                "page",
+                "named in the page",
+                Some(&n),
+                now,
+            ) {
+                Ok(Some(m)) => json_ok(serde_json::json!({ "ok": true, "snapshot": m.to_json() })),
+                Ok(None) => fail("nothing to keep".into()),
+                Err(e) => fail(e.to_string()),
+            }
+        }
+        Some("diff") => {
+            let (Some(a), Some(b)) = (which("from"), which("to")) else {
+                return fail("from and to: snapshot ids".into());
+            };
+            match (h.doc(&a), h.doc(&b)) {
+                (Ok((_, da)), Ok((_, db))) => {
+                    json_ok(serde_json::json!({ "ok": true, "diff": history::diff(&da, &db) }))
+                }
+                (Err(e), _) | (_, Err(e)) => fail(e),
+            }
+        }
+        Some("restore") => {
+            if app.db.is_full() {
+                return plain(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "storage is full; try again later",
+                );
+            }
+            let Some(id) = which("id") else {
+                return fail("id: a snapshot id or name".into());
+            };
+            let (meta, old) = match h.doc(&id) {
+                Ok(x) => x,
+                Err(e) => return fail(e),
+            };
+            // what is there now is kept first: a restore never destroys anything
+            app.db.flush().await;
+            if let Ok(l) = app.db.load(board).await {
+                let _ = h.take(
+                    &store::to_json(&l),
+                    "page",
+                    &format!("before restoring snapshot {}", meta.seq),
+                    None,
+                    now,
+                );
+            }
+            let mut doc = old;
+            if let Some(o) = doc.as_object_mut() {
+                o.remove("board");
+            }
+            let data = match store::from_json(&doc) {
+                Ok(d) => d,
+                Err(why) => return fail(why.to_string()),
+            };
+            if replace_board(&app, board, data).await {
+                json_ok(serde_json::json!({ "ok": true, "restored": meta.seq }))
+            } else {
+                plain(StatusCode::INTERNAL_SERVER_ERROR, "could not restore")
+            }
+        }
+        _ => fail("op: list, take, diff or restore".into()),
     }
 }
 
@@ -1267,6 +1463,7 @@ pub async fn serve(
         sockets: AtomicUsize::new(0),
         started: std::time::Instant::now(),
         assets: assets(),
+        names: Default::default(),
     });
     let jan = tokio::spawn(janitor(app.clone()));
 
@@ -1306,6 +1503,10 @@ pub async fn serve(
             "/mcp",
             post(mcp_post).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY_LOCAL)),
         )
+        .route(
+            "/api/history",
+            post(api_history).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/local/ping", get(local_ping))
         .route(
             "/local/admit",
@@ -1314,6 +1515,10 @@ pub async fn serve(
         .route(
             "/local/dump",
             post(local_dump).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/local/replace",
+            post(local_replace).layer(axum::extract::DefaultBodyLimit::max(store::MAX_DOC + 4096)),
         )
         .route(
             "/local/import",

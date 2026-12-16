@@ -1654,6 +1654,13 @@ impl Room {
         self.link.is_dead()
     }
 
+    /// A-270 S1: take this room out of use on purpose (its board is being replaced from a
+    /// document). Its connections are told to reconnect and its queued writes are skipped;
+    /// the next join reads the board again from storage, on the same link.
+    pub fn retire(&self) {
+        self.link.retire();
+    }
+
     pub fn conns(&self) -> usize {
         self.st.lock().unwrap().conns
     }

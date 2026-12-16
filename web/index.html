@@ -104,6 +104,17 @@
 </section>
 
 <button type="button" id="who" aria-expanded="false" aria-controls="whoPanel" title="People on this board"><span class="dot"></span><span id="whoText"></span></button>
+<button type="button" id="histBtn" aria-expanded="false" aria-controls="histPanel" title="Snapshots of this board: keep a named version, go back to an older one" hidden>History</button>
+<section id="histPanel" class="panel" aria-label="History" hidden>
+  <header>
+    <h2>History</h2>
+    <button type="button" class="close" id="histClose" aria-label="Close history">Close</button>
+  </header>
+  <label for="histName">Keep this version under a name</label>
+  <div class="row"><input id="histName" type="text" maxlength="40" spellcheck="false" autocomplete="off" placeholder="before-the-big-change"><button type="button" id="histTake">Snapshot</button></div>
+  <ul id="histList"></ul>
+  <p class="hint" id="histMsg" role="status"></p>
+</section>
 <button type="button" id="agentBtn" aria-expanded="false" aria-controls="agentPanel" title="Let a Claude work on this board (board owner only)" hidden>Agent access</button>
 <section id="agentPanel" class="panel" aria-label="Agent access" hidden>
   <header>

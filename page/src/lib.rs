@@ -13,6 +13,7 @@ pub mod colour;
 pub mod fx;
 pub mod geom;
 pub mod guides;
+pub mod history_view;
 pub mod hold;
 pub mod import;
 pub mod input;
