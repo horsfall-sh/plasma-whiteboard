@@ -313,6 +313,7 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
         catch_up_min: crate::CATCH_UP_MIN,
         catch_up_rate: crate::CATCH_UP_RATE,
         local_key: Some(key),
+        data_dir: Some(d.root.clone()),
         idle_exit: Some(IDLE_EXIT),
     };
     let stop = async {
@@ -677,11 +678,11 @@ impl Bridge {
         }
     }
 
-    async fn admit(&mut self, edit: &str, secret: &str) -> Result<(), String> {
+    async fn admit(&mut self, name: &str, edit: &str, secret: &str) -> Result<(), String> {
         let label = self.label.clone();
         self.local(
             "/local/admit",
-            &json!({"edit":edit,"label":label,"secret":secret}),
+            &json!({"edit":edit,"label":label,"secret":secret,"name":name}),
         )
         .await
         .map(|_| ())
@@ -703,7 +704,7 @@ impl Bridge {
         // the key must open the board this name says: refuse a name pointed at another board
         let doc = self.local("/local/dump", &json!({"edit":edit})).await?;
         identity(&doc, name)?;
-        self.admit(&edit, &secret).await?;
+        self.admit(name, &edit, &secret).await?;
         let link = self.link(&edit);
         // one writer per board: a second bridge on the same data folder reads, never writes
         self.writer = None;
@@ -1003,7 +1004,7 @@ impl Bridge {
         self.relay = ensure_relay(&self.dirs, &exe).await?;
         if let Some(c) = &self.cur {
             let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
-            if self.admit(&edit, &secret).await.is_err() {
+            if self.admit(&name, &edit, &secret).await.is_err() {
                 // the new relay lost the board: put its file back
                 self.cur = None;
                 self.load(&name).await?;
@@ -1407,8 +1408,8 @@ impl Bridge {
         };
         if is_refusal(&res) {
             if let Some(c) = &self.cur {
-                let (edit, secret) = (c.edit.clone(), c.secret.clone());
-                if self.admit(&edit, &secret).await.is_ok() {
+                let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
+                if self.admit(&name, &edit, &secret).await.is_ok() {
                     if let Ok(v) = self.mcp(&secret, &src).await {
                         res = v;
                     }
@@ -1501,7 +1502,7 @@ impl Bridge {
         };
         if is_refusal(&res) {
             // The relay forgot this agent (it unloaded the board or restarted): sign in again.
-            if self.admit(&edit, &secret).await.is_ok() {
+            if self.admit(&name, &edit, &secret).await.is_ok() {
                 if let Ok(v) = self.mcp(&secret, req).await {
                     res = v;
                 }

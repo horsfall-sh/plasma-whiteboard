@@ -398,3 +398,14 @@ body.drawing #about { opacity: .12; pointer-events: none; }
 #gradDeg { font-variant-numeric: tabular-nums; font-size: 13px; min-width: 44px; }
 #gradHardRow { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 #gradHardRow input { flex: 1; }
+
+/* ---- history (snapshots; shown only where the relay keeps them) ---- */
+#histBtn { position: fixed; right: 8px; bottom: 100px; z-index: 2; min-height: 30px; padding: 4px 10px; border-radius: 15px; font-size: 13px; background: #2b2f36; color: #e8eaed; border: 1px solid #444; cursor: pointer; }
+#histBtn[hidden], #histPanel[hidden] { display: none; }
+body.drawing #histBtn { opacity: .12; pointer-events: none; }
+#histPanel ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+#histPanel li { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px solid #3a3f47; font-size: 13px; }
+#histPanel li span { overflow-wrap: anywhere; }
+#histPanel li .diff { color: #9aa3ad; font-size: 12px; }
+#histPanel .row { display: flex; gap: 6px; margin-top: 6px; }
+#histPanel input[type=text] { flex: 1 1 auto; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid #555; background: #1e2126; color: #fff; font-size: 14px; }

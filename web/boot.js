@@ -1,4 +1,4 @@
-import init, { start } from './page.js';
+import init, { start, history_row, history_diff } from './page.js';
 init().then(start, () => { document.getElementById('needsWasm').hidden = false; });
 
 // The board owner's Agent access menu. The relay sends {"t":"adm"} to the owner alone; every
@@ -64,4 +64,72 @@ init().then(start, () => { document.getElementById('needsWasm').hidden = false; 
     if (code.value.trim()) send({ t: 'aga', code: code.value.trim(), edit: $('agentRole').value === 'edit' });
   });
   $('agentOut').addEventListener('click', () => send({ t: 'ago' }));
+})();
+
+// The History panel: named snapshots of this board and going back to one. The relay keeps them
+// (POST /api/history) and only answers a board's edit link on a local relay, so the button stays
+// hidden everywhere else. The line of text for each row comes from the page's own code
+// (history_row, history_diff); this file only shows it, with textContent, never as markup.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const m = /^\/b\/([^/]+)\/?$/.exec(location.pathname);
+  if (!m) return;
+  const edit = decodeURIComponent(m[1]);
+  const btn = $('histBtn'), panel = $('histPanel'), list = $('histList'), msg = $('histMsg'), name = $('histName');
+  const call = (o) =>
+    fetch('/api/history', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ edit, ...o }) })
+      .then((r) => (r.ok ? r.json() : null), () => null);
+  let rows = [];
+  const draw = () => {
+    const now = Date.now() / 1000;
+    list.replaceChildren(...rows.slice().reverse().map((s, i, all) => {
+      const li = document.createElement('li');
+      const t = document.createElement('span');
+      t.textContent = history_row(JSON.stringify(s), now);
+      const d = document.createElement('span');
+      d.className = 'diff';
+      const prev = all[i + 1];
+      if (prev) {
+        d.textContent = 'since #' + prev.id + ': ...';
+        call({ op: 'diff', from: prev.id, to: s.id }).then((r) => {
+          if (r && r.ok) d.textContent = 'since #' + prev.id + ': ' + history_diff(JSON.stringify(r.diff));
+        });
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Restore';
+      b.addEventListener('click', () => {
+        if (!confirm('Put the board back to snapshot #' + s.id + '? What is on it now is kept as a snapshot first.')) return;
+        call({ op: 'restore', id: s.id }).then((r) => {
+          msg.textContent = r && r.ok ? 'Restored #' + s.id + '. Reconnecting.' : 'Could not restore: ' + ((r && r.error) || 'no answer');
+          if (r && r.ok) refresh();
+        });
+      });
+      li.append(t, d, b);
+      return li;
+    }));
+  };
+  const refresh = () => call({ op: 'list' }).then((r) => {
+    if (!r || !r.ok) return false;
+    rows = Array.isArray(r.snapshots) ? r.snapshots : [];
+    draw();
+    return true;
+  });
+  const show = (open) => {
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) refresh();
+  };
+  btn.addEventListener('click', () => show(panel.hidden));
+  $('histClose').addEventListener('click', () => show(false));
+  $('histTake').addEventListener('click', () => {
+    const n = name.value.trim();
+    if (!n) { msg.textContent = 'Give the snapshot a name first.'; return; }
+    call({ op: 'take', name: n }).then((r) => {
+      msg.textContent = r && r.ok ? 'Kept as "' + n + '".' : 'Not kept: ' + ((r && r.error) || 'no answer');
+      if (r && r.ok) { name.value = ''; refresh(); }
+    });
+  });
+  // show the button only when this relay keeps history for this board
+  setTimeout(() => refresh().then((ok) => { btn.hidden = !ok; }), 1500);
 })();
