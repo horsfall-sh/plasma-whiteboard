@@ -862,6 +862,34 @@ fn edge_style(lines: &[Arrow], out: &mut Vec<Value>) {
     ));
 }
 
+/// The arrows that start in the last column (row) in the main direction and point back.
+fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> HashSet<&'a str> {
+    let axis = main / 2;
+    let sign = if main % 2 == 0 { 1.0 } else { -1.0 };
+    let at = |r: &Rect| if axis == 0 { centre(r).0 } else { centre(r).1 } * sign;
+    let last = nodes
+        .values()
+        .filter(|b| b.kind != BoxKind::Frame)
+        .map(|b| at(&b.r))
+        .fold(f64::MIN, f64::max);
+    lines
+        .iter()
+        .filter(|a| a.heads == [false, true])
+        .filter(|a| {
+            let (Some(from), Some(to)) = (a.ends[0], a.ends[1]) else {
+                return false;
+            };
+            let (Some(from), Some(to)) = (nodes.get(from.n.as_str()), nodes.get(to.n.as_str()))
+            else {
+                return false;
+            };
+            let half = (from.r[axis + 2] - from.r[axis]) / 2.0;
+            at(&from.r) + half >= last && at(&to.r) < at(&from.r)
+        })
+        .map(|a| a.name.as_str())
+        .collect()
+}
+
 /// `flow`: arrows that point against the way most of them point.
 fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
     let nodes = by_node(boxes);
@@ -892,8 +920,10 @@ fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
         return;
     }
     let way = ["right", "left", "down", "up"][main];
+    // two or more arrows coming back out of the last column are a deliberate inbound column
+    let inbound = inbound(&nodes, lines, main);
     for (id, w) in &ways {
-        if *w == main ^ 1 {
+        if *w == main ^ 1 && !(inbound.len() > 1 && inbound.contains(id)) {
             out.push(advice(
                 "flow",
                 id,

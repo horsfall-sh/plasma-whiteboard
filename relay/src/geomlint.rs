@@ -979,6 +979,34 @@ mod tests {
     }
 
     #[test]
+    fn an_inbound_column_is_no_flow_fault_but_one_return_arrow_is() {
+        let board = |back: usize| {
+            let mut its = Vec::new();
+            for (i, x) in [0.0, 0.3, 0.6, 0.9].iter().enumerate() {
+                its.push(boxi(&format!("n{i}"), "rect", [*x, 0.0, x + 0.1, 0.1]));
+            }
+            its.push(boxi("m", "rect", [0.9, 0.3, 1.0, 0.4]));
+            let ends = [
+                ("n0", "n1"),
+                ("n1", "n2"),
+                ("n2", "n3"),
+                ("n0", "n2"),
+                ("n0", "n3"),
+            ];
+            let more = [("n1", "n3"), ("n0", "n1"), ("m", "n2"), ("n3", "n2")];
+            for (i, (a, b)) in ends.iter().chain(&more[..2 + back]).enumerate() {
+                let mut l = free(&format!("l{i}"), 0.003, [0.1, 0.05, 0.3, 0.05], None);
+                l["sh"]["a"] = json!({"n":a,"s":1,"t":0.5});
+                l["sh"]["b"] = json!({"n":b,"s":3,"t":0.5});
+                its.push(l);
+            }
+            crate::readability::readability(&its)
+        };
+        assert!(has(&board(1), "flow"));
+        assert!(!has(&board(2), "flow"));
+    }
+
+    #[test]
     fn a_small_elbow_step_is_near_level() {
         // the boxes share only a few pixels of height, so there is no jog to name: a 4 px step
         // between the two parallel runs is near_level; a real bend is not
