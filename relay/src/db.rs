@@ -638,7 +638,16 @@ fn fill_board(conn: &Connection, id: i64, data: &Loaded) -> rusqlite::Result<()>
              VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         )?
         .execute(params![
-            id, r.seq as i64, r.id, r.layer, r.color, r.width, r.pts, r.txt, r.sh, r.state,
+            id,
+            r.seq as i64,
+            r.id,
+            r.layer,
+            r.color,
+            r.width,
+            r.pts,
+            r.txt,
+            r.sh,
+            r.state,
             r.sheet
         ])?;
     }
@@ -831,7 +840,10 @@ fn apply(conn: &Connection, cmd: Cmd, after: &mut Vec<After>) -> rusqlite::Resul
             conn.execute_batch("SAVEPOINT replace")?;
             let r = (|| -> rusqlite::Result<()> {
                 for table in ["strokes", "layers", "settings"] {
-                    conn.execute(&format!("DELETE FROM {table} WHERE board = ?"), params![board])?;
+                    conn.execute(
+                        &format!("DELETE FROM {table} WHERE board = ?"),
+                        params![board],
+                    )?;
                 }
                 fill_board(conn, board, &data)
             })();

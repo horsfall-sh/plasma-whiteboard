@@ -734,7 +734,10 @@ async fn local_replace(
     if app.db.replace(board, data).await {
         json_ok(serde_json::json!({ "ok": true }))
     } else {
-        plain(StatusCode::INTERNAL_SERVER_ERROR, "could not replace the board")
+        plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not replace the board",
+        )
     }
 }
 
@@ -1368,8 +1371,7 @@ pub async fn serve(
         )
         .route(
             "/local/replace",
-            post(local_replace)
-                .layer(axum::extract::DefaultBodyLimit::max(store::MAX_DOC + 4096)),
+            post(local_replace).layer(axum::extract::DefaultBodyLimit::max(store::MAX_DOC + 4096)),
         )
         .route(
             "/local/import",
