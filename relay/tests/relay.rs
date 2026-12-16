@@ -35,6 +35,7 @@ fn config(db: &str) -> Config {
         db_path: db.to_string(),
         ttl_days: 0,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         web_dir: None,
         unload_grace: GRACE,
         max_loaded: usize::MAX / 2,
@@ -78,14 +79,41 @@ impl Srv {
     }
 }
 
+/// A-265 r4: send a raw request. The relay may answer (413, 400, 403) and close before it has read
+/// all of a large body; macOS then fails the write with a broken pipe where Linux buffers it. That is
+/// the relay doing its job, so a peer that has gone is not a test failure: the response is read and
+/// asserted by the caller. Any other write error still fails the test.
+async fn send_tolerant(sock: &mut TcpStream, bytes: &[u8]) {
+    if let Err(e) = sock.write_all(bytes).await {
+        assert!(
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ),
+            "write failed: {e}"
+        );
+    }
+}
+
+/// The matching read: a reset after the relay has closed on unread input ends the read, keeping what
+/// arrived. An empty result still fails the caller's status check.
+async fn read_tolerant(sock: &mut TcpStream, buf: &mut Vec<u8>) {
+    if let Err(e) = sock.read_to_end(buf).await {
+        assert!(
+            e.kind() == std::io::ErrorKind::ConnectionReset && !buf.is_empty(),
+            "read failed: {e}"
+        );
+    }
+}
+
 async fn http(addr: &str, method: &str, path: &str) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
-    s.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut s, req.as_bytes()).await;
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut s, &mut buf).await;
     let text = String::from_utf8_lossy(&buf).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
@@ -1158,6 +1186,7 @@ async fn whole_sheets_sent_to_everyone_are_charged_to_the_board_and_the_address(
     let db = temp_db("sheets");
     let s = start_with(Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&db)
     })
     .await;
@@ -1247,15 +1276,15 @@ async fn other_sites_cannot_use_the_relay() {
     let s = start(&temp_db("origin")).await;
     let mut sock = TcpStream::connect(&s.addr).await.unwrap();
     let req = "POST /api/boards HTTP/1.1\r\nHost: test\r\nOrigin: https://evil.example\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 403"));
     let mut sock = TcpStream::connect(&s.addr).await.unwrap();
     let req = "POST /api/boards HTTP/1.1\r\nHost: test\r\nOrigin: http://test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 201"));
     s.stop().await;
 }
@@ -1356,9 +1385,9 @@ async fn mcp_status(addr: &str, extra: &str) -> u16 {
         body.len()
     );
     let mut sock = TcpStream::connect(addr).await.unwrap();
-    sock.write_all(req.as_bytes()).await.unwrap();
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    sock.read_to_end(&mut buf).await.unwrap();
+    read_tolerant(&mut sock, &mut buf).await;
     String::from_utf8_lossy(&buf)[9..12].parse().unwrap()
 }
 
@@ -1367,6 +1396,7 @@ async fn the_agent_endpoint_needs_https_a_same_site_origin_and_counts_the_real_a
     let db = temp_db("mcpedge");
     let s = start_with(Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&db)
     })
     .await;
@@ -1388,6 +1418,34 @@ async fn the_agent_endpoint_needs_https_a_same_site_origin_and_counts_the_real_a
     }
     assert!(limited, "address A was never slowed down");
     assert_ne!(mcp_status(&s.addr, &b).await, 429);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn a_peer_outside_the_trusted_networks_cannot_claim_https_or_an_address() {
+    let https = "X-Forwarded-Proto: https\r\n";
+    // The test client is 127.0.0.1. Trusted networks that do not hold it: its
+    // X-Forwarded-Proto is not believed, so /mcp stays refused.
+    let db = temp_db("mcpcidr-out");
+    let s = start_with(Config {
+        trust_proxy: true,
+        trusted_proxies: wb_relay::parse_cidrs("10.0.0.0/8").unwrap(),
+        ..config(&db)
+    })
+    .await;
+    assert_eq!(mcp_status(&s.addr, https).await, 403);
+    let spoof = format!("{https}X-Forwarded-For: 203.0.113.9\r\n");
+    assert_eq!(mcp_status(&s.addr, &spoof).await, 403);
+    s.stop().await;
+    // Trusted networks that do hold it: the same request passes the https gate.
+    let db = temp_db("mcpcidr-in");
+    let s = start_with(Config {
+        trust_proxy: true,
+        trusted_proxies: wb_relay::parse_cidrs("127.0.0.0/8").unwrap(),
+        ..config(&db)
+    })
+    .await;
+    assert_ne!(mcp_status(&s.addr, https).await, 403);
     s.stop().await;
 }
 
@@ -1533,6 +1591,7 @@ async fn storage_near_its_quota_refuses_new_strokes_and_boards_without_losing_an
     let s = start_with(Config {
         max_db: 160 * 1024,
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         ..config(&temp_db("quota"))
     })
     .await;
@@ -1696,6 +1755,7 @@ async fn a_stalled_join_gives_its_charge_back_at_the_deadline_and_another_addres
     // Room for the board and a few builds of its snapshot; one address's share is about one build.
     let cfg = Config {
         trust_proxy: true,
+        trusted_proxies: Vec::new(),
         max_loaded: 8 * 16 * 1024 * 1024,
         catch_up_min: Duration::from_secs(2),
         catch_up_rate: 1 << 40,
@@ -2191,11 +2251,9 @@ async fn raw(
         body.len()
     );
     let mut sock = TcpStream::connect(addr).await.unwrap();
-    // A refusal may be sent, and the socket closed, before the whole body is written: the
-    // server's answer is what counts, so a write or read cut short by the close is not a fault.
-    let _ = sock.write_all(req.as_bytes()).await;
+    send_tolerant(&mut sock, req.as_bytes()).await;
     let mut buf = Vec::new();
-    let _ = sock.read_to_end(&mut buf).await;
+    read_tolerant(&mut sock, &mut buf).await;
     let text = String::from_utf8_lossy(&buf).to_string();
     let status = text[9..12].parse().unwrap();
     let body = text.split_once("\r\n\r\n").map_or("", |x| x.1).to_string();

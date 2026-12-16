@@ -63,6 +63,10 @@ pub struct Config {
     /// Take the client address from X-Forwarded-For (set only behind a proxy
     /// you run, which overwrites or appends that header).
     pub trust_proxy: bool,
+    /// A-269: with `trust_proxy`, believe the forwarded headers only from a peer inside one of
+    /// these networks (address, prefix length). Empty: believe any peer (the single-host setup,
+    /// where the proxy is on the loopback and nothing else can reach the port).
+    pub trusted_proxies: Vec<(IpAddr, u8)>,
     /// Serve the page from this directory instead of the copy in the binary.
     pub web_dir: Option<PathBuf>,
     /// How long a board stays loaded after its last connection leaves.
@@ -110,7 +114,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release the about panel in `web/index.html` shows; a test keeps the two equal.
 #[cfg(test)]
-const RELEASE: &str = "0.5.10";
+const RELEASE: &str = "0.5.18";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [
@@ -274,8 +278,108 @@ fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
         .and_then(|v| v.trim().parse::<IpAddr>().ok())
 }
 
+/// A-269: parse `10.0.0.0/8,fd00::/8` (a bare address is a /32 or /128). A trailing slash with
+/// no length (`10.0.0.1/`) is refused, and so is a /0 (every peer), which would turn the check off.
+pub fn parse_cidrs(s: &str) -> Result<Vec<(IpAddr, u8)>, String> {
+    parse_cidrs_with(s, false)
+}
+
+/// As `parse_cidrs`; `allow_any` lets a /0 through (the explicit opt-in, `WB_TRUSTED_PROXIES_ALLOW_ANY=1`).
+pub fn parse_cidrs_with(s: &str, allow_any: bool) -> Result<Vec<(IpAddr, u8)>, String> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, n) = match part.split_once('/') {
+            Some((a, n)) => (a, Some(n)),
+            None => (part, None),
+        };
+        let ip: IpAddr = a.parse().map_err(|_| format!("not an address: {part}"))?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let bits = match n {
+            None => max,
+            Some(n) => n
+                .parse::<u8>()
+                .ok()
+                .filter(|b| *b <= max)
+                .ok_or_else(|| format!("bad prefix length: {part}"))?,
+        };
+        if bits == 0 && !allow_any {
+            return Err(format!(
+                "{part} matches every peer; set WB_TRUSTED_PROXIES_ALLOW_ANY=1 if that is meant"
+            ));
+        }
+        out.push((ip, bits));
+    }
+    Ok(out)
+}
+
+/// Is `ip` inside one of the networks? An IPv4 address that arrives mapped into IPv6 counts as IPv4.
+pub fn in_cidrs(cidrs: &[(IpAddr, u8)], ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    cidrs.iter().any(|(net, bits)| match (net, ip) {
+        (IpAddr::V4(n), IpAddr::V4(i)) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0);
+            u32::from(*n) & m == u32::from(i) & m
+        }
+        (IpAddr::V6(n), IpAddr::V6(i)) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(*bits)).unwrap_or(0);
+            u128::from(*n) & m == u128::from(i) & m
+        }
+        _ => false,
+    })
+}
+
+impl App {
+    /// Do the forwarded headers on a request from `addr` count? Only when proxy trust is on and
+    /// the peer is one of the trusted proxies (any peer, when no networks are listed).
+    fn proxied(&self, addr: SocketAddr) -> bool {
+        self.cfg.trust_proxy
+            && (self.cfg.trusted_proxies.is_empty()
+                || in_cidrs(&self.cfg.trusted_proxies, addr.ip()))
+    }
+}
+
+#[cfg(test)]
+mod cidr_tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn networks_match_by_prefix() {
+        let c = parse_cidrs("10.0.0.0/16, fd00::/8,192.0.2.7").unwrap();
+        assert!(in_cidrs(&c, ip("10.0.9.9")));
+        assert!(!in_cidrs(&c, ip("10.1.0.1")));
+        assert!(in_cidrs(&c, ip("fd12::1")));
+        assert!(!in_cidrs(&c, ip("fe80::1")));
+        assert!(in_cidrs(&c, ip("192.0.2.7")));
+        assert!(!in_cidrs(&c, ip("192.0.2.8")));
+        assert!(in_cidrs(&c, ip("::ffff:10.0.1.1")));
+    }
+
+    #[test]
+    fn a_zero_prefix_is_everything_and_junk_is_refused() {
+        assert!(in_cidrs(
+            &parse_cidrs_with("0.0.0.0/0", true).unwrap(),
+            ip("8.8.8.8")
+        ));
+        assert!(in_cidrs(
+            &parse_cidrs_with("::/0", true).unwrap(),
+            ip("2001:db8::1")
+        ));
+        assert!(parse_cidrs("0.0.0.0/0").is_err());
+        assert!(parse_cidrs("::/0").is_err());
+        assert!(parse_cidrs("10.0.0.1/").is_err());
+        assert!(parse_cidrs("10.0.0.0/8,0.0.0.0/0").is_err());
+        assert!(parse_cidrs("10.0.0.0/33").is_err());
+        assert!(parse_cidrs("nope").is_err());
+        assert!(parse_cidrs("").unwrap().is_empty());
+    }
+}
+
 fn client_ip(app: &App, headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
-    if app.cfg.trust_proxy {
+    if app.proxied(addr) {
         if let Some(ip) = forwarded_ip(headers) {
             return ip;
         }
@@ -590,7 +694,7 @@ async fn mcp_post(
 ) -> Response {
     app.touch();
     let local_ok = app.cfg.local_key.is_some() && local_peer(&headers, addr);
-    if !local_ok && !mcp::is_https(&headers, app.cfg.trust_proxy) {
+    if !local_ok && !mcp::is_https(&headers, app.proxied(addr)) {
         return plain(StatusCode::FORBIDDEN, "https only");
     }
     if foreign_origin(&headers) {
@@ -1290,5 +1394,53 @@ mod about_tests {
         ] {
             assert!(toml.contains("license = \"AGPL-3.0-only\""));
         }
+    }
+
+    // A-249: v0.5.10.1 shipped still saying v0.5.10, because RELEASE was not bumped. The newest
+    // CHANGELOG heading (its version, up to the first space) is the release; RELEASE and the
+    // About panel must say exactly that, so a hotfix cannot ship a stale marker. A hotfix heading
+    // such as `v0.5.10.1` therefore needs RELEASE `0.5.10.1`.
+    #[test]
+    fn release_marker_equals_the_newest_changelog_heading() {
+        let log = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../CHANGELOG.md"))
+            .unwrap();
+        let head = log
+            .lines()
+            .find_map(|l| l.strip_prefix("## v"))
+            .expect("a release heading");
+        let newest = head.split_whitespace().next().unwrap();
+        assert_eq!(RELEASE, newest, "RELEASE is stale against CHANGELOG.md");
+    }
+
+    // The Docker context of `make linux` must carry every file the release build embeds
+    // (v0.5.10 shipped without LICENSE in it). Runs the same guard as `make check-tar`.
+    #[test]
+    fn every_embedded_file_is_in_the_linux_docker_context() {
+        use std::process::Command;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let make = std::fs::read_to_string(root.join("Makefile")).unwrap();
+        let list: Vec<&str> = make
+            .lines()
+            .find_map(|l| l.strip_prefix("TAR_PATHS = "))
+            .expect("TAR_PATHS in the Makefile")
+            .split_whitespace()
+            .collect();
+        let run = |paths: &[&str]| {
+            Command::new("sh")
+                .arg("scripts/check-tar-includes.sh")
+                .args(paths)
+                .current_dir(&root)
+                .output()
+                .expect("sh runs")
+        };
+        let ok = run(&list);
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        // The guard bites: without LICENSE in the list it fails.
+        let short: Vec<&str> = list.iter().copied().filter(|p| *p != "LICENSE").collect();
+        assert!(!run(&short).status.success());
     }
 }

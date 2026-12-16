@@ -32,12 +32,33 @@ async fn main() -> std::io::Result<()> {
         _ => {}
     }
     let addr = env("WB_ADDR").unwrap_or_else(|| "127.0.0.1:8787".into());
+    let trust_proxy = env("WB_TRUST_PROXY").is_some_and(|v| v == "1");
+    let allow_any = env("WB_TRUSTED_PROXIES_ALLOW_ANY").is_some_and(|v| v == "1");
+    let trusted_proxies =
+        match env("WB_TRUSTED_PROXIES").map(|v| wb_relay::parse_cidrs_with(&v, allow_any)) {
+            None => Vec::new(),
+            Some(Ok(v)) => v,
+            Some(Err(e)) => {
+                eprintln!("wb-relay: WB_TRUSTED_PROXIES: {e}");
+                std::process::exit(2);
+            }
+        };
+    // Fail closed: on a port other than the loopback, trusting forwarded headers from any
+    // peer would let anyone who can reach the port claim https and any client address.
+    let loopback = addr
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback());
+    if trust_proxy && !loopback && trusted_proxies.is_empty() {
+        eprintln!("wb-relay: WB_TRUST_PROXY=1 on a non-loopback WB_ADDR needs WB_TRUSTED_PROXIES (the gateway's networks)");
+        std::process::exit(2);
+    }
     let cfg = Config {
         db_path: env("WB_DB").unwrap_or_else(|| "whiteboard.db".into()),
         ttl_days: env("WB_TTL_DAYS")
             .and_then(|v| v.parse().ok())
             .unwrap_or(90),
-        trust_proxy: env("WB_TRUST_PROXY").is_some_and(|v| v == "1"),
+        trust_proxy,
+        trusted_proxies,
         web_dir: env("WB_WEB_DIR").map(PathBuf::from),
         unload_grace: wb_relay::rooms::UNLOAD_GRACE,
         max_loaded: env("WB_MAX_LOADED_MB")

@@ -29,7 +29,7 @@ const MAX_REPLY: u64 = 80 * 1024 * 1024;
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to <data folder>/boards/<name>.wb.json a moment after each one (tool output gives the absolute path). Call wb_save before you end a task.\n\
+3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Facts to know before you lay anything out:\n\
@@ -227,6 +227,7 @@ pub async fn serve_local(root: &Path) -> io::Result<()> {
         db_path: d.db_file().to_string_lossy().into_owned(),
         ttl_days: 0,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         web_dir: None,
         unload_grace: crate::rooms::UNLOAD_GRACE,
         max_loaded: crate::memory::MAX_LOADED,

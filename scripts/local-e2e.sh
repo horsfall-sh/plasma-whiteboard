@@ -82,5 +82,27 @@ out=$( { echo "$INIT"; call 2 wb_create '{"name":"../evil"}'; } | "$BIN" local-m
 check "names cannot climb out of boards/" "$out" '"isError":true'
 [ -e "$T/evil.wb.json" ] && bad "nothing written outside" || ok "nothing written outside"
 
+# A-269: the lab relay's startup checks, on the real binary.
+env WB_TRUST_PROXY=1 WB_ADDR=0.0.0.0:0 WB_DB="$T/lab1.db" "$BIN" >"$T/lab1.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C1 proxy trust on a public address with no networks exits 2" || bad "C1 exit was $rc, wanted 2"
+check "C1 and says what to set" "$(cat "$T/lab1.out")" 'needs WB_TRUSTED_PROXIES'
+env WB_TRUSTED_PROXIES=nope WB_ADDR=127.0.0.1:0 WB_DB="$T/lab2.db" "$BIN" >"$T/lab2.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C2 a bad network list exits 2" || bad "C2 exit was $rc, wanted 2"
+check "C2 and names the setting" "$(cat "$T/lab2.out")" 'WB_TRUSTED_PROXIES'
+env WB_TRUSTED_PROXIES=0.0.0.0/0 WB_ADDR=127.0.0.1:0 WB_DB="$T/lab4.db" "$BIN" >"$T/lab4.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C4 a /0 network exits 2 without the opt-in" || bad "C4 exit was $rc, wanted 2"
+env WB_TRUSTED_PROXIES=10.0.0.1/ WB_ADDR=127.0.0.1:0 WB_DB="$T/lab5.db" "$BIN" >"$T/lab5.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "C5 a trailing slash exits 2" || bad "C5 exit was $rc, wanted 2"
+env WB_TRUST_PROXY=1 WB_TRUSTED_PROXIES=10.0.0.0/8 WB_ADDR=0.0.0.0:0 WB_DB="$T/lab3.db" "$BIN" >"$T/lab3.out" 2>&1 &
+lp=$!
+sleep 2
+if kill -0 "$lp" 2>/dev/null; then ok "C3 with the networks set it starts and keeps running"; else bad "C3 it exited: $(head -c 200 "$T/lab3.out")"; fi
+kill "$lp" 2>/dev/null
+wait "$lp" 2>/dev/null
+
 echo "local-e2e: $fails failure(s)"
 [ "$fails" -eq 0 ]

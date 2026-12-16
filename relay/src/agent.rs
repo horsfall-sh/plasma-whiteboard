@@ -13,7 +13,7 @@ use crate::keys;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Pending requests kept per board; a new one past this evicts the oldest (red-keep D).
+/// Pending requests kept per board; a new one past this evicts the oldest (review finding D).
 pub const MAX_PENDING: usize = 8;
 /// Pending requests one address may hold at once.
 pub const MAX_PENDING_PER_ADDR: usize = 2;
@@ -215,7 +215,7 @@ impl Agents {
             return Err(Refuse::Off);
         }
         let label = clean_label(label).ok_or(Refuse::Bad)?;
-        if !(SECRET_MIN..=SECRET_MAX).contains(&secret.len()) || !keys::valid_id(secret) {
+        if !(SECRET_MIN..=SECRET_MAX).contains(&secret.len()) || !keys::url_safe(secret) {
             return Err(Refuse::Bad);
         }
         if self.pending.iter().filter(|p| p.addr == addr).count() >= MAX_PENDING_PER_ADDR {
@@ -511,6 +511,28 @@ mod tests {
             Err(Refuse::Bad)
         );
         assert_eq!(clean_label("  a\u{7}b \n").as_deref(), Some("ab"));
+    }
+
+    // A-269 QA: the docs say 32 to 128 characters; the secret is only hashed, never an id,
+    // so the 40-character id cap must not apply to it.
+    #[test]
+    fn a_secret_of_32_to_128_characters_is_accepted() {
+        for n in [32usize, 40, 41, 128] {
+            let (mut a, h, t) = on();
+            assert!(
+                a.request(t, &h, "ok", &"a".repeat(n), "10.0.0.1").is_ok(),
+                "{n} chars"
+            );
+        }
+        let (mut a, h, t) = on();
+        assert_eq!(
+            a.request(t, &h, "ok", &"a".repeat(31), "10.0.0.1"),
+            Err(Refuse::Bad)
+        );
+        assert_eq!(
+            a.request(t, &h, "ok", &"a".repeat(129), "10.0.0.1"),
+            Err(Refuse::Bad)
+        );
     }
 
     #[test]

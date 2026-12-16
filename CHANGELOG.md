@@ -49,6 +49,62 @@
 - Wire: optional `p` on a line end (1 side pinned, 2 side and `t`), optional `lw` on a line. The saved
   board file adds a derived `arrows` list. Old boards load unchanged.
 
+## v0.5.18 (A-269, secret length)
+- An agent secret may be 32 to 128 URL-safe characters, as the docs say; the 40-character id cap no longer refuses a 41 to 128 character secret. `RELEASE` and the About panel are 0.5.18.
+
+## v0.5.17 (A-269, scrub only)
+- Docs and test fixtures only, no behaviour change: LAB.md uses a placeholder host and generic CIDR wording; relay CIDR tests use documentation and private example ranges. `RELEASE` and the About panel are 0.5.17.
+
+## v0.5.16 (A-269, lab relay)
+
+- New `WB_TRUSTED_PROXIES` (comma-separated CIDRs). With `WB_TRUST_PROXY=1`, `X-Forwarded-Proto` and `X-Forwarded-For` are believed only from a peer inside those networks; any other peer's headers are ignored. Unset keeps the old behaviour (any peer), which is right only when the proxy is on the loopback.
+- The relay refuses to start with `WB_TRUST_PROXY=1` on a non-loopback `WB_ADDR` and no `WB_TRUSTED_PROXIES`, and with an unparseable list.
+- `deploy/lab/Dockerfile` (a `scratch` image around the `make linux` binary, uid 10001, data in `/data`) and `deploy/lab/LAB.md` (settings, boards on demand, no admission code, the cluster shape).
+- A `/0` network and a trailing-slash entry (`10.0.0.1/`) in `WB_TRUSTED_PROXIES` are refused at startup; `WB_TRUSTED_PROXIES_ALLOW_ANY=1` is the explicit opt-in for /0.
+- Tests: an out-of-network peer cannot claim https on `/mcp`; `scripts/local-e2e.sh` runs the real binary through the startup refusals. LAB.md says never to use a /0 network.
+- `RELEASE` and the About panel are 0.5.16.
+
+## v0.5.15 (A-265 r4, test helper)
+
+- Test helper only: the raw-HTTP helpers in `relay/tests/relay.rs` now tolerate a broken pipe or reset on write (and a reset after data on read), because the relay answers an oversize body early and closes, which macOS reports as an error on the write where Linux does not. The response is still read and every assertion (status, key never echoed) is unchanged. No relay behaviour change.
+- `RELEASE` and the About panel are 0.5.15.
+
+## v0.5.14 (A-265, local mode)
+
+- Local mode: a board for one person on one machine, kept in a data folder (`.whiteboard` unless `--data` says otherwise). `wb-relay local-mcp` is the agent bridge and `local-serve` the loopback relay it starts. The relay binds loopback only and answers its `/local/*` routes only to a loopback peer with a loopback Host, no Origin and the run key. The public relay is unchanged: without the key every `/local/*` route is 404.
+- Boards are saved as `boards/<name>.wb.json` (names: 1 to 40 letters, digits, `-` or `_`); an import has size and field caps and is all or nothing. SVG exports go to `exports/`. Everything private is written 0600 under a 0700 `secrets/` folder, and the folder's `.gitignore` ignores everything.
+- The save and export messages now name the real file, so they are right with `--data` too (before, they always said `.whiteboard/...`).
+- Dropped the unused command-line parser (`parse_args`, `Options`, `USAGE`, `DEFAULT_PORT`): there is no `--local` flag, and the commands above read their own few options.
+- Merged v0.5.13 (the narrow-toolbar fold) unchanged.
+- `RELEASE` and the About panel are 0.5.14.
+
+## v0.5.13 (A-249, the toolbar on a narrow phone)
+
+- At about 500 px wide the toolbar clipped after the fill button, so the eraser, undo, crumple, shelf, zoom, grid, layers and share were out of reach and a sideways swipe panned the canvas. Now the bar wraps and never scrolls sideways: the core tools (colour, pen, text, shapes, line style, line route, select, undo, zoom reset) stay in view and the rest fold behind a `...` button ("More tools", `aria-expanded`), which viewers get too.
+- Zoom-home on a narrow window leaves a 56 px inset above the page so the toolbar does not cover its top. The first view after load is unchanged.
+- A markup/CSS test checks the core list, the folding and the media rule. It reads text, not a rendered page: the look at 390 and 500 px is not verified here.
+- `RELEASE` and the About panel are 0.5.13.
+
+## v0.5.12 (A-249, the grey tab beside a dropdown)
+
+- With a dropdown open on a phone, the page-turn buttons (`.pg`: 34x64 dark tabs at the edges and top centre) showed beside or behind it as a stray grey tab. Opening any menu now sets `menu-open` on the body, and `body.menu-open .pg` is hidden and takes no touch. Closing the menu brings them back.
+- A page test checks the CSS rule, that `open_menu` sets and clears the class, and that the buttons are `.pg`. It reads markup, CSS and source text, not a rendered page, so the look on a phone still needs a live view.
+- `RELEASE` and the About panel are 0.5.12.
+
+## v0.5.11 (A-249, menu divider)
+
+- The divider between a menu's choices and its modifiers (Shapes | Filled, Line style | Ripple, Grid | Select what I draw) was only a 4 px margin, so it showed as empty space. Each is now a real 1 px grey rule (`hr.msep`). A page-level test fails if the element or its visible styling is missing.
+- The About panel said v0.5.10 on the live v0.5.10.1 board: `RELEASE` (relay/src/lib.rs) and the panel are now 0.5.11, and a relay test fails when `RELEASE` differs from the newest CHANGELOG heading.
+- Cause: the gap came from `margin-top` rules (78f2dd0, 5c3964e, cef200a); the toolbar divider added in 1ef19ac and its tests covered only the bar.
+
+## v0.5.10.1 (A-268, build fix)
+
+- `make linux` failed to compile: the relay embeds `LICENSE` but the Docker context did not carry it.
+  `LICENSE` and `NOTICE` are now in the context (one `TAR_PATHS` list in the Makefile).
+- New guard `scripts/check-tar-includes.sh` (`make check-tar`, also run by `make test`, `make linux` and a relay unit test, so the `wasm` build row runs it)
+  fails when a shipped include path lands outside that list.
+- A source comment no longer names a reviewer. No change to behaviour, boards or protocol.
+
 ## v0.5.10 (A-268, licence change)
 
 - **Licence: AGPL-3.0-only.** From this release the whiteboard is under the GNU Affero General Public
