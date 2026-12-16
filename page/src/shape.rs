@@ -859,6 +859,8 @@ pub struct Scene {
     /// it was worked out for: the labels are placed one after the other, each off the ones
     /// before it. Worked out when first asked for.
     label_boxes: std::cell::RefCell<Option<LabelBoxes>>,
+    /// How the host measures label text, for the placement of arrow labels.
+    measure: crate::label::Measurer,
 }
 
 impl Seg {
@@ -1090,7 +1092,7 @@ impl Scene {
     }
 
     /// The text boxes (board px at width `bw`) of the labels of every arrow, in line order, each
-    /// placed off the labels before it. Text is measured at 0.55 em a character.
+    /// placed off the labels before it. Text is measured with the scene's measure (0.55 em a character unless the host gave one).
     fn label_cache(&self, bw: f64) -> std::cell::Ref<'_, Vec<Option<[f64; 4]>>> {
         let key = bw.to_bits();
         let fresh = self
@@ -1101,9 +1103,9 @@ impl Scene {
         if !fresh {
             let mut boxes = vec![None; self.segs.len()];
             let mut earlier: Vec<([f64; 4], String)> = Vec::new();
-            let mut m = |s: &str| s.chars().count() as f64 * 55.0;
             for (i, sg) in self.segs.iter().enumerate() {
                 let Some(lab) = &sg.lab else { continue };
+                let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
                 let mut obs = self.obstacles_for(&sg.id, bw);
                 obs.labels = earlier.clone();
                 let route = sg.route(bw);
@@ -1115,6 +1117,13 @@ impl Scene {
             *self.label_boxes.borrow_mut() = Some((key, boxes));
         }
         std::cell::Ref::map(self.label_boxes.borrow(), |c| &c.as_ref().unwrap().1)
+    }
+
+    /// Give the scene the host's text measure (the canvas), so labels are placed and nudged with
+    /// the widths they are drawn with. Drops the placements worked out so far.
+    pub fn set_measure(&mut self, m: crate::label::Measurer) {
+        self.measure = m;
+        *self.label_boxes.borrow_mut() = None;
     }
 
     /// The text box of arrow `id`'s label (board px at width `bw`), as the scene places it.
@@ -1132,7 +1141,7 @@ impl Scene {
             ly: Some(0.0),
             ..lab.0.clone()
         };
-        let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+        let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
         let p = crate::label::on_line(&sg.route(bw), &st, &lab.1, bw, &mut m, &Default::default())?;
         Some((
             (p.bounds[0] + p.bounds[2]) / 2.0,
@@ -2064,6 +2073,43 @@ mod tests {
         );
     }
 
+    /// A host that measures text wider than chars * 55 places and nudges labels with its own
+    /// widths: the scene's box and home agree with `label_of` under the same measure, and differ
+    /// from the default estimate.
+    #[test]
+    fn a_host_measure_places_and_nudges_labels() {
+        let mk = |extra: Value| {
+            let mut sh = json!({"k": "line", "l": "calls"});
+            if let (Some(o), Some(e)) = (sh.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            let mut it = item("l1", vec![0.1, 0.3, 0.8, 0.3, 0.3, 0.5], sh.clone());
+            it.st = Style::from_value(Some(&sh));
+            it
+        };
+        let wide = |_b: bool, _i: bool, s: &str| s.chars().count() as f64 * 80.0;
+        let l = mk(json!({}));
+        let plain = Scene::build([&l], |_| false);
+        let mut sc = Scene::build([&l], |_| false);
+        sc.set_measure(crate::label::Measurer::new(wide));
+        let (a, b) = (
+            plain.label_box("l1", 1000.0).unwrap(),
+            sc.label_box("l1", 1000.0).unwrap(),
+        );
+        assert!(b[2] - b[0] > a[2] - a[0], "{a:?} {b:?}");
+        let mut m = |s: &str| wide(false, false, s);
+        assert_eq!(label_of(&l, &sc, 1000.0, &mut m).unwrap().bounds, b);
+        // a nudge lands where the same measure draws it
+        let n = mk(json!({"lx": 0.04, "ly": 0.02}));
+        let mut sn = Scene::build([&n], |_| false);
+        sn.set_measure(crate::label::Measurer::new(wide));
+        let home = sn.label_home("l1", 1000.0).unwrap();
+        let p = label_of(&n, &sn, 1000.0, &mut m).unwrap().bounds;
+        let c = ((p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0);
+        assert!((c.0 - home.0 - 40.0).abs() < 1e-6 && (c.1 - home.1 - 20.0).abs() < 1e-6);
+        assert_eq!(sn.label_box("l1", 1000.0), Some(p));
+    }
+
     /// Item 5: two arrows over one corridor place their labels one after the other, so the
     /// second keeps off the first; a nudge on the second moves it and nothing else.
     #[test]
@@ -2079,7 +2125,7 @@ mod tests {
         };
         let (l1, l2) = (mk("l1", json!({})), mk("l2", json!({})));
         let sc = Scene::build([&l1, &l2], |_| false);
-        let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+        let mut m = crate::label::approx_width;
         let p1 = label_of(&l1, &sc, 1000.0, &mut m).unwrap();
         let p2 = label_of(&l2, &sc, 1000.0, &mut m).unwrap();
         let meet =

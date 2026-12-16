@@ -13,6 +13,43 @@
 use crate::geom::{self, Op};
 use crate::shape::{Align, BoxKind, Style, DOC_WAVE, HEX_CUT, PARA_SKEW};
 
+/// The width of `s` in the 100 px measuring font where no canvas is at hand (the SVG export, the
+/// lints, a scene nobody gave a measure): 0.55 em a character. The one shared estimate.
+pub fn approx_width(s: &str) -> f64 {
+    s.chars().count() as f64 * 55.0
+}
+
+type MeasureFn = std::rc::Rc<dyn Fn(bool, bool, &str) -> f64>;
+
+/// How a host measures label text (bold, italic, a line, in the 100 px measuring font). A scene
+/// places and nudges arrow labels with it, so the ghost a drag shows is where the drawing,
+/// which measures with the canvas, will put the label. None: [`approx_width`].
+#[derive(Clone, Default)]
+pub struct Measurer(Option<MeasureFn>);
+
+impl Measurer {
+    pub fn new(f: impl Fn(bool, bool, &str) -> f64 + 'static) -> Self {
+        Measurer(Some(std::rc::Rc::new(f)))
+    }
+
+    pub fn width(&self, bold: bool, italic: bool, s: &str) -> f64 {
+        match &self.0 {
+            Some(f) => f(bold, italic, s),
+            None => approx_width(s),
+        }
+    }
+}
+
+impl std::fmt::Debug for Measurer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Measurer(host)"
+        } else {
+            "Measurer(approx)"
+        })
+    }
+}
+
 /// The font size labels start at, board units.
 pub const DEFAULT_SIZE: f64 = 0.018;
 /// A frame's title and an arrow's label start at these.
@@ -600,7 +637,7 @@ mod tests {
 
     /// 0.55 em per character, as the SVG export measures.
     fn m(s: &str) -> f64 {
-        s.chars().count() as f64 * 55.0
+        approx_width(s)
     }
 
     fn st(l: &str) -> Style {

@@ -981,6 +981,12 @@ impl Page {
             s.l.is_some_and(|l| hidden.contains(&l))
         });
         self.scene.hop = self.hop;
+        // labels are placed with the canvas's own text widths, as the drawing measures them
+        let ctx = self.d.bctx.clone();
+        self.scene
+            .set_measure(crate::label::Measurer::new(move |b, i, s| {
+                render::Surface::measure(&mut ctx.clone(), &geom::measure_font(b, i), s)
+            }));
         self.scene_dirty = false;
     }
 

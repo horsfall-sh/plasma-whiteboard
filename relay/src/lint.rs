@@ -33,7 +33,7 @@ pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
     let scene = Scene::build(its.iter(), |_| false);
-    let mut m = |s: &str| s.chars().count() as f64 * 55.0;
+    let mut m = wb_page::label::approx_width;
     let mut out = Vec::new();
     // the id an agent knows an item by: its stable reference, else its stroke id
     let named = |it: &Item| it.st.rf.clone().unwrap_or_else(|| it.id.clone());
