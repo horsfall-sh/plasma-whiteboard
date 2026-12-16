@@ -1524,6 +1524,19 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     notes.extend(place_labels(&mut frames, &wanted));
     // where along its line each label starts: the end the caller named, else for a fan-out the
     // arrow's own last run when the label fits there, clear of the shared trunk
+    let label_faults = |frames: &[Value]| {
+        let mut n: HashMap<String, usize> = HashMap::new();
+        for f in crate::lint::lint(frames, 2000) {
+            let kind = f["lint"].as_str().unwrap_or("");
+            if let (true, Some(id)) = (kind.starts_with("label_"), f["id"].as_str()) {
+                *n.entry(id.to_string()).or_default() += 1;
+            }
+        }
+        n
+    };
+    let before = label_faults(&frames);
+    // the labels moved without being asked, with the place each had
+    let mut moved: Vec<(String, Option<Value>)> = Vec::new();
     for (e, said) in edges.iter().zip(&mut said) {
         let id = said["id"].clone();
         let Some(f) = frames.iter_mut().find(|f| f["sh"]["rf"] == id) else {
@@ -1540,7 +1553,27 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let Some(end) = end else { continue };
         let need = e.label_at.map_or(label_room(&e.label), |_| 0.0);
         if let Some(t) = run_at(f, end, need) {
+            let old = f["sh"].get("lt").cloned();
             f["sh"]["lt"] = json!(r(t));
+            if let (None, Some(id)) = (e.label_at, id.as_str()) {
+                moved.push((id.to_string(), old));
+            }
+        }
+    }
+    // a label that met new trouble on its own run goes back where it was
+    if !moved.is_empty() {
+        let after = label_faults(&frames);
+        for (id, old) in moved {
+            if after.get(&id) <= before.get(&id) {
+                continue;
+            }
+            let f = frames.iter_mut().find(|f| f["sh"]["rf"] == id.as_str());
+            if let Some(sh) = f.and_then(|f| f["sh"].as_object_mut()) {
+                match old {
+                    Some(t) => sh.insert("lt".into(), t),
+                    None => sh.remove("lt"),
+                };
+            }
         }
     }
     let boxes = crate::lint::label_boxes(&frames);
@@ -1595,6 +1628,13 @@ fn run_at(f: &Value, end: End, need: f64) -> Option<f64> {
     };
     if total <= 0.0 || run < need {
         return None;
+    }
+    // a straight line is one run: the label goes toward the asked end
+    if runs.len() == 1 {
+        return Some(match end {
+            End::First => 0.35,
+            End::Last => 0.65,
+        });
     }
     Some(match end {
         End::First => run / 2.0 / total,

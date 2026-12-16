@@ -391,6 +391,22 @@ fn jog_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
     })
 }
 
+/// Whether another arrow ends on a side this one ends on: the steps of a fan-out or fan-in
+/// come with sharing the side, and moving a shape for one arrow only bends the other.
+fn shares_a_side(a: &Arrow, all: &[Arrow]) -> bool {
+    let sides = |x: &Arrow| {
+        x.ends
+            .iter()
+            .flatten()
+            .map(|e| (e.n.clone(), e.s))
+            .collect::<Vec<_>>()
+    };
+    let mine = sides(a);
+    all.iter()
+        .filter(|o| o.name != a.name)
+        .any(|o| sides(o).iter().any(|s| mine.contains(s)))
+}
+
 /// How far two end shapes overlap across a run, when a straight line in that overlap would
 /// meet no third shape: the step between them can go even when the heads leave it no room.
 fn overlap_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
@@ -480,8 +496,10 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
             // a heavy line shows a smaller step
             let tol = if a.lw > JOG_TOL + 1.0 { 1.0 } else { JOG_TOL };
             if (level || plumb) && step > tol {
-                let fix = jog_fix(a, scene, level)
-                    .or_else(|| (step > NEAR_STEP).then(|| overlap_fix(a, scene, level))?);
+                let fix = jog_fix(a, scene, level).or_else(|| {
+                    (step > NEAR_STEP && !shares_a_side(a, ar))
+                        .then(|| overlap_fix(a, scene, level))?
+                });
                 if let Some(fix) = fix {
                     jogged = true;
                     out.push(json!({"lint":"jog","id":a.name,"jog":step.round(),"fix":fix}));
@@ -1004,6 +1022,36 @@ mod tests {
         };
         assert!(has(&board(1), "flow"));
         assert!(!has(&board(2), "flow"));
+    }
+
+    #[test]
+    fn a_step_between_overlapping_shapes_is_a_jog_unless_the_side_is_shared() {
+        let arrow = |name: &str, to: &str| {
+            let mut l = free(name, 0.003, [0.2, 0.05, 0.5, 0.12], None);
+            l["sh"]["a"] = json!({"n":"a","s":1,"t":0.5});
+            l["sh"]["b"] = json!({"n":to,"s":3,"t":0.5});
+            l["sh"]["rt"] = json!("elbow");
+            l["sh"]["w"] = json!([[0.35, 0.05], [0.35, 0.12]]);
+            l
+        };
+        let mut its = vec![
+            boxi("a", "rect", [0.0, 0.0, 0.2, 0.13]),
+            boxi("b", "rect", [0.5, 0.04, 0.7, 0.17]),
+            boxi("c", "rect", [0.5, 0.3, 0.7, 0.4]),
+            arrow("l", "b"),
+        ];
+        let jogs = |f: &[Value]| -> Vec<Value> {
+            f.iter().filter(|x| x["lint"] == "jog").cloned().collect()
+        };
+        assert!(!jogs(&lint(&its, 50)).is_empty());
+        its.push(arrow("m", "c"));
+        let f = lint(&its, 50);
+        assert!(
+            jogs(&f)
+                .iter()
+                .all(|j| !j.to_string().contains("overlap across")),
+            "{f:?}"
+        );
     }
 
     #[test]
