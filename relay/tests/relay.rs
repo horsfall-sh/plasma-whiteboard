@@ -4109,7 +4109,9 @@ async fn a_local_board_connects_at_once() {
         }
         let (c, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
         let took = from.elapsed();
-        eprintln!("local board {round} load and join: {took:?}");
+        // written past the harness's capture, so a passing run's log carries the number
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "local board {round} load and join: {took:?}").unwrap();
         assert!(took < Duration::from_millis(300), "{round}: {took:?}");
         drop(c);
     }
