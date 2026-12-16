@@ -1485,6 +1485,17 @@ fn dashed(o: &mut Vec<Op>, d: Dash, lw: f64, bw: f64) {
     }
 }
 
+/// How far a headless start is drawn in from its end point: a heavy stroke's round cap would
+/// otherwise reach half a width back over the border of the shape it leaves (R61). The stroke
+/// starts half a width in, so the cap's far edge sits on the border. Thin strokes keep theirs.
+fn start_cap(lw: f64) -> f64 {
+    if lw >= 4.0 {
+        lw / 2.0
+    } else {
+        0.0
+    }
+}
+
 /// A line: its stroke with a ripple at each of `hops` (distances from its start, board
 /// units), then its heads. A ripple is a low smooth wave, [`hop_r`] to each side of the
 /// crossing and [`ripple_h`] high: a hint that the two lines do not connect.
@@ -1500,7 +1511,11 @@ pub fn line_ops(p: &[f64; 4], w: f64, h: Heads, hops: &[f64], d: Dash, bw: f64) 
     let hl = head_len(w, bw);
     // the stroke stops inside a head, so its round cap does not poke out of the tip
     let (s0, s1) = (
-        if h.at_start() { hl * 0.8 } else { 0.0 },
+        if h.at_start() {
+            hl * 0.8
+        } else {
+            start_cap(lw).min(len)
+        },
         if h.at_end() { len - hl * 0.8 } else { len },
     );
     let at = |d: f64| (ax + dx * d, ay + dy * d);
@@ -1622,7 +1637,7 @@ pub fn bent_ops_as(
     let cut0 = if h.at_start() {
         (hl * 0.8).min(l0)
     } else {
-        0.0
+        start_cap(lw).min(l0)
     };
     let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
     o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
@@ -2028,6 +2043,34 @@ mod tests {
             100.0,
         );
         assert!(filled.iter().any(|o| matches!(o, Op::FillColor(_))));
+    }
+
+    #[test]
+    fn a_heavy_headless_start_is_drawn_in_so_its_cap_stays_off_the_border() {
+        let bw = 1000.0;
+        let p = [0.1, 0.1, 0.5, 0.1];
+        let start = |w: f64| {
+            let o = line_ops(&p, w, Heads::None, &[], Dash::Solid, bw);
+            let lw = o.iter().find_map(|x| match x {
+                Op::LineWidth(l) => Some(*l),
+                _ => None,
+            });
+            let m = o.iter().find_map(|x| match x {
+                Op::MoveTo(x, _) => Some(*x),
+                _ => None,
+            });
+            (lw.unwrap(), m.unwrap())
+        };
+        let (lw, x) = start(0.012);
+        assert!(
+            lw >= 4.0 && (x - (100.0 + lw / 2.0)).abs() < 1e-9,
+            "{lw} {x}"
+        );
+        let (lw, x) = start(0.001);
+        assert!(
+            lw < 4.0 && (x - 100.0).abs() < 1e-9,
+            "a thin start stays put"
+        );
     }
 
     #[test]
