@@ -136,7 +136,9 @@ const CEILINGS: [(&str, u64, u64); 8] = [
     ("4-two-arrows-end-at-one-point", 0, 0),
     ("5-thin-beside-thick", 2, 1),
     ("6-routes-near-a-frame", 1, 0),
-    ("7-pipeline", 5, 1),
+    // 5 -> 7: the item 19 jog rules name two steps these routes already had (g28 44, g29 4),
+    // same geometry as at 340390504f
+    ("7-pipeline", 7, 1),
     ("8-three-line-label-on-a-short-box", 0, 0),
 ];
 
