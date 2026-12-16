@@ -473,7 +473,8 @@ pub fn separate(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 
             let (ci, cj) = (coord(paths, &runs[i]), coord(paths, &runs[j]));
             let (si, sj) = (span(paths, &runs[i]), span(paths, &runs[j]));
             let overlap = si.1.min(sj.1) - si.0.max(sj.0);
-            if (ci - cj).abs() < gap - 1e-6 && overlap > 1e-4 {
+            // runs that meet end to end on one line read as one path: they are spread too
+            if (ci - cj).abs() < gap - 1e-6 && overlap > -gap {
                 let (ri, rj) = (root(&mut group, i), root(&mut group, j));
                 group[ri] = rj;
             }

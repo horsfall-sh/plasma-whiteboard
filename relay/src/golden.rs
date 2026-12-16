@@ -320,3 +320,36 @@ fn golden_wrap_keeps_tokens_whole_and_flags_the_overflow() {
     )];
     assert!(!fires(&roomy, "label_overflow"));
 }
+
+/// A-270 round 3, item 69: elbows leaving one side must not share one jog x, or their vertical
+/// runs touch end to end and read as one path. Each gets its own channel; `junction` flags it
+/// where two runs still meet on one line.
+#[test]
+fn golden_elbows_from_one_side_get_their_own_channel() {
+    // the lint fires on two runs that meet end to end on one line
+    let meet = vec![
+        run("p", [0.5, 0.1, 0.5, 0.2], None),
+        run("q", [0.5, 0.2, 0.5, 0.3], None),
+    ];
+    assert!(fires(&meet, "junction"));
+    let apart = vec![
+        run("p", [0.5, 0.1, 0.5, 0.2], None),
+        run("q", [0.6, 0.2, 0.6, 0.3], None),
+    ];
+    assert!(!fires(&apart, "junction"));
+    // one source, two targets above and below it: the two jogs are on their own channels
+    let at = |name: &str, x: f64, y: f64| {
+        let mut n = node(name, name, "rect");
+        n["x"] = json!(x);
+        n["y"] = json!(y);
+        n["w"] = json!(0.15);
+        n["h"] = json!(0.1);
+        n
+    };
+    let items = settle(json!({
+        "nodes":[at("s",0.1,0.25),at("t1",0.6,0.05),at("t2",0.6,0.45)],
+        "edges":[edge("s","t1","","normal"),edge("s","t2","","normal")]}))
+    .unwrap();
+    assert!(!fires(&items, "junction"));
+    assert!(!fires(&items, "collinear_overlap"));
+}
