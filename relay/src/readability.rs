@@ -94,7 +94,7 @@ fn crossing_count(items: &[Value]) -> usize {
 }
 
 /// The board as it would be after `op`, if the op changes anything.
-fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
+pub(crate) fn applied(items: &[Value], op: &Value) -> Option<Vec<Value>> {
     let stored: Vec<crate::edit::Item> = items
         .iter()
         .filter_map(|v| {

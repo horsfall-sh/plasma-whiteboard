@@ -1315,7 +1315,7 @@ impl Room {
                 .take(AGENT_READ_MAX)
                 .collect()
         };
-        crate::lint::lint_with(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
+        crate::lint::printed(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
     }
 
     /// Why new diagram names cannot be used: an edge name that a shape or item already has, or
