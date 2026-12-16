@@ -260,3 +260,43 @@ fn golden_defect_boards_fire_their_lint() {
     assert!(fires(&label(-0.12), "label_detached"));
     assert!(!fires(&label(0.0), "label_detached"));
 }
+
+/// A-270 round 3, items 65 and 66: the free ends of an arrow settle level with their partners, and
+/// neighbours apart on both axes use the facing sides. Each board fails without the rule.
+#[test]
+fn golden_free_ends_level_and_facing_sides() {
+    let planned = |name: &str, p: [f64; 4]| {
+        json!({"name":name,"text":name,"shape":"rect",
+            "x":p[0],"y":p[1],"w":p[2],"h":p[3]})
+    };
+    let arrow = |items: &[Value]| -> Value {
+        items
+            .iter()
+            .find(|i| i["sh"]["k"] == "line")
+            .cloned()
+            .expect("an arrow")
+    };
+    // 65: a tall box and a short one side by side, the short one inside the tall one's height
+    let items = settle(
+        json!({"nodes":[planned("a",[0.0,0.0,0.2,0.4]),planned("b",[0.6,0.12,0.2,0.1])],
+        "edges":[{"from":"a","to":"b","style":{"route":"straight"}}]}),
+    )
+    .unwrap();
+    let a = arrow(&items);
+    let p = a["pts"].as_array().unwrap();
+    let (y0, y1) = (p[1].as_f64().unwrap(), p[4].as_f64().unwrap());
+    assert!((y0 - y1).abs() < 0.002, "ends not level: {y0} vs {y1}");
+    assert!(
+        y0 > 0.12 && y0 < 0.22,
+        "level run outside the short box: {y0}"
+    );
+    // 66: neighbours apart on both axes, the side gap wider than the vertical gap
+    let items = settle(
+        json!({"nodes":[planned("a",[0.0,0.0,0.2,0.1]),planned("b",[0.7,0.3,0.2,0.1])],
+        "edges":[{"from":"a","to":"b","style":{"route":"elbow"}}]}),
+    )
+    .unwrap();
+    let a = arrow(&items);
+    assert_eq!(a["sh"]["a"]["s"], 1, "{a}");
+    assert_eq!(a["sh"]["b"]["s"], 3, "{a}");
+}

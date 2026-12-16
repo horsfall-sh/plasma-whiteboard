@@ -51,8 +51,6 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
         (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
         (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
     );
-    // Shapes side by side whose vertical gap is too small for a square run between them
-    // (a head and a bend need about 0.05): leave and enter across the side gap instead.
     let vgap = if dy >= 0.0 {
         bb[1] - ba[3]
     } else {
@@ -63,7 +61,11 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
     } else {
         ba[0] - bb[2]
     };
-    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (vgap < 0.05 && xgap > vgap.max(0.0));
+    // Shapes that overlap across the run meet across it. Shapes apart on both axes (a column
+    // to the side) use the facing sides and one elbow when the side gap is the wider; the top
+    // and bottom are for shapes in one column.
+    let xover = ba[0] < bb[2] && bb[0] < ba[2];
+    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (!xover && xgap > vgap.max(0.0));
     let (s, t) = if level {
         if dx >= 0.0 {
             (1, 3)
@@ -87,6 +89,43 @@ pub fn auto_sides(a: &Node, b: &Node) -> (u8, u8) {
         }
     };
     (tri(a.kind, s), tri(b.kind, t))
+}
+
+/// `t` along `side` of a box for the page coordinate `c` along that side. `t` runs clockwise:
+/// the top and right sides with the axes, the bottom and left sides against them.
+fn t_at(side: u8, bb: &[f64; 4], c: f64) -> f64 {
+    let (i0, i1) = if side % 2 == 1 { (1, 3) } else { (0, 2) };
+    let f = (c - bb[i0]) / (bb[i1] - bb[i0]);
+    if side % 4 >= 2 {
+        1.0 - f
+    } else {
+        f
+    }
+}
+
+/// The page coordinate (along the side) a free end should sit at to run level with its partner:
+/// where the partner's centre falls inside this side's span (or this end's centre inside the
+/// partner's), otherwise the middle of the overlap. None when the sides do not face, the
+/// shapes do not overlap across the run, or a triangle is involved.
+fn level_at(sd: &[u8; 2], node: &[Node; 2], k: usize) -> Option<f64> {
+    let o = 1 - k;
+    if (sd[k] + 2) % 4 != sd[o] % 4 || node.iter().any(|n| n.kind != BoxKind::Rect) {
+        return None;
+    }
+    let (i0, i1) = if sd[k] % 2 == 1 { (1, 3) } else { (0, 2) };
+    let (a, b) = (&node[k].bb, &node[o].bb);
+    let (ca, cb) = ((a[i0] + a[i1]) / 2.0, (b[i0] + b[i1]) / 2.0);
+    let inside = |c: f64, r: &[f64; 4]| c >= r[i0] && c <= r[i1];
+    let (lo, hi) = (a[i0].max(b[i0]), a[i1].min(b[i1]));
+    if hi <= lo {
+        return None;
+    }
+    Some(match (inside(cb, a), inside(ca, b)) {
+        (true, true) => (ca + cb) / 2.0,
+        (true, false) => cb,
+        (false, true) => ca,
+        _ => (lo + hi) / 2.0,
+    })
 }
 
 /// Two free ends on facing sides of shapes that overlap across the run (heights for left and
@@ -118,7 +157,7 @@ fn level_run(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
             if edge >= 0.5 {
                 continue;
             }
-            t[k] = ((mid - bb[i0]) / span).clamp(edge, 1.0 - edge);
+            t[k] = t_at(s[k], bb, mid).clamp(edge, 1.0 - edge);
         }
     }
 }
@@ -141,10 +180,14 @@ fn snap_level(t: &mut [f64; 2], s: &[u8; 2], pin: &[u8; 2], node: &[Node; 2]) {
     if sa <= 0.0 || sb <= 0.0 {
         return;
     }
-    let (ca, cb) = (a[i0] + t[0] * sa, b[i0] + t[1] * sb);
+    let coord = |bb: &[f64; 4], side: u8, t: f64| {
+        let f = if side % 4 >= 2 { 1.0 - t } else { t };
+        bb[i0] + f * (bb[i1] - bb[i0])
+    };
+    let (ca, cb) = (coord(a, s[0], t[0]), coord(b, s[1], t[1]));
     let off = (ca - cb).abs();
     if off > 1e-9 && off <= SLOPE {
-        let want = (ca - b[i0]) / sb;
+        let want = t_at(s[1], b, ca);
         if (0.05..=0.95).contains(&want) {
             t[1] = want;
         }
@@ -163,20 +206,95 @@ fn along(side: u8, p: (f64, f64)) -> f64 {
 /// Ends on one side of one shape: the (shape, side) and the (line, end) pairs on it.
 type SideGroup = ((String, u8), Vec<(usize, usize)>);
 
+/// An arrow being planned: its sides, `t`s and pins, the shapes at its ends, and whether
+/// anything about it moved.
+struct W {
+    s: [u8; 2],
+    t: [f64; 2],
+    pin: [u8; 2],
+    node: [Node; 2],
+    name: [String; 2],
+    touched: bool,
+}
+
+/// The least distance, in page units, between two ends on one side: a head length and a little.
+const END_GAP: f64 = 0.036;
+
+/// Ends sharing one side: put each free end level with its partner (a straight run) where the
+/// partner lies across the side, and move apart only the ends that then collide, by the least
+/// gap that clears them. Ends with nothing to level with keep the even slots they were given.
+/// Gives up (keeping the even slots) when the ends cannot fit at that gap.
+fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
+    let (i0, k0) = g[0];
+    let (side, bb) = {
+        let w = ws[i0].as_ref().expect("grouped");
+        (w.s[k0], w.node[k0].bb)
+    };
+    let (a0, a1) = if side % 2 == 1 { (1, 3) } else { (0, 2) };
+    let span = bb[a1] - bb[a0];
+    if span <= 0.0 {
+        return;
+    }
+    let edge = (0.032 / span).max(0.1);
+    let gap = END_GAP / span;
+    if edge >= 0.5 || gap * (g.len() as f64 - 1.0) > 1.0 - 2.0 * edge {
+        return;
+    }
+    // (t now, can move, end)
+    let mut ends: Vec<(f64, bool, (usize, usize))> = Vec::new();
+    let mut any = false;
+    for &(i, k) in g {
+        let w = ws[i].as_ref().expect("grouped");
+        let want = if w.pin[k] == 2 {
+            None
+        } else {
+            level_at(&w.s, &w.node, k)
+        };
+        any |= want.is_some();
+        let t = match want {
+            Some(c) => t_at(side, &bb, c).clamp(edge, 1.0 - edge),
+            None => w.t[k],
+        };
+        ends.push((t, w.pin[k] != 2, (i, k)));
+    }
+    if !any {
+        return;
+    }
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    for _ in 0..2 {
+        for j in 1..ends.len() {
+            let floor = ends[j - 1].0 + gap;
+            if ends[j].1 && ends[j].0 < floor {
+                ends[j].0 = floor;
+            }
+        }
+        for j in (0..ends.len() - 1).rev() {
+            let ceil = ends[j + 1].0 - gap;
+            if ends[j].1 && ends[j].0 > ceil {
+                ends[j].0 = ceil;
+            }
+        }
+    }
+    if ends
+        .iter()
+        .any(|e| e.1 && !(edge - 1e-9..=1.0 - edge + 1e-9).contains(&e.0))
+        || ends.windows(2).any(|p| p[1].0 - p[0].0 < gap - 1e-9)
+    {
+        return;
+    }
+    for (t, movable, (i, k)) in ends {
+        if movable {
+            ws[i].as_mut().expect("grouped").t[k] = t;
+        }
+    }
+}
+
 /// Re-pick sides and spread the arrows on a shared side. `lines` are the arrows with both ends
 /// on a shape in `nodes`; an arrow whose ends are not where its stored sides put them (a shape
 /// moved or was resized) or that is forced gets its free sides picked again. Ends on one side of
 /// a shape are spread at 1/(n+1), 2/(n+1) ... in the order that keeps them from crossing,
 /// but only where something moved, so a board nobody touched is laid out as it was.
 pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
-    struct W {
-        s: [u8; 2],
-        t: [f64; 2],
-        pin: [u8; 2],
-        node: [Node; 2],
-        name: [String; 2],
-        touched: bool,
-    }
     let mut ws: Vec<Option<W>> = Vec::new();
     for l in lines {
         let (Some(na), Some(nb)) = (nodes.get(&l.a.n), nodes.get(&l.b.n)) else {
@@ -238,6 +356,10 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
     }
     for (_, g) in &groups {
         let live = |&(i, _): &(usize, usize)| ws[i].as_ref().is_some_and(|w| w.touched);
+        if g.len() == 1 && live(&g[0]) {
+            level_spread(&mut ws, g);
+            continue;
+        }
         if g.len() < 2 || !g.iter().any(live) {
             continue;
         }
@@ -272,6 +394,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
         for (e, t) in free.iter().zip(slots) {
             ws[e.0].as_mut().expect("grouped").t[e.1] = t;
         }
+        level_spread(&mut ws, g);
     }
     lines
         .iter()
@@ -571,6 +694,20 @@ mod tests {
     }
 
     #[test]
+    fn neighbours_apart_on_both_axes_use_the_facing_sides_when_the_side_gap_is_wider() {
+        // b is right of and 0.1 below a: the side gap (0.3) is wider than the vertical (0.1)
+        let n = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.5, 0.3, 0.6, 0.4])]);
+        let (sa, sb) = auto_sides(&n["a"], &n["b"]);
+        assert_eq!((sa, sb), (1, 3));
+        // in one column (overlapping across) the top and bottom stay
+        let n = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.12, 0.5, 0.22, 0.6])]);
+        assert_eq!(auto_sides(&n["a"], &n["b"]), (2, 0));
+        // a wider vertical gap keeps top and bottom
+        let n = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.25, 0.6, 0.35, 0.7])]);
+        assert_eq!(auto_sides(&n["a"], &n["b"]), (2, 0));
+    }
+
+    #[test]
     fn a_moved_shape_gets_new_sides_unless_the_end_is_pinned() {
         let before = nodes(&[("a", [0.1, 0.1, 0.2, 0.2]), ("b", [0.5, 0.1, 0.6, 0.2])]);
         let mut l = [ln("x", "a", "b", &before, 1, 3)];
@@ -645,6 +782,41 @@ mod tests {
         assert!((0.004 + t * 0.1 - 0.05).abs() < 1e-9, "{t}");
         // a slope of 5 percent of the page is a bend somebody drew: it is left alone
         assert_eq!(run(0.05), (3, 0.5));
+    }
+
+    #[test]
+    fn ends_sharing_a_side_run_level_with_their_partners_and_only_collisions_are_spread() {
+        let n = nodes(&[
+            ("hub", [0.4, 0.0, 0.5, 0.5]),
+            ("u", [0.0, 0.05, 0.1, 0.15]),
+            ("v", [0.0, 0.3, 0.1, 0.4]),
+            ("w", [0.0, 0.31, 0.1, 0.41]),
+        ]);
+        let go = |names: &[&str]| {
+            let l: Vec<Ln> = names
+                .iter()
+                .map(|x| {
+                    let mut l = ln(x, x, "hub", &n, 1, 3);
+                    l.force = true;
+                    l
+                })
+                .collect();
+            replan(&n, &l)
+        };
+        // t runs up the left side: the end is at y = 0.5 - t * 0.5
+        let y = |d: &Done| 0.5 - 0.5 * d.b.1;
+        let d = go(&["u", "v"]);
+        assert!(
+            (y(&d[0]) - 0.1).abs() < 1e-9 && (y(&d[1]) - 0.35).abs() < 1e-9,
+            "{d:?}"
+        );
+        // the partner's own end is level with it too: a straight run
+        assert!((0.05 + 0.1 * d[0].a.1 - 0.1).abs() < 1e-9, "{d:?}");
+        // v and w are 0.01 apart: they are pushed apart by the gap, about their middle
+        let d = go(&["v", "w"]);
+        let (yv, yw) = (y(&d[0]), y(&d[1]));
+        assert!((yv - yw).abs() >= END_GAP - 1e-9, "{d:?}");
+        assert!(((yv + yw) / 2.0 - 0.355).abs() < 0.03, "{d:?}");
     }
 
     #[test]

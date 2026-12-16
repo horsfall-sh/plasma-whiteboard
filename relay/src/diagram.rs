@@ -37,6 +37,8 @@ struct Node {
     group: Option<String>,
     /// A planned place (`x`, `y` on the node): it keeps it, whatever the layers say.
     fixed: Option<(f64, f64)>,
+    /// Another node of the call to sit level with (centre to centre, across the layers).
+    level_with: Option<String>,
     w: f64,
     h: f64,
     layer: usize,
@@ -138,6 +140,50 @@ fn sides(a: &Node, b: &Node, right: bool, forward: bool, same: bool) -> (u8, u8)
     }
 }
 
+/// Sides from where two placed nodes actually are (A-270 G1): one above the other leave and enter
+/// by the bottom and top; side by side by the facing sides; apart on both axes by the facing
+/// sides when the side gap is the wider. The same rule as a free end's re-pick in a reroute.
+fn placed_sides(a: &Node, b: &Node) -> (u8, u8) {
+    let (ba, bb) = (
+        [a.x, a.y, a.x + a.w, a.y + a.h],
+        [b.x, b.y, b.x + b.w, b.y + b.h],
+    );
+    let (dx, dy) = (
+        (bb[0] + bb[2] - ba[0] - ba[2]) / 2.0,
+        (bb[1] + bb[3] - ba[1] - ba[3]) / 2.0,
+    );
+    let vgap = if dy >= 0.0 {
+        bb[1] - ba[3]
+    } else {
+        ba[1] - bb[3]
+    };
+    let xgap = if dx >= 0.0 {
+        bb[0] - ba[2]
+    } else {
+        ba[0] - bb[2]
+    };
+    let xover = ba[0] < bb[2] && bb[0] < ba[2];
+    let level = (ba[1] < bb[3] && bb[1] < ba[3]) || (!xover && xgap > vgap.max(0.0));
+    let (sa, sb) = match (level, if level { dx >= 0.0 } else { dy >= 0.0 }) {
+        (true, true) => (1, 3),
+        (true, false) => (3, 1),
+        (false, true) => (2, 0),
+        (false, false) => (0, 2),
+    };
+    let tri = |n: &Node, s: u8| {
+        if n.kind == "tri" {
+            match s {
+                1 => 0,
+                3 => 2,
+                _ => 1,
+            }
+        } else {
+            s
+        }
+    };
+    (tri(a, sa), tri(b, sb))
+}
+
 /// Lay out a diagram. `args` is the tool's argument object; `nonce` makes the item ids
 /// unique to this call. Err is a short plain reason the agent may be told (it never names
 /// anything outside the call's own arguments).
@@ -158,6 +204,12 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         None | Some("right") => true,
         Some("down") => false,
         _ => return Err("direction: right or down".into()),
+    };
+    let partners = match args.get("align").and_then(Value::as_str) {
+        None => false,
+        Some("partners") => true,
+        Some("none") => false,
+        _ => return Err("align: partners or none".into()),
     };
     let ox = args
         .pointer("/origin/x")
@@ -250,7 +302,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
             _ => None,
         };
+        let level_with = match n.get("level_with") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(x)) if valid_id(x) => Some(x.clone()),
+            _ => return Err("node level_with: the name of another node of this call".into()),
+        };
         nodes.push(Node {
+            level_with,
             fixed,
             name: name.to_string(),
             text,
@@ -266,6 +324,16 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         });
     }
 
+    let targets: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|n| match &n.level_with {
+            None => Ok(None),
+            Some(t) => match at.get(t) {
+                Some(&j) if t != &n.name => Ok(Some(j)),
+                _ => Err("node level_with: the name of another node of this call".to_string()),
+            },
+        })
+        .collect::<Result<_, _>>()?;
     struct Edge {
         a: usize,
         b: usize,
@@ -397,6 +465,51 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             }
             pos += thick[li] + gap_layer;
         }
+        if partners || targets.iter().any(Option::is_some) {
+            // line the layers up in order: a node sits level with the node it names, or with
+            // the middle of its partners in the layers before it; then the nodes of a layer are
+            // pushed apart by the gap, going down (or across)
+            let size = |nodes: &[Node], i: usize| if right { nodes[i].h } else { nodes[i].w };
+            let start = |nodes: &[Node], i: usize| if right { nodes[i].y } else { nodes[i].x };
+            let base = if right { oy } else { ox };
+            for (li, c) in cols.iter().enumerate() {
+                let mut want: Vec<(f64, usize)> = Vec::new();
+                for &i in c {
+                    let mut centre = start(&nodes, i) + size(&nodes, i) / 2.0;
+                    let before = |j: usize| nodes[j].layer < li;
+                    if let Some(j) = targets[i].filter(|&j| before(j)) {
+                        centre = start(&nodes, j) + size(&nodes, j) / 2.0;
+                    } else if partners {
+                        let ps: Vec<f64> = edges
+                            .iter()
+                            .filter(|e| e.b == i && before(e.a))
+                            .map(|e| start(&nodes, e.a) + size(&nodes, e.a) / 2.0)
+                            .collect();
+                        if !ps.is_empty() {
+                            centre = ps.iter().sum::<f64>() / ps.len() as f64;
+                        }
+                    }
+                    want.push((centre, i));
+                }
+                want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let mut edge = f64::MIN;
+                let mut tops: Vec<(usize, f64)> = Vec::new();
+                for (centre, i) in want {
+                    let top = (centre - size(&nodes, i) / 2.0).max(edge);
+                    edge = top + size(&nodes, i) + gap_node;
+                    tops.push((i, top));
+                }
+                let lift = tops.iter().map(|t| t.1).fold(f64::MAX, f64::min);
+                let down = if lift < base { base - lift } else { 0.0 };
+                for (i, top) in tops {
+                    if right {
+                        nodes[i].y = top + down;
+                    } else {
+                        nodes[i].x = top + down;
+                    }
+                }
+            }
+        }
         for nd in nodes.iter_mut() {
             if let Some((x, y)) = nd.fixed {
                 nd.x = x;
@@ -449,6 +562,9 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         .iter()
         .map(|e| {
             let (a, b) = (&nodes[e.a], &nodes[e.b]);
+            if a.fixed.is_some() || b.fixed.is_some() {
+                return placed_sides(a, b);
+            }
             let same = a.layer == b.layer;
             let forward = a.layer < b.layer || (same && e.a < e.b);
             sides(a, b, right, forward, same)
@@ -479,7 +595,15 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
             "pts":[r(pa.0),r(pa.1),0.5,r(pb.0),r(pb.1),0.5],"sh":sh});
         look::apply(&mut f, &e.style)?;
-        if let Some(rt) = e.style.get("route") {
+        // an arrow to or from a placed node bends once by default; a plain straight run would
+        // slant across the board when the two are not level
+        let placed = nodes[e.a].fixed.is_some() || nodes[e.b].fixed.is_some();
+        let route = e
+            .style
+            .get("route")
+            .cloned()
+            .or_else(|| placed.then(|| json!("elbow")));
+        if let Some(rt) = route.as_ref() {
             let how = rt.as_str().unwrap_or("");
             match wb_page::route::RouteKind::from_key(how) {
                 Some(kind) => {
@@ -682,6 +806,59 @@ mod tests {
         assert!(bad(json!({"nodes":[{"name":"a","x":0.1}]})).contains("both"));
         assert!(bad(json!({"nodes":[{"name":"a","x":1.9,"y":0.1,"w":0.5}]})).contains("off"));
         assert!(bad(json!({"nodes":[{"name":"a","w":9}]})).contains("node w"));
+    }
+
+    #[test]
+    fn partners_are_levelled_with_the_nodes_they_name_or_the_middle_of_their_sources() {
+        let ymid = |f: &[Value], n: &str| {
+            let p = shape(f, n)["pts"].as_array().unwrap().clone();
+            (p[1].as_f64().unwrap() + p[4].as_f64().unwrap()) / 2.0
+        };
+        let nodes = json!([{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"},{"name":"z"}]);
+        let edges = json!([{"from":"a","to":"d"},{"from":"b","to":"d"},{"from":"c","to":"z"}]);
+        // without it d sits wherever the layer puts it; with it d is between a and b
+        let f = frames(json!({"nodes":nodes,"edges":edges,"align":"partners"}));
+        let want = (ymid(&f, "a") + ymid(&f, "b")) / 2.0;
+        assert!((ymid(&f, "d") - want).abs() < 0.2, "{f:?}");
+        // a named node is level with its partner, to the pixel when nothing is in the way
+        let f = frames(
+            json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"c","level_with":"a"}],
+            "edges":[{"from":"a","to":"b"},{"from":"b","to":"c"}]}),
+        );
+        assert!((ymid(&f, "c") - ymid(&f, "a")).abs() < 1e-3, "{f:?}");
+        let bad = |v: Value| layout(&v, "t", true).err().unwrap();
+        assert!(bad(json!({"nodes":[{"name":"a","level_with":"q"}]})).contains("level_with"));
+        assert!(bad(json!({"nodes":[{"name":"a"}],"align":"x"})).contains("align"));
+    }
+
+    #[test]
+    fn placed_nodes_get_sides_from_where_they_are_and_an_elbow_by_default() {
+        let at = |nodes: Value| {
+            let f = frames(json!({"nodes":nodes,"edges":[{"from":"a","to":"b"}]}));
+            f.into_iter().find(|x| x["sh"]["k"] == "line").unwrap()
+        };
+        // below: bottom to top
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.0,"y":0.4,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(2), Some(0))
+        );
+        // beside: side to side
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.6,"y":0.0,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(1), Some(3))
+        );
+        // apart on both axes, the side gap wider: facing sides and one elbow
+        let l = at(json!([{"name":"a","x":0.0,"y":0.0,"w":0.2,"h":0.1},
+            {"name":"b","x":0.7,"y":0.3,"w":0.2,"h":0.1}]));
+        assert_eq!(
+            (l["sh"]["a"]["s"].as_u64(), l["sh"]["b"]["s"].as_u64()),
+            (Some(1), Some(3))
+        );
+        assert!(l["sh"]["w"].is_array(), "{l}");
     }
 
     #[test]
