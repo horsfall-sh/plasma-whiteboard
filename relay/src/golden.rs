@@ -497,7 +497,9 @@ fn golden_printed_fixes_work_when_applied_once() {
         let items = settle(args).unwrap();
         let faults = |v: &[Value]| {
             let mut all = lint::lint(v, 2000);
-            all.extend(crate::readability::readability(v));
+            // as `grouped` prints it: an op is there only once `checked` has tried it
+            let advice = crate::readability::readability(v);
+            all.extend(crate::readability::checked(v, advice));
             all
         };
         let before = crossings(&items);

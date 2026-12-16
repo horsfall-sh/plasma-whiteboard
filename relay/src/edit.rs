@@ -2021,7 +2021,7 @@ mod tests {
         );
         assert!(run(json!([{"op":"set_group","id":"mine","group":"tier-2"}])).is_ok());
         assert!(run(json!([{"op":"set_group","ids":["a1"],"group":null}])).is_ok());
-        let e = run(json!([{"op":"set_group","id":"a1","group":"bad name"}]))
+        let e = run(json!([{"op":"set_group","id":"a1","group":"bad/name"}]))
             .err()
             .expect("an error");
         assert!(e.contains("group:"), "{e}");
