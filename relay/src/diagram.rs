@@ -634,13 +634,19 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             let (far_x, far_y) = nodes.iter().fold((0.0f64, 0.0f64), |m, n| {
                 (m.0.max(n.x + n.w), m.1.max(n.y + n.h))
             });
+            // the bounding box only has to be on the page (A-270 91)
+            let (page_x, page_y) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
             if !all_fixed
-                && (far_x > 1.95 || far_y > 1.1 || nodes.iter().any(|n| n.x < -0.95 || n.y < -0.45))
+                && (far_x > page_x.1
+                    || far_y > page_y.1
+                    || nodes.iter().any(|n| n.x < page_x.0 || n.y < page_y.0))
             {
                 fit = Err(format!(
-                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the board gives 1.95 and 1.10 from the origin; draw it in two calls or shorten the text",
+                    "the diagram does not fit: it needs {:.2} across and {:.2} down but the page gives {:.2} and {:.2} from the origin; move the origin up or left, draw it in two calls or shorten the text",
                     far_x - ox,
-                    far_y - oy
+                    far_y - oy,
+                    page_x.1 - ox,
+                    page_y.1 - oy
                 ));
                 continue;
             }
@@ -1293,6 +1299,20 @@ mod tests {
             .map(|i| json!({"name":format!("n{i}")}))
             .collect();
         assert!(bad(json!({"nodes":many})).contains("nodes"));
+    }
+
+    /// A-270 91: a box that fits the page from its origin is not turned away.
+    #[test]
+    fn a_placed_diagram_that_fits_the_page_is_drawn() {
+        let ok = layout(
+            &json!({"origin":{"x":0.05,"y":0.05},"nodes":[
+                {"name":"a","x":0.05,"y":0.05,"w":0.3,"h":0.1},
+                {"name":"b","x":1.66,"y":0.52,"w":0.3,"h":0.1},
+                {"name":"c"}]}),
+            "t",
+            true,
+        );
+        assert!(ok.is_ok(), "{:?}", ok.err());
     }
 
     #[test]
