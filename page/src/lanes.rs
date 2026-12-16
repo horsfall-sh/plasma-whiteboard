@@ -328,6 +328,82 @@ pub fn separate(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 
             }
         }
     }
+    keep_off_end_runs(paths, gaps, obstacles);
+}
+
+/// The first and last run of a route hold its end points and cannot move; a middle run of
+/// another route that lies closer to one than the gap is moved away from it, on the side it
+/// was already on.
+fn keep_off_end_runs(paths: &mut [Vec<(f64, f64)>], gaps: &[f64], obstacles: &[[f64; 4]]) {
+    // (path, vertical?, cross coordinate, span)
+    let mut fixed: Vec<(usize, bool, f64, (f64, f64))> = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        if p.len() < 3 {
+            continue;
+        }
+        for k in [0, p.len() - 2] {
+            let (a, b) = (p[k], p[k + 1]);
+            if (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() > 1e-6 {
+                fixed.push((i, true, a.0, (a.1.min(b.1), a.1.max(b.1))));
+            } else if (a.1 - b.1).abs() < 1e-6 && (a.0 - b.0).abs() > 1e-6 {
+                fixed.push((i, false, a.1, (a.0.min(b.0), a.0.max(b.0))));
+            }
+        }
+    }
+    for pi in 0..paths.len() {
+        if paths[pi].len() < 4 {
+            continue;
+        }
+        for k in 1..paths[pi].len() - 2 {
+            let (a, b) = (paths[pi][k], paths[pi][k + 1]);
+            let v = if (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() > 1e-6 {
+                true
+            } else if (a.1 - b.1).abs() < 1e-6 && (a.0 - b.0).abs() > 1e-6 {
+                false
+            } else {
+                continue;
+            };
+            let (was, span) = if v {
+                (a.0, (a.1.min(b.1), a.1.max(b.1)))
+            } else {
+                (a.1, (a.0.min(b.0), a.0.max(b.0)))
+            };
+            let mut to = was;
+            for f in fixed.iter().filter(|f| f.0 != pi && f.1 == v) {
+                let gap = gaps[pi].max(gaps[f.0]);
+                let overlap = span.1.min(f.3 .1) - span.0.max(f.3 .0);
+                if (to - f.2).abs() < gap - 1e-6 && overlap > 1e-4 {
+                    to = if to >= f.2 { f.2 + gap } else { f.2 - gap };
+                }
+            }
+            let around: Vec<f64> = [k - 1, k + 2]
+                .iter()
+                .map(|&q| if v { paths[pi][q].0 } else { paths[pi][q].1 })
+                .collect();
+            for o in around {
+                if was > o + 1e-6 {
+                    to = to.max(o + 0.004);
+                } else if was < o - 1e-6 {
+                    to = to.min(o - 0.004);
+                }
+            }
+            if (to - was).abs() < 1e-6 {
+                continue;
+            }
+            let mut moved = paths[pi].clone();
+            for q in [k, k + 1] {
+                if v {
+                    moved[q].0 = to;
+                } else {
+                    moved[q].1 = to;
+                }
+            }
+            let mid_pts = &moved[1..moved.len() - 1];
+            if crate::route::clear_of(moved[0], mid_pts, moved[moved.len() - 1], obstacles) {
+                paths[pi] = moved;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -484,5 +560,17 @@ mod tests {
         let q = p.clone();
         separate(&mut p, &[0.025, 0.025], &wall);
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn a_middle_run_keeps_off_another_routes_end_run() {
+        // route 0 comes down into its end on x = 0.5; route 1 has a middle run on the same x
+        let mut p = vec![
+            vec![(0.3, 0.2), (0.5, 0.2), (0.5, 0.3)],
+            vec![(0.1, 0.1), (0.5, 0.1), (0.5, 0.28), (0.9, 0.28)],
+        ];
+        separate(&mut p, &[0.025, 0.025], &[]);
+        assert!((p[1][1].0 - 0.5).abs() >= 0.025 - 1e-9, "{:?}", p[1]);
+        assert_eq!(p[1][1].0, p[1][2].0);
     }
 }
