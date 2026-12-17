@@ -20,6 +20,8 @@ pub enum RouteKind {
     Curve,
     /// A smooth spline that flows round the shapes.
     Lazy,
+    /// One S-curve from end to end; it has no waypoints and ignores shapes in the way.
+    Smooth,
 }
 
 impl RouteKind {
@@ -28,6 +30,7 @@ impl RouteKind {
             RouteKind::Elbow => "elbow",
             RouteKind::Curve => "curve",
             RouteKind::Lazy => "lazy",
+            RouteKind::Smooth => "smooth",
         }
     }
     pub fn from_key(k: &str) -> Option<RouteKind> {
@@ -35,6 +38,7 @@ impl RouteKind {
             "elbow" => RouteKind::Elbow,
             "curve" => RouteKind::Curve,
             "lazy" => RouteKind::Lazy,
+            "smooth" => RouteKind::Smooth,
             _ => return None,
         })
     }
@@ -751,9 +755,26 @@ mod tests {
 
     #[test]
     fn route_kinds_round_trip_their_keys() {
-        for k in [RouteKind::Elbow, RouteKind::Curve, RouteKind::Lazy] {
+        for k in [
+            RouteKind::Elbow,
+            RouteKind::Curve,
+            RouteKind::Lazy,
+            RouteKind::Smooth,
+        ] {
             assert_eq!(RouteKind::from_key(k.key()), Some(k));
         }
         assert_eq!(RouteKind::from_key("straight"), None);
+    }
+}
+
+/// The one cubic of a `Smooth` line from `a` to `b`: it leaves and arrives along the longer axis.
+pub fn s_curve(a: (f64, f64), b: (f64, f64)) -> [(f64, f64); 3] {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if dy.abs() >= dx.abs() {
+        let ym = (a.1 + b.1) / 2.0;
+        [(a.0, ym), (b.0, ym), b]
+    } else {
+        let xm = (a.0 + b.0) / 2.0;
+        [(xm, a.1), (xm, b.1), b]
     }
 }

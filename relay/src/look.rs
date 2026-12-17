@@ -273,8 +273,11 @@ pub fn style_errors(o: &Value) -> Vec<String> {
     };
     for (key, val) in &st {
         if key == "route" {
-            if !matches!(val.as_str(), Some("straight" | "elbow" | "curve" | "lazy")) {
-                out.push("route: straight, elbow, curve or lazy".into());
+            if !matches!(
+                val.as_str(),
+                Some("straight" | "elbow" | "curve" | "lazy" | "smooth")
+            ) {
+                out.push("route: straight, elbow, curve, lazy or smooth".into());
             }
             continue;
         }

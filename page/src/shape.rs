@@ -1091,6 +1091,9 @@ impl Scene {
         if !square {
             return None;
         }
+        if kind == crate::route::RouteKind::Smooth {
+            return Vec::new();
+        }
         let node = |n: &str| moved(n).or_else(|| self.nodes.get(n).copied());
         for (e, at, next) in [(a, (p[0], p[1]), q[0]), (b, (p[2], p[3]), q[last])] {
             let Some(e) = e else { continue };
@@ -1700,7 +1703,8 @@ pub fn bent_ops_as(
     rt: Option<crate::route::RouteKind>,
 ) -> Vec<Op> {
     use crate::route::RouteKind;
-    if bends.is_empty() {
+    let smooth = rt == Some(RouteKind::Smooth);
+    if bends.is_empty() && !smooth {
         return line_ops(p, w, h, &[], d, bw);
     }
     let lw = line_w(w, bw, 0.5);
@@ -1731,8 +1735,21 @@ pub fn bent_ops_as(
     };
     let hl = head_len(w, bw);
     let n = v.len();
-    let (d0x, d0y, l0) = unit(v[0], v[1]);
-    let (d1x, d1y, l1) = unit(v[n - 2], v[n - 1]);
+    let (mut d0x, mut d0y, mut l0) = unit(v[0], v[1]);
+    let (mut d1x, mut d1y, mut l1) = unit(v[n - 2], v[n - 1]);
+    let one = if smooth && n == 2 {
+        let [c1, c2, e] = crate::route::s_curve(v[0], v[1]);
+        let (a, b) = (unit(v[0], c1), unit(c2, e));
+        if a.2 > 1e-9 {
+            (d0x, d0y, l0) = a;
+        }
+        if b.2 > 1e-9 {
+            (d1x, d1y, l1) = b;
+        }
+        Some([c1, c2, e])
+    } else {
+        None
+    };
     // the stroke stops inside a head, as on a straight line
     let cut0 = if h.at_start() {
         (hl * 0.8).min(l0)
@@ -1741,8 +1758,11 @@ pub fn bent_ops_as(
     };
     let cut1 = if h.at_end() { (hl * 0.8).min(l1) } else { 0.0 };
     o.push(Op::MoveTo(v[0].0 + d0x * cut0, v[0].1 + d0y * cut0));
-    if rt == Some(RouteKind::Lazy) {
-        let segs = crate::route::spline(v[0], &v[1..n - 1], v[n - 1]);
+    if rt == Some(RouteKind::Lazy) || one.is_some() {
+        let segs = match one {
+            Some(c) => vec![c],
+            None => crate::route::spline(v[0], &v[1..n - 1], v[n - 1]),
+        };
         let last = segs.len() - 1;
         let (mut e1x, mut e1y) = (d1x, d1y);
         for (k, [c1, c2, e]) in segs.into_iter().enumerate() {
@@ -1826,7 +1846,7 @@ pub fn item_ops(it: &Item, scene: &Scene, bw: f64) -> Option<(Vec<Op>, Option<[f
             } else {
                 vec![]
             };
-            let ops = if s.bends.is_empty() {
+            let ops = if s.bends.is_empty() && it.st.rt != Some(crate::route::RouteKind::Smooth) {
                 line_ops(&s.p, s.w, s.h, &hops, it.st.d, bw)
             } else {
                 bent_ops_as(&s.p, &s.bends, s.w, s.h, it.st.d, bw, it.st.rt)
@@ -2862,6 +2882,40 @@ mod tests {
         // a node on top of an end is dropped, not a zero-length side
         let o = bent_ops(&p, &[(0.0, 0.0)], 0.004, Heads::None, Dash::Solid, bw);
         assert!(o.iter().all(|op| !matches!(op, Op::Bezier(..))), "{o:?}");
+    }
+
+    #[test]
+    fn a_smooth_line_with_no_nodes_draws_as_one_bezier_with_heads() {
+        use crate::route::RouteKind;
+        let bw = 1000.0;
+        let p = [0.1, 0.1, 0.5, 0.4];
+        let o = bent_ops_as(
+            &p,
+            &[],
+            0.004,
+            Heads::End,
+            Dash::Solid,
+            bw,
+            Some(RouteKind::Smooth),
+        );
+        assert_eq!(
+            o.iter().filter(|op| matches!(op, Op::Bezier(..))).count(),
+            1,
+            "{o:?}"
+        );
+        let plain = bent_ops_as(
+            &p,
+            &[],
+            0.004,
+            Heads::End,
+            Dash::Solid,
+            bw,
+            Some(RouteKind::Elbow),
+        );
+        assert!(
+            plain.iter().all(|op| !matches!(op, Op::Bezier(..))),
+            "{plain:?}"
+        );
     }
 
     #[test]

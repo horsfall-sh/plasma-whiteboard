@@ -397,12 +397,46 @@ fn style_item(c: &mut Ctx, i: usize, o: &Value) -> Result<(), String> {
         if kind(&c.es[i].v) == Some("line") {
             let rt = rt
                 .as_str()
-                .filter(|x| matches!(*x, "straight" | "elbow" | "curve" | "lazy"))
-                .ok_or("route: straight, elbow, curve or lazy")?;
+                .filter(|x| matches!(*x, "straight" | "elbow" | "curve" | "lazy" | "smooth"))
+                .ok_or("route: straight, elbow, curve, lazy or smooth")?;
             c.routes.push((i, rt.to_string()));
         }
     }
     Ok(())
+}
+
+/// Most points one `add_stroke` takes: the page pen stops at the same count.
+pub const MAX_STROKE_PTS: usize = 60_000;
+
+/// The flat `[x, y, pressure, ..]` of an `add_stroke`'s `points: [[x, y]..]`, on the page.
+fn stroke_points(o: &Value) -> Result<Vec<Value>, String> {
+    let a = o
+        .get("points")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() >= 2)
+        .ok_or("points: needed, [[x, y], ..] of at least 2 points")?;
+    if a.len() > MAX_STROKE_PTS {
+        return Err(format!(
+            "points: {} given, at most {MAX_STROKE_PTS} in one stroke (add_stroke again for the rest)",
+            a.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(a.len() * 3);
+    for (n, p) in a.iter().enumerate() {
+        let xy = p
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .and_then(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
+            .filter(|(x, y)| (PAGE_X.0..=PAGE_X.1).contains(x) && (PAGE_Y.0..=PAGE_Y.1).contains(y))
+            .ok_or_else(|| {
+                format!(
+                    "points[{n}]: [x, y] on the page (x {} to {}, y {} to {})",
+                    PAGE_X.0, PAGE_X.1, PAGE_Y.0, PAGE_Y.1
+                )
+            })?;
+        out.extend([json!(r(xy.0)), json!(r(xy.1)), json!(0.5)]);
+    }
+    Ok(out)
 }
 
 fn heads_of(o: &Value) -> Result<Option<&str>, String> {
@@ -567,6 +601,7 @@ fn own_keys(op: &str) -> Option<&'static [&'static str]> {
             "level_with",
         ],
         "add_line" => &["from", "to", "heads", "label", "text", "style"],
+        "add_stroke" => &["points", "style"],
         _ => return None,
     })
 }
@@ -576,7 +611,10 @@ fn own_keys(op: &str) -> Option<&'static [&'static str]> {
 fn faults(o: &Value) -> Vec<String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     let mut out: Vec<String> = only_keys(o, op).err().into_iter().collect();
-    if matches!(op, "add_shape" | "add_text" | "add_line" | "set_style") {
+    if matches!(
+        op,
+        "add_shape" | "add_text" | "add_line" | "add_stroke" | "set_style"
+    ) {
         out.extend(look::style_errors(o));
     }
     let needed: &[&str] = match op {
@@ -1017,6 +1055,12 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             );
             style_item(c, i, o)?;
         }
+        "add_stroke" => {
+            only_keys(o, op)?;
+            let pts = stroke_points(o)?;
+            let i = c.add(json!({"c":INK,"w":LINE_W,"pts":pts}));
+            style_item(c, i, o)?;
+        }
         "add_text" => {
             let (x, y) = (need(o, "x")?, need(o, "y")?);
             let t = text_of(o, "text")?.ok_or("text: needed")?;
@@ -1295,7 +1339,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         "undo" => return Err("undo: only as the FIRST op of a call".into()),
         _ => {
             return Err(format!(
-                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize fit_frame split_frame repoint reroute layout copy delete order set_board undo (undo only as the first op)"
+                "unknown op {op:?}; the ops are add_shape add_text add_line add_stroke set_style set_text move move_by resize fit_frame split_frame repoint reroute layout copy delete order set_board undo (undo only as the first op)"
             ))
         }
     }
@@ -2103,8 +2147,8 @@ fn reroute(c: &mut Ctx) {
         if c.es[i].dead {
             continue;
         }
-        if how == "straight" {
-            rt_route(c, i, Some("straight"));
+        if how == "straight" || how == "smooth" {
+            rt_route(c, i, Some(&how));
         } else if let Some(w) = rt_held(c, i).filter(|_| dense && n >= asked && how == "elbow") {
             paths.push((i, how, w));
         } else if let Some(w) = rt_compute(c, i) {
@@ -2150,7 +2194,7 @@ fn reroute(c: &mut Ctx) {
     }
 }
 
-/// Route line `i` (S2-5): `how` is straight|elbow|curve|lazy, or None to keep the line's own
+/// Route line `i` (S2-5): `how` is straight|elbow|curve|lazy|smooth, or None to keep the line's own
 /// `rt`. A routed line keeps its ends square to the shapes it joins and, unless `av` is false,
 /// off every other shape. Edits the line only when its nodes change.
 fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
@@ -2171,6 +2215,10 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
             sh.remove("rt");
             sh.remove("av");
         }
+        return;
+    }
+    if how == "smooth" {
+        rt_write(c, i, &how, Vec::new());
         return;
     }
     if let Some(w) = rt_compute(c, i) {
@@ -3035,6 +3083,36 @@ mod tests {
                 "{how}: {path:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_smooth_line_keeps_no_nodes_and_goes_straight_through_a_box() {
+        let (sh, w) = line_route(&stack("smooth", json!({})));
+        assert_eq!(sh["rt"], "smooth");
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn add_stroke_draws_one_curve_and_names_its_limit() {
+        let p = run(
+            json!([{"op":"add_stroke","points":[[0.1,0.1],[0.2,0.3],[0.4,0.2]],
+            "style":{"stroke":"red","stroke_width":"thick"}}]),
+        )
+        .unwrap();
+        assert_eq!(p.frames.len(), 1);
+        let f = &p.frames[0];
+        assert!(f.get("sh").is_none(), "{f}");
+        assert_eq!(f["pts"].as_array().unwrap().len(), 9);
+        let many: Vec<Value> = (0..MAX_STROKE_PTS + 1).map(|_| json!([0.5, 0.5])).collect();
+        let e = run(json!([{"op":"add_stroke","points":many}]))
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("at most 60000"), "{e}");
+        let e = run(json!([{"op":"add_stroke","points":[[0.1,0.1],[9.0,0.1]]}]))
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("points[1]"), "{e}");
+        assert!(run(json!([{"op":"add_stroke","points":[[0.1,0.1]]}])).is_err());
     }
 
     #[test]

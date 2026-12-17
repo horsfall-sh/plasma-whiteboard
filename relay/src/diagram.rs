@@ -1702,6 +1702,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         if let Some(rt) = route.as_ref() {
             let how = rt.as_str().unwrap_or("");
             match wb_page::route::RouteKind::from_key(how) {
+                Some(wb_page::route::RouteKind::Smooth) => f["sh"]["rt"] = json!(how),
                 Some(_) => {
                     let end = |n: &Node, s: u8, at: (f64, f64)| wb_page::route::End {
                         at,
@@ -1725,7 +1726,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
                     });
                 }
                 None if how == "straight" => {}
-                None => return Err("route: straight, elbow, curve or lazy".into()),
+                None => return Err("route: straight, elbow, curve, lazy or smooth".into()),
             }
         }
         frames.push(f);

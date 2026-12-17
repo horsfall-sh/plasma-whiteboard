@@ -638,7 +638,7 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_snapshot","description":"Keep a board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. board: any board name, no wb_open needed; all: true snapshots every board in one call (one line per board). The state kept is the live board (unsaved changes included) when it is open or still on the relay, else the saved file. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to keep, default the open one. Any named board works without opening it: its live copy if the relay holds it, else its saved file"},"name":{"type":"string"},"all":{"type":"boolean","description":"true keeps every board under this name in one call (leave board out)"}},"required":["name"]}}),
         json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; 'current' = the saved file on disk, 'live' = the board as it is on the relay now, unsaved changes included; to defaults to 'current') returns the items added, removed and changed between two versions, all as stroke ids (changes.names gives the shape name or reference of each id). board: any board name, default the open one. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board whose history to read, default the open one; no wb_open needed"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
         json!({"name":"wb_restore","description":"Bring an earlier version of a board back (default the open one; board names another, no wb_open needed): id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content is put back on the live board in place, so nothing is lost. The live link does not change and open browser tabs update.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to restore, default the open one; any named board works, the open board is put back afterwards"},"id":{}},"required":["id"]}}),
-        json!({"name":"wb_load","description":"Put the saved file of a board back on a relay that lost it (a fresh copy under new keys) and open it. A board the relay still holds is NOT copied again: you get its live link, so a reload can never leave two copies. Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}),
+        json!({"name":"wb_load","description":"Put a board's saved file back on a relay that lost it (fresh copy, new keys) and open it. A live board is not copied: you get its live link. replace: true puts the file's items on the open live board (same link; old items kept as a snapshot). Default: the open board.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"replace":{"type":"boolean"}}}}),
     ]
 }
 
@@ -924,19 +924,38 @@ impl Bridge {
         if let Some(edit) = self.live_edit(name).await {
             return self.sign_in(name, edit).await;
         }
-        self.load(name).await.map(|(l, _)| l)
+        self.load(name, false).await.map(|(l, _)| l)
     }
 
     /// Put a board's file back on the relay. A board the relay still holds is NOT put back
     /// again (that would make a second copy under a new link): its live link is returned.
     /// Gives the link and whether it was the board already live.
-    async fn load(&mut self, name: &str) -> Result<(String, bool), String> {
+    async fn load(&mut self, name: &str, replace: bool) -> Result<(String, bool), String> {
         if !local::valid_board_name(name) {
             return Err("a board name is 1 to 40 letters, digits, - or _".into());
         }
-        if let Some(edit) = self.live_edit(name).await {
+        let live = self.live_edit(name).await;
+        if replace && live.is_some() {
+            return self.load_replace(name).await.map(|l| (l, true));
+        }
+        if let Some(edit) = live {
             return self.sign_in(name, edit).await.map(|l| (l, true));
         }
+        let doc = self.read_board_file(name)?;
+        // the file as it is now stays reachable whatever happens next
+        let _ = self.dirs.history(name).take(
+            &doc,
+            "claude",
+            "the file before wb_load",
+            None,
+            now_secs(),
+        );
+        self.put(name, &doc).await.map(|l| (l, false))
+    }
+
+    /// The saved file of a board, checked: a plain file of a size a board can have, the right
+    /// board, and not newer than this bridge.
+    fn read_board_file(&self, name: &str) -> Result<Value, String> {
         let file = self.dirs.board_file(name);
         let meta = std::fs::symlink_metadata(&file)
             .map_err(|_| format!("no board named {name}: use wb_create"))?;
@@ -957,15 +976,45 @@ impl Bridge {
         if doc.pointer("/board/rev").and_then(Value::as_u64) > Some(FILE_REV) {
             return Err("that board file was written by a newer bridge; update this one".into());
         }
-        // the file as it is now stays reachable whatever happens next
-        let _ = self.dirs.history(name).take(
-            &doc,
-            "claude",
-            "the file before wb_load",
-            None,
-            now_secs(),
-        );
-        self.put(name, &doc).await.map(|l| (l, false))
+        Ok(doc)
+    }
+
+    /// wb_load {replace: true} on the open, live board: the board's own items are kept as a
+    /// snapshot first, then the file's items take their place in the same board (same keys,
+    /// same link; open tabs update). Only the bridge holding the edit key can do it.
+    async fn load_replace(&mut self, name: &str) -> Result<String, String> {
+        if let Some(why) = &self.read_only {
+            return Err(format!("refused: {why}"));
+        }
+        let Some(c) = &self.cur else {
+            return Err("no board is open".into());
+        };
+        if c.name != name {
+            return Err(format!(
+                "the open board is {}: call wb_open {name} first",
+                c.name
+            ));
+        }
+        let edit = c.edit.clone();
+        let doc = self.read_board_file(name)?;
+        let now = self
+            .local("/local/dump", &json!({"edit":edit.clone()}))
+            .await?;
+        self.dirs
+            .history(name)
+            .take(&now, "claude", "before wb_load replace", None, now_secs())
+            .map_err(|e| e.to_string())?;
+        let mut doc = doc;
+        if let Some(o) = doc.as_object_mut() {
+            o.remove("board");
+            let st = o.entry("settings").or_insert_with(|| json!({}));
+            if let Some(m) = st.as_object_mut() {
+                m.insert("board_id".into(), json!(board_id(name)));
+            }
+        }
+        self.local("/local/replace", &json!({"edit":edit.clone(),"doc":doc}))
+            .await?;
+        self.sign_in(name, edit).await
     }
 
     /// Answer one line of the protocol. None: a notification, nothing goes back.
@@ -1020,7 +1069,7 @@ impl Bridge {
             if self.admit(&name, &edit, &secret).await.is_err() {
                 // the new relay lost the board: put its file back
                 self.cur = None;
-                self.load(&name).await?;
+                self.load(&name, false).await?;
             }
         }
         Ok(())
@@ -1403,9 +1452,15 @@ impl Bridge {
                     (_, Some(o)) => o.to_string(),
                     _ => String::new(),
                 };
-                let r = self.load(&n).await;
+                let replace = p
+                    .and_then(|p| p.pointer("/arguments/replace"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                let r = self.load(&n, replace).await;
                 done(r.map(|(l, live)| {
-                    if live {
+                    if live && replace {
+                        format!("the board now holds the saved file's items; the items it had are kept (wb_history); same link, open: {l}")
+                    } else if live {
                         format!("the board is already on the relay, so it was not loaded again; this is its live link, open: {l}")
                     } else {
                         format!("loaded and open: {l}")

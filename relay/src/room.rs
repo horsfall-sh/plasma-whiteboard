@@ -856,7 +856,7 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
         }
         let k = k
             .as_str()
-            .filter(|k| matches!(*k, "elbow" | "curve" | "lazy"))?;
+            .filter(|k| matches!(*k, "elbow" | "curve" | "lazy" | "smooth"))?;
         out += &format!(r#","rt":"{k}""#);
         if let Some(a) = m.get("av") {
             if a.as_bool()? {

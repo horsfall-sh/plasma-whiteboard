@@ -1,5 +1,7 @@
 status: proposed
 id: 0005
+name: 0005-01-ribbon-charts
+governing_adr: ADR 0023
 title: Ribbon (Sankey) charts through the tools, in five steps
 order: d25a5bbb5c10 (A-291)
 source: a field report of one session that built three ribbon boards by writing board files with a script; the reader preferred them to
@@ -101,3 +103,7 @@ acceptance_overall:
   - the sample in the report, grown to about 60 rows, is one board from one call; a picture 6.5 inches wide is readable unzoomed.
   - moving a box in the browser moves its lines (bound lines, step 2).
   - Forge rows (test-native, wasm, mcp-e2e, local-e2e) pass for each step; steps 1 and 2 are the next batch.
+implementation:
+  status: steps 1-2 built on branch a291-build (order a31ae203e533); steps 3-5 not started
+  evidence: Forge result line and sha are sent to Hand and the peer reviewer; recorded here when the review passes
+  done: [wb_load replace, route smooth, add_stroke, scripts/textlen.py]

@@ -1162,7 +1162,7 @@ fn edge_style(lines: &[Arrow], out: &mut Vec<Value>) {
             .iter()
             .filter(|a| match a.item.st.rt {
                 Some(RouteKind::Elbow) => !curved,
-                Some(RouteKind::Curve | RouteKind::Lazy) => curved,
+                Some(RouteKind::Curve | RouteKind::Lazy | RouteKind::Smooth) => curved,
                 _ => false,
             })
             .map(|a| a.name.as_str())
