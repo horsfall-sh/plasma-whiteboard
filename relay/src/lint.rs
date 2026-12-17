@@ -401,7 +401,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                 let (Some(&a), Some(&b)) = (route.first(), route.last()) else {
                     continue;
                 };
-                for (r, name) in &outlines {
+                for (r, name, _) in &outlines {
                     let holds =
                         |p: (f64, f64)| p.0 >= r[0] && p.0 <= r[2] && p.1 >= r[1] && p.1 <= r[3];
                     let filled = || {
@@ -681,7 +681,7 @@ fn one_per_fix(all: Vec<Value>) -> Vec<Value> {
 }
 
 /// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
-fn grouped(items: &[Value], all: &[Value], page_lines: bool, mut advice: Vec<Value>) -> Value {
+fn grouped(items: &[Value], all: &[Value], page_lines: bool, advice: Vec<Value>) -> Value {
     let mut advice = one_per_fix(advice);
     let mut counts = serde_json::Map::new();
     for f in &advice {
