@@ -1988,6 +1988,34 @@ mod tests {
     }
 
     #[test]
+    fn a_written_route_is_drawn_only_while_it_fits() {
+        let drawn = |w: Value, wall: bool| {
+            let mut l = item(
+                "l",
+                vec![0.1, 0.1, 0.5, 0.5, 0.1, 0.5],
+                json!({"k": "line", "w": w}),
+            );
+            l.st.rt = Some(crate::route::RouteKind::Elbow);
+            let r = item(
+                "r",
+                vec![0.2, 0.35, 0.5, 0.4, 0.45, 0.5],
+                json!({"k": "rect", "n": "R"}),
+            );
+            let none = item("n", vec![0.8, 0.8, 0.5, 0.9, 0.9, 0.5], Value::Null);
+            let sc = Scene::build([if wall { &r } else { &none }, &l], |_| false);
+            sc.segs()[0].bends.clone()
+        };
+        let detour = json!([[0.1, 0.4], [0.5, 0.4]]);
+        assert_eq!(drawn(detour.clone(), false), [(0.1, 0.4), (0.5, 0.4)]);
+        // a shape in the way, or an end that has moved off the written nodes
+        assert_ne!(drawn(detour, true), [(0.1, 0.4), (0.5, 0.4)]);
+        assert_ne!(
+            drawn(json!([[0.2, 0.4], [0.5, 0.4]]), false),
+            [(0.2, 0.4), (0.5, 0.4)]
+        );
+    }
+
+    #[test]
     fn shapes_round_trip_in_the_relays_canonical_form() {
         for v in [
             json!({"k": "rect", "n": "nA", "f": true}),
