@@ -160,7 +160,7 @@ pub(crate) fn title_clear(
 }
 
 /// The most ops tried to find one that removes a crossing.
-const MAX_CROSS_TRIED: usize = 32;
+const MAX_CROSS_TRIED: usize = 64;
 
 /// The faults on the board (the crossing line and the capped note apart) and the crossings.
 #[cfg(test)]

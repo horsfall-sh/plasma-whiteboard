@@ -554,6 +554,7 @@ fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
         .collect();
     let mut arrows = std::collections::HashSet::new();
     let start = counted(&items);
+    let mut done: Vec<String> = Vec::new();
     for (f, op) in &offered {
         if op["op"] == "repoint" {
             let id = op["id"].to_string();
@@ -562,7 +563,11 @@ fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
         let (was, was_crossings) = counted(&items);
         items = edited(&items, std::slice::from_ref(op));
         let (now, crossings) = counted(&items);
-        assert!(crossings <= was_crossings, "{name}: {f} adds a crossing");
+        done.push(format!("{}:{}", f["lint"], f["id"]));
+        assert!(
+            crossings <= was_crossings,
+            "{name}: {f} adds a crossing ({was_crossings} to {crossings}) after {done:?}"
+        );
         for k in now.keys() {
             assert!(was.contains_key(k), "{name}: {f} adds {k:?}");
         }
