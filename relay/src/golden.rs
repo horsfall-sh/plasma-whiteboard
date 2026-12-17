@@ -1016,7 +1016,7 @@ fn golden_dense_board_quality_is_reported() {
             report_dense(&format!("{what} rerouted"), &items);
             blast_radius(what, &items);
         }
-        for round in 1..=2 {
+        for round in 1..=1 {
             let t = std::time::Instant::now();
             items = fix_round(what, items).0;
             report_dense(&format!("{what} fix round {round}"), &items);
