@@ -116,8 +116,9 @@ pub(crate) fn title_clear(
     let Some((_, p, q)) = title_run(&items, id) else {
         return fitted;
     };
-    // a steep run is left behind by growing left, a flat one by growing up
-    let steep = (p.0 - q.0).abs() < (p.1 - q.1).abs();
+    // growing left leaves a steep or slanted run behind without taking the room above the
+    // frame; only a flat one asks for up first
+    let steep = (p.0 - q.0).abs() < 2.0 * (p.1 - q.1).abs();
     for left in [steep, !steep] {
         let mut bx = fitted;
         for _ in 0..4 {

@@ -1733,6 +1733,12 @@ fn clear_titles(items: &mut [Value]) {
         [x, y, p(3).unwrap_or(x), p(4).unwrap_or(y)]
     };
     let meets = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    // two frames keep the room of a line of text between them
+    let spaced = |v: &Value| {
+        let b = corners(v);
+        let air = if v["sh"]["k"] == "frame" { LINE_H } else { 0.0 };
+        [b[0] - air, b[1] - air, b[2] + air, b[3] + air]
+    };
     for f in 0..items.len() {
         if items[f]["sh"]["k"] != "frame" {
             continue;
@@ -1745,8 +1751,8 @@ fn clear_titles(items: &mut [Value]) {
             items.iter().enumerate().any(|(i, v)| {
                 i != f
                     && v["sh"]["k"].as_str().is_some_and(|k| k != "line")
-                    && meets(bx, corners(v))
-                    && !meets(fitted, corners(v))
+                    && meets(bx, spaced(v))
+                    && !meets(fitted, spaced(v))
             })
         });
         if clear != fitted {
