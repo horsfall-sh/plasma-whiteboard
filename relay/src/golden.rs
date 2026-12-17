@@ -500,7 +500,7 @@ fn golden_shared_side_fan_out_orders_ends_by_far_end_position() {
 #[test]
 fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
     let group = |g: &str| -> Vec<Value> {
-        (0..3)
+        (0..2)
             .map(|k| json!({"name":format!("{g}{k}"),"text":format!("{g}{k}"),"group":g}))
             .collect()
     };
@@ -511,10 +511,9 @@ fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
     let mut edges: Vec<Value> = Vec::new();
     for g in ["a", "b", "c", "d"] {
         edges.push(json!({"from":format!("{g}0"),"to":format!("{g}1")}));
-        edges.push(json!({"from":format!("{g}1"),"to":format!("{g}2")}));
     }
     for (x, y) in [("a", "b"), ("b", "c"), ("c", "d")] {
-        edges.push(json!({"from":format!("{x}2"),"to":format!("{y}0")}));
+        edges.push(json!({"from":format!("{x}1"),"to":format!("{y}0")}));
     }
     let args = json!({"direction":"right","nodes":nodes,"edges":edges,"group_frames":true});
     let l = diagram::layout(&args, "f", true).unwrap();

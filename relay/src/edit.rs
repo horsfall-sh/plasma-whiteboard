@@ -792,7 +792,7 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
             .iter()
             .map(|&i| edge(c, i, axis, false))
             .fold(f64::MAX, f64::min);
-        let need = 2.0 * PAD + if axis == 1 { TITLE } else { 0.0 } + 0.01;
+        let need = 2.0 * PAD + if axis == 1 { TITLE } else { 0.0 } + 0.05;
         let more = ((need - (line - top)).max(0.0) * 1000.0).ceil() / 1000.0;
         if more > 0.0 {
             let ids: Vec<String> = (0..c.es.len())
