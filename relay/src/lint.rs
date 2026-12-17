@@ -636,7 +636,45 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out.extend(capped);
     out.extend(crossings);
     out.truncate(max);
+    name_frames(&its, &scene, &names, &mut out);
     out
+}
+
+/// A fault about a frame names it by its title as well (A-270 r8 136): `title` on the fault, and
+/// `frame` on an `arrow_through_frame` reads `name ("title")`.
+fn name_frames(
+    its: &[Item],
+    scene: &Scene,
+    names: &std::collections::HashMap<String, String>,
+    out: &mut [Value],
+) {
+    let mut titles: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for i in its {
+        let name = names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
+        let framed = scene
+            .nodes
+            .get(&name)
+            .is_some_and(|n| n.kind == BoxKind::Frame);
+        if let (true, Some(l)) = (framed, i.st.l.as_deref().map(str::trim)) {
+            if !l.is_empty() {
+                titles.insert(i.id.clone(), l.to_string());
+                titles.insert(name, l.to_string());
+            }
+        }
+    }
+    if titles.is_empty() {
+        return;
+    }
+    for f in out.iter_mut() {
+        if f["lint"] == "arrow_through_frame" {
+            if let Some(t) = f["frame"].as_str().and_then(|n| titles.get(n)) {
+                f["frame"] =
+                    Value::String(format!("{} (\"{t}\")", f["frame"].as_str().unwrap_or("")));
+            }
+        } else if let Some(t) = f["id"].as_str().and_then(|n| titles.get(n)) {
+            f["title"] = Value::String(t.clone());
+        }
+    }
 }
 
 /// The relative luminance of `#rrggbb` (WCAG 2), or `None` for any other colour string.
