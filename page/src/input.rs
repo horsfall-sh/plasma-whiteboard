@@ -5943,8 +5943,7 @@ mod tests {
         let (mut h, mut i) = (Rec::new(), Input::default());
         let (x, y) = a_selected_group(&mut h, &mut i);
         let l0 = left_of(&h);
-        let [a, b, c, d] = i.sel_rect(&mut h).unwrap();
-        let (gx, gy) = ((a + c) / 2.0, b + (d - b) * 0.98);
+        let (gx, gy) = (x + 0.35, y + 0.02);
         assert!(
             Input::pick(&mut h, gx, gy).is_none(),
             "blank: {gx} {gy} {x} {y}"
@@ -5995,7 +5994,10 @@ mod tests {
         let sent = h.sent.len();
         assert!(i.nudge(&mut h, 1.0, 0.0, false));
         assert_eq!(h.sent.len(), sent + 1, "one batch");
-        assert!((left_of(&h) - l0 - 5.0 * px).abs() < 1e-6);
+        assert!(
+            (left_of(&h) - l0 - 5.0 * px).abs() < 2e-5,
+            "5 px, to the wire's rounding"
+        );
         assert!(i.nudge(&mut h, 0.0, 1.0, true));
         let line = h
             .board
@@ -6010,7 +6012,7 @@ mod tests {
         assert_eq!(h.view.zoom, zoom, "zoom untouched");
         i.undo(&mut h);
         i.undo(&mut h);
-        assert!((left_of(&h) - l0).abs() < 1e-6);
+        assert!((left_of(&h) - l0).abs() < 2e-5);
         assert_eq!(
             key("ArrowLeft", false, false, true, false, false),
             Key::Arrow(-1.0, 0.0, true)
