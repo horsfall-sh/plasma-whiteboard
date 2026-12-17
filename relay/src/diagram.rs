@@ -1860,19 +1860,18 @@ fn clear_titles(items: &mut [Value]) {
         // an arrow that ends outside the frame stays outside it: a title is not cleared by a
         // frame that grows over the arrow
         let runs = |v: &Value, bx: [f64; 4]| {
-            let p: Vec<[f64; 2]> = v["pts"]
-                .as_array()
-                .map(|a| {
-                    a.chunks(3)
-                        .filter_map(|c| Some([c.first()?.as_f64()?, c.get(1)?.as_f64()?]))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let pair = |c: &Value| Some([c.get(0)?.as_f64()?, c.get(1)?.as_f64()?]);
+            // the drawn route when the arrow keeps one, else its two ends
+            let p: Vec<[f64; 2]> = match v["sh"]["w"].as_array() {
+                Some(w) if w.len() > 1 => w.iter().filter_map(pair).collect(),
+                _ => v["pts"]
+                    .as_array()
+                    .map(|a| a.chunks(3).filter_map(|c| pair(&json!(c))).collect())
+                    .unwrap_or_default(),
+            };
             p.windows(2).any(|w| {
-                let (lo, hi) = (
-                    [w[0][0].min(w[1][0]), w[0][1].min(w[1][1])],
-                    [w[0][0].max(w[1][0]), w[0][1].max(w[1][1])],
-                );
+                let lo = [w[0][0].min(w[1][0]), w[0][1].min(w[1][1])];
+                let hi = [w[0][0].max(w[1][0]), w[0][1].max(w[1][1])];
                 meets(bx, [lo[0], lo[1], hi[0], hi[1]])
             })
         };
