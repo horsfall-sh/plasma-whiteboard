@@ -1857,12 +1857,33 @@ fn clear_titles(items: &mut [Value]) {
             continue;
         };
         let fitted = corners(&items[f]);
+        // an arrow that ends outside the frame stays outside it: a title is not cleared by a
+        // frame that grows over the arrow
+        let runs = |v: &Value, bx: [f64; 4]| {
+            let p: Vec<[f64; 2]> = v["pts"]
+                .as_array()
+                .map(|a| {
+                    a.chunks(3)
+                        .filter_map(|c| Some([c.first()?.as_f64()?, c.get(1)?.as_f64()?]))
+                        .collect()
+                })
+                .unwrap_or_default();
+            p.windows(2).any(|w| {
+                let (lo, hi) = (
+                    [w[0][0].min(w[1][0]), w[0][1].min(w[1][1])],
+                    [w[0][0].max(w[1][0]), w[0][1].max(w[1][1])],
+                );
+                meets(bx, [lo[0], lo[1], hi[0], hi[1]])
+            })
+        };
         let clear = crate::lint::title_clear(items.to_vec(), &id, fitted, |bx| {
             items.iter().enumerate().any(|(i, v)| {
                 i != f
-                    && v["sh"]["k"].as_str().is_some_and(|k| k != "line")
-                    && meets(bx, spaced(v))
-                    && !meets(fitted, spaced(v))
+                    && match v["sh"]["k"].as_str() {
+                        Some("line") => runs(v, bx) && !runs(v, fitted),
+                        Some(_) => meets(bx, spaced(v)) && !meets(fitted, spaced(v)),
+                        None => false,
+                    }
             })
         });
         if clear != fitted {
