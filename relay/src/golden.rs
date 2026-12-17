@@ -948,13 +948,12 @@ fn an_overfull_frame_has_ops_that_split_it() {
     let fix = before[0]["fix"].as_str().unwrap();
     let ops: Value =
         serde_json::from_str(&fix[fix.find('[').unwrap()..=fix.rfind(']').unwrap()]).expect(fix);
-    let lists = ops
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|o| o["op"] == "fit_frame")
-        .count();
-    assert_eq!(lists, 2, "{fix}");
+    // the one op that splits the frame by its arrows
+    assert_eq!(
+        ops,
+        json!([{"op":"split_frame","id":ops[0]["id"],"by":"arrows"}]),
+        "{fix}"
+    );
     let after = crate::readability::applied(&items, &ops).unwrap();
     assert!(said(&after).is_empty(), "{:?}", said(&after));
     assert!(
@@ -962,4 +961,71 @@ fn an_overfull_frame_has_ops_that_split_it() {
         "{:?}",
         lint::lint(&after, 50)
     );
+}
+
+/// Item 137: the frame_size fix is an op that applies, and cuts the frame where the fewest
+/// arrows cross.
+#[test]
+fn split_frame_cuts_an_overfull_frame_along_its_fewest_arrows() {
+    // two clusters of 6 side by side (columns 0-2 and 3-5), one arrow between them
+    let nodes: Vec<Value> = (0..12)
+        .map(|i| {
+            let (col, row) = (i % 6, i / 6);
+            json!({"name":format!("n{i}"),"text":format!("Step {i}"),
+                "x":0.05 + 0.13 * f64::from(col),"y":0.1 + 0.11 * f64::from(row),
+                "w":0.1,"h":0.08,"group":"work"})
+        })
+        .collect();
+    let mut edges: Vec<Value> = Vec::new();
+    for i in [0, 1, 3, 4, 6, 7, 9, 10] {
+        edges.push(json!({"from":format!("n{i}"),"to":format!("n{}", i + 1)}));
+    }
+    edges.push(json!({"from":"n2","to":"n3"}));
+    let items = settle(json!({"nodes":nodes,"edges":edges,"group_frames":true})).unwrap();
+    let frame = items
+        .iter()
+        .find(|i| i["sh"]["k"] == "frame")
+        .map(|i| {
+            i["sh"]["rf"]
+                .as_str()
+                .unwrap_or(i["id"].as_str().unwrap())
+                .to_string()
+        })
+        .unwrap();
+    let after = edited(
+        &items,
+        &[json!({"op":"split_frame","id":frame,"by":"arrows"})],
+    );
+    let frames: Vec<&Value> = after.iter().filter(|i| i["sh"]["k"] == "frame").collect();
+    assert_eq!(frames.len(), 2, "two frames of 6");
+    let held = |f: &Value| {
+        let p = f["pts"].as_array().unwrap();
+        let (x0, y0, x1, y1) = (
+            p[0].as_f64().unwrap(),
+            p[1].as_f64().unwrap(),
+            p[3].as_f64().unwrap(),
+            p[4].as_f64().unwrap(),
+        );
+        after
+            .iter()
+            .filter(|i| i["sh"]["k"] == "rect")
+            .filter(|i| {
+                let q = i["pts"].as_array().unwrap();
+                let (cx, cy) = (
+                    (q[0].as_f64().unwrap() + q[3].as_f64().unwrap()) / 2.0,
+                    (q[1].as_f64().unwrap() + q[4].as_f64().unwrap()) / 2.0,
+                );
+                x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1
+            })
+            .count()
+    };
+    assert!(
+        frames.iter().all(|f| held(f) <= 7 && held(f) >= 4),
+        "{frames:?}"
+    );
+    let said: Vec<Value> = crate::readability::readability(&after)
+        .into_iter()
+        .filter(|f| f["lint"] == "frame_size")
+        .collect();
+    assert!(said.is_empty(), "{said:?}");
 }

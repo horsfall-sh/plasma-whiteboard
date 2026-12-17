@@ -834,10 +834,9 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
                 k.len()
             );
             // one list of ops for wb_edit each: cut into columns, or into rows
-            let ops: Vec<Value> = [0, 1]
-                .iter()
-                .filter_map(|&axis| split(boxes, *f, k, axis))
-                .collect();
+            let mut ops: Vec<Value> =
+                vec![json!([{"op":"split_frame","id":boxes[*f].id,"by":"arrows"}])];
+            ops.extend([0, 1].iter().filter_map(|&axis| split(boxes, *f, k, axis)));
             let by_hand = if ops.is_empty() {
                 ": add_shape a second frame, then fit_frame each to its own members"
             } else {

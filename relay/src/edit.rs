@@ -552,6 +552,7 @@ fn own_keys(op: &str) -> Option<&'static [&'static str]> {
     Some(match op {
         "set_group" => &["id", "ids", "group"],
         "fit_frame" => &["id", "members", "pad", "title_pad"],
+        "split_frame" => &["id", "by"],
         "add_shape" => &[
             "name",
             "kind",
@@ -670,6 +671,196 @@ fn title_clear(c: &Ctx, f: usize, members: &[&str], fitted: [f64; 4]) -> [f64; 4
     })
 }
 
+/// The most shapes a frame made by `split_frame` holds.
+const SPLIT_MAX: usize = 7;
+
+/// `split_frame {id, by: "arrows"}`: the shapes inside a frame are cut into frames of at most
+/// `SPLIT_MAX`, along the clear line (between columns or between rows) that the fewest arrows
+/// cross. The shapes from each line on move along to leave room, each later part gets a frame
+/// of its own, and every frame is fitted to its members.
+fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
+    const PAD: f64 = 0.02;
+    const TITLE: f64 = 0.04;
+    only_keys(o, "split_frame")?;
+    if o.get("by")
+        .and_then(Value::as_str)
+        .is_some_and(|b| b != "arrows")
+    {
+        return Err("split_frame: by is \"arrows\" (the only cut there is)".into());
+    }
+    let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
+    if kind(&c.es[f].v) != Some("frame") {
+        return Err("split_frame: id must be a frame".into());
+    }
+    let fb = bbox(&c.es[f].v).ok_or("split_frame: a frame without a box")?;
+    let members: Vec<usize> = (0..c.es.len())
+        .filter(|&i| {
+            i != f
+                && !c.es[i].dead
+                && is_shape(&c.es[i].v)
+                && kind(&c.es[i].v) != Some("frame")
+                && bbox(&c.es[i].v).is_some_and(|b| {
+                    let (cx, cy) = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+                    fb.0 <= cx && cx <= fb.2 && fb.1 <= cy && cy <= fb.3
+                })
+        })
+        .collect();
+    if members.len() <= SPLIT_MAX {
+        return Err(format!(
+            "split_frame: {} shapes in it; {SPLIT_MAX} or fewer is already a frame of its size",
+            members.len()
+        ));
+    }
+    let names: Vec<(usize, String)> = members
+        .iter()
+        .filter_map(|&i| node(&c.es[i].v).map(|n| (i, n.to_string())))
+        .collect();
+    let arrows: Vec<(String, String)> =
+        c.es.iter()
+            .filter(|e| !e.dead && kind(&e.v) == Some("line"))
+            .filter_map(|e| {
+                Some((
+                    e.v.pointer("/sh/a/n")?.as_str()?.to_string(),
+                    e.v.pointer("/sh/b/n")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+    let edge = |c: &Ctx, i: usize, axis: usize, high: bool| {
+        let b = bbox(&c.es[i].v).unwrap_or_default();
+        match (axis, high) {
+            (0, false) => b.0,
+            (0, true) => b.2,
+            (_, false) => b.1,
+            (_, true) => b.3,
+        }
+    };
+    let mut leaves: Vec<Vec<usize>> = Vec::new();
+    let mut work: Vec<(Vec<usize>, usize)> =
+        vec![(members.clone(), members.len().div_ceil(SPLIT_MAX))];
+    while let Some((set, parts)) = work.pop() {
+        if parts <= 1 {
+            leaves.push(set);
+            continue;
+        }
+        let (left_parts, right_parts) = (parts / 2, parts - parts / 2);
+        let n = set.len();
+        // (arrows cut, imbalance, axis, order, cut index)
+        let mut best: Option<(usize, usize, usize, Vec<usize>, usize)> = None;
+        for axis in [0usize, 1] {
+            let mut k = set.clone();
+            k.sort_by(|&a, &b| {
+                (edge(c, a, axis, false) + edge(c, a, axis, true))
+                    .total_cmp(&(edge(c, b, axis, false) + edge(c, b, axis, true)))
+            });
+            for cut in 1..n {
+                if cut > left_parts * SPLIT_MAX || n - cut > right_parts * SPLIT_MAX {
+                    continue;
+                }
+                let top = k[..cut]
+                    .iter()
+                    .map(|&i| edge(c, i, axis, true))
+                    .fold(f64::MIN, f64::max);
+                let bottom = k[cut..]
+                    .iter()
+                    .map(|&i| edge(c, i, axis, false))
+                    .fold(f64::MAX, f64::min);
+                if top > bottom {
+                    continue;
+                }
+                let side = |name: &str| -> Option<bool> {
+                    let i = names.iter().find(|(_, m)| m == name)?.0;
+                    set.contains(&i).then(|| k[..cut].contains(&i))
+                };
+                let across = arrows
+                    .iter()
+                    .filter(|(a, b)| matches!((side(a), side(b)), (Some(x), Some(y)) if x != y))
+                    .count();
+                let skew = (cut * right_parts).abs_diff((n - cut) * left_parts);
+                if best.as_ref().is_none_or(|b| (across, skew) < (b.0, b.1)) {
+                    best = Some((across, skew, axis, k.clone(), cut));
+                }
+            }
+        }
+        let Some((_, _, axis, k, cut)) = best else {
+            return Err("split_frame: no clear line between the shapes gives parts of 7 or fewer: move the shapes apart first".into());
+        };
+        let top = k[..cut]
+            .iter()
+            .map(|&i| edge(c, i, axis, true))
+            .fold(f64::MIN, f64::max);
+        let line = k[cut..]
+            .iter()
+            .map(|&i| edge(c, i, axis, false))
+            .fold(f64::MAX, f64::min);
+        let need = 2.0 * PAD + if axis == 1 { TITLE } else { 0.0 } + 0.01;
+        let more = ((need - (line - top)).max(0.0) * 1000.0).ceil() / 1000.0;
+        if more > 0.0 {
+            let ids: Vec<String> = (0..c.es.len())
+                .filter(|&i| {
+                    i != f
+                        && !c.es[i].dead
+                        && is_shape(&c.es[i].v)
+                        && edge(c, i, axis, false) >= line
+                })
+                .map(|i| reported(&c.es[i].v).to_string())
+                .collect();
+            let dim = ["dx", "dy"][axis];
+            for chunk in ids.chunks(50) {
+                one(c, &json!({"op":"move","ids":chunk,dim:more}))?;
+            }
+        }
+        work.push((k[cut..].to_vec(), right_parts));
+        work.push((k[..cut].to_vec(), left_parts));
+    }
+    // reading order: the frame keeps the first part
+    let corner = |c: &Ctx, s: &[usize]| {
+        s.iter()
+            .filter_map(|&i| bbox(&c.es[i].v))
+            .fold((f64::MAX, f64::MAX), |m, b| (m.0.min(b.0), m.1.min(b.1)))
+    };
+    leaves.sort_by(|a, b| {
+        let (x, y) = (corner(c, a), corner(c, b));
+        (x.1, x.0)
+            .partial_cmp(&(y.1, y.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let base = reported(&c.es[f].v).to_string();
+    let title = c.es[f]
+        .v
+        .pointer("/sh/l")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut number = 2;
+    let mut fits: Vec<Value> = Vec::new();
+    for (j, leaf) in leaves.iter().enumerate() {
+        let members: Vec<String> = leaf
+            .iter()
+            .map(|&i| reported(&c.es[i].v).to_string())
+            .collect();
+        if j == 0 {
+            fits.push(json!({"op":"fit_frame","id":base,"members":members}));
+            continue;
+        }
+        while c.name_free(&format!("{base}-{number}")).is_err() {
+            number += 1;
+        }
+        let name = format!("{base}-{number}");
+        let at = corner(c, leaf);
+        let mut add = json!({"op":"add_shape","name":name,"kind":"frame","x":r(at.0),"y":r(at.1)});
+        if !title.is_empty() {
+            add["text"] = json!(format!("{title} {number}"));
+        }
+        one(c, &add)?;
+        fits.push(json!({"op":"fit_frame","id":name,"members":members}));
+        number += 1;
+    }
+    for op in &fits {
+        one(c, op)?;
+    }
+    Ok(())
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
@@ -688,6 +879,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 }
             }
         }
+        "split_frame" => split_frame(c, o)?,
         "fit_frame" => {
             only_keys(o, op)?;
             let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
@@ -1051,7 +1243,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         "undo" => return Err("undo: only as the FIRST op of a call".into()),
         _ => {
             return Err(format!(
-                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize repoint reroute layout copy delete order set_board undo (undo only as the first op)"
+                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize fit_frame split_frame repoint reroute layout copy delete order set_board undo (undo only as the first op)"
             ))
         }
     }
