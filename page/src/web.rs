@@ -4339,7 +4339,16 @@ fn wire(page: &Page) {
             }
             Key::ZoomStep(f) => a.zoom_step(f),
             Key::ZoomHome => a.zoom_home(),
-            Key::PageStep(di, dj) => a.page_step(di, dj),
+            Key::Arrow(dx, dy, big) => {
+                let App { inp, page, .. } = a;
+                if inp.nudge(page, dx, dy, big) {
+                    // the selection moved: the key is not page navigation, and not a scroll
+                    e.prevent_default();
+                    mark_pan(inp, page);
+                } else {
+                    a.page_step(dx, dy);
+                }
+            }
         });
     });
     listen(&w, "keyup", |e| {
