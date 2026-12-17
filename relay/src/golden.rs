@@ -1403,12 +1403,21 @@ fn golden_printed_fixes_never_run_through_the_own_end_box() {
         "a fix ran an arrow through its own box ({pasted} pasted)"
     );
     // a hand-built run bent through the middle of the hub, which is its own end box
+    let mid = {
+        let h = items.iter().find(|i| i["sh"]["n"] == "hub").unwrap()["pts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect::<Vec<_>>();
+        ((h[0] + h[3]) / 2.0, (h[1] + h[4]) / 2.0)
+    };
     let mut bad = items.clone();
     let a = bad
         .iter_mut()
         .find(|i| i["sh"]["k"] == "line" && i["sh"]["a"]["n"] == "hub")
         .unwrap();
-    a["sh"]["w"] = json!([[0.1, 0.25]]);
+    a["sh"]["w"] = json!([[mid.0, mid.1]]);
     assert_eq!(
         own(&bad),
         1,
