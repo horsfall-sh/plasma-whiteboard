@@ -107,7 +107,7 @@ Readable diagrams, ranked by effect; [lint], else by eye. Large diagrams are fin
 1. No edge crossings; if one is forced, cross near 90 degrees. [crossings, crossing_angle, arrow_crosses_shape]\n\
 2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog, bends, detour]\n\
 3. Every label touches what it names; no legend lookups. [label_detached, label_ambiguous]\n\
-4. Chunk to stay readable: frames of 4-7 related boxes, levels or more boards. [frame_size]\n\
+4. Chunk: frames of 4-7 related boxes, levels or more boards. [frame_size, arrow_through_frame]\n\
 5. One flow direction: sources left or top. [flow]\n\
 6. Never colour alone: add a word, shape or dash; at most 6 fills: safe-black|orange|sky|green|yellow|blue|vermillion|purple, light-safe-* to fill. (by eye)\n\
 7. Contrast 4.5:1 for text, 3:1 for lines. [contrast, text_invisible]\n\
@@ -127,8 +127,8 @@ How to get a clean diagram with these tools:\n\
 4. Use layout for whole tiers, then move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
 5. Prune before styling: remove lines or fold low-value flows into box text; restyling does not fix a busy diagram.\n\
 6. Labels: one style (item 8), size S, a shade darker than their line. Wrap long text with \\n. clean = no fault left.\n\
-7. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint can pass layouts people find unreadable.\n\
-8. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
+7. Check what the person will see: after a big edit, wb_render and look (a PNG; region or ids zoom in, max_px caps size), or view the link you gave. Lint can pass layouts people find unreadable.\n\
+8. Before you share a link, make sure it is the live board (wb_open returns it).";
 
 // ---------------------------------------------------------------------------------------------
 // The store
