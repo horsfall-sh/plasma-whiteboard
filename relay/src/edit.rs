@@ -2325,16 +2325,6 @@ fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
         }
         _ => w,
     };
-    // a detour never leaves the page; a clamp keeps the runs orthogonal (they share a coordinate)
-    let w: Vec<(f64, f64)> = w
-        .into_iter()
-        .map(|(x, y)| {
-            (
-                x.clamp(PAGE_X.0 + 0.002, PAGE_X.1 - 0.002),
-                y.clamp(PAGE_Y.0 + 0.002, PAGE_Y.1 - 0.002),
-            )
-        })
-        .collect();
     let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
         .as_array()
         .map(|w| {
