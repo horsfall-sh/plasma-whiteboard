@@ -241,14 +241,87 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out
 }
 
+/// One page of the fault list (A-270 r8 131): every fault is reachable. `kinds` and `ids` keep
+/// only those faults; entries that carry a printed op come first; `from` and `max` cut the page.
+/// Gives `(entries, total, next)`: `total` counts the faults after the filter, `next` is the
+/// `from` of the next page, or `None` when the page reaches the end.
+pub fn printed_page(
+    items: &[Value],
+    page_lines: bool,
+    kinds: Option<&[&str]>,
+    ids: Option<&[&str]>,
+    from: usize,
+    max: usize,
+    memo: &mut std::collections::HashMap<String, Value>,
+) -> (Vec<Value>, usize, Option<usize>) {
+    let mut all = lint_with(items, usize::MAX, page_lines);
+    all.retain(|f| {
+        kinds.is_none_or(|k| f["lint"].as_str().is_some_and(|l| k.contains(&l)))
+            && ids.is_none_or(|want| {
+                let has = |v: &Value| v.as_str().is_some_and(|s| want.contains(&s));
+                has(&f["id"]) || f["ids"].as_array().is_some_and(|a| a.iter().any(has))
+            })
+    });
+    let with_op = |f: &Value| f["fix"].as_str().is_some_and(|x| x.contains("{\"op\""));
+    // the crossings summary first, then the faults with an op, then the rest
+    all.sort_by_key(|f| match (f["lint"] == "crossings", with_op(f)) {
+        (true, _) => 0,
+        (_, true) => 1,
+        _ => 2,
+    });
+    let first = all;
+    let total = first.len();
+    let start = from.min(total);
+    let end = start.saturating_add(max).min(total);
+    let mut page: Vec<Value> = first[start..end].to_vec();
+    let mut trial = Trial::new(items, page_lines);
+    trial.prior = memo.clone();
+    try_ops(&mut page, &mut trial);
+    for f in &page {
+        if let Some(op) = first_op(f["fix"].as_str().unwrap_or_default()) {
+            memo.insert(fault_key(f), op);
+        }
+    }
+    (page, total, (end < total).then_some(end))
+}
+
 /// The fault lines that carry an op, in the order printed: each op is tried on the board the
 /// ones before it leave. A `jog` prints its own ops; `crossings` gets one end of one of its worst
 /// arrows moved to another side, or says why each try was refused.
+/// The key under which a fault's last printed op is remembered.
+fn fault_key(f: &Value) -> String {
+    format!("{}\u{1}{}", f["lint"], f["id"])
+}
+
+/// The first op in a fix line.
+fn first_op(fix: &str) -> Option<Value> {
+    let at = fix.find("{\"op\"")?;
+    serde_json::Deserializer::from_str(&fix[at..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()
+}
+
+/// `ops` with the op printed for `f` last time first, so that the same geometry gives the same text.
+fn prior_first(f: &Value, trial: &Trial, ops: &mut Vec<Value>) {
+    if let Some(p) = trial.prior.get(&fault_key(f)) {
+        ops.retain(|o| o != p);
+        ops.insert(0, p.clone());
+    }
+}
+
 fn try_ops(faults: &mut [Value], trial: &mut Trial) {
     for f in faults.iter_mut() {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
         if f["lint"] == "crossings" {
             uncross(f, trial);
+            continue;
+        }
+        if matches!(
+            f["lint"].as_str(),
+            Some("label_overlap" | "label_clip" | "label_detached" | "label_ambiguous")
+        ) {
+            label_fix(f, trial);
             continue;
         }
         if f["lint"] != "jog" && f["lint"] != "group_gap" {
@@ -270,6 +343,7 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
         if f["lint"] == "jog" {
             ops.push(json!({"op":"reroute","ids":[f["id"]]}));
         }
+        prior_first(f, trial, &mut ops);
         let why = &fix[..start];
         f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
             Tried::Fix(op, _) => format!("{why}{op}"),
@@ -279,6 +353,27 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
             Tried::Later => format!("{why}fix the faults above first, then lint again"),
         });
     }
+}
+
+/// The places along its arrow a label is tried at, best first (A-270 r8 139).
+const LABEL_SPOTS: [f64; 5] = [0.5, 0.3, 0.7, 0.2, 0.8];
+
+/// A label fault's fix: the first `label_t` that clears it without a new fault, or the line
+/// `no clear spot` when none of the spots does.
+fn label_fix(f: &mut Value, trial: &mut Trial) {
+    let mut ops: Vec<Value> = LABEL_SPOTS
+        .iter()
+        .map(|t| json!({"op":"set_style","id":f["id"],"label_t":t}))
+        .collect();
+    prior_first(f, trial, &mut ops);
+    f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
+        Tried::Fix(op, _) => format!("move the label: {op}"),
+        Tried::NoneClears => format!(
+            "no clear spot within {} tries along the arrow: shorten the label, or move its shapes",
+            LABEL_SPOTS.len()
+        ),
+        Tried::Later => "no clear spot found yet: apply the ops above, then lint again".to_string(),
+    });
 }
 
 /// A box's text taller than the room its shape gives it, so it runs out of the shape. (Too
@@ -596,7 +691,45 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out.extend(capped);
     out.extend(crossings);
     out.truncate(max);
+    name_frames(&its, &scene, &names, &mut out);
     out
+}
+
+/// A fault about a frame names it by its title as well (A-270 r8 136): `title` on the fault, and
+/// `frame` on an `arrow_through_frame` reads `name ("title")`.
+fn name_frames(
+    its: &[Item],
+    scene: &Scene,
+    names: &std::collections::HashMap<String, String>,
+    out: &mut [Value],
+) {
+    let mut titles: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for i in its {
+        let name = names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
+        let framed = scene
+            .nodes
+            .get(&name)
+            .is_some_and(|n| n.kind == BoxKind::Frame);
+        if let (true, Some(l)) = (framed, i.st.l.as_deref().map(str::trim)) {
+            if !l.is_empty() {
+                titles.insert(i.id.clone(), l.to_string());
+                titles.insert(name, l.to_string());
+            }
+        }
+    }
+    if titles.is_empty() {
+        return;
+    }
+    for f in out.iter_mut() {
+        if f["lint"] == "arrow_through_frame" {
+            if let Some(t) = f["frame"].as_str().and_then(|n| titles.get(n)) {
+                f["frame"] =
+                    Value::String(format!("{} (\"{t}\")", f["frame"].as_str().unwrap_or("")));
+            }
+        } else if let Some(t) = f["id"].as_str().and_then(|n| titles.get(n)) {
+            f["title"] = Value::String(t.clone());
+        }
+    }
 }
 
 /// The relative luminance of `#rrggbb` (WCAG 2), or `None` for any other colour string.

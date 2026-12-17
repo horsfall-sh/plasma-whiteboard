@@ -341,6 +341,9 @@ pub struct Room {
     /// Whether `crosses_page_line` is reported by the lint (off by default: a canvas that is
     /// never printed has no use for it).
     lint_page_lines: AtomicBool,
+    /// The op last printed for each fault, tried first next time so that a fault whose
+    /// geometry did not change keeps its fix text (A-270 r8 140).
+    fix_memo: Mutex<std::collections::HashMap<String, serde_json::Value>>,
     /// Local mode: any editor may undo, restyle or move any item, whoever drew it. The author
     /// (layer) of an edited item becomes the editor: the layer is attribution, not a lock.
     open_edit: AtomicBool,
@@ -549,9 +552,13 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
                 None if sh.get("w").is_some() => "elbow",
                 None => "straight",
             };
-            json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
+            let mut arrow = json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
                 "heads":sh.get("h").cloned().unwrap_or(Value::Null),"route":route,
-                "avoid":sh.get("av").is_none(),"layer":layer,"group":group})
+                "avoid":sh.get("av").is_none(),"layer":layer,"group":group});
+            if sh.get("rtn").is_some() {
+                arrow["return"] = json!(true);
+            }
+            arrow
         }
         Some("text") if pts.len() >= 3 => {
             json!({"id":id,"kind":"text","text":v.get("txt").cloned().unwrap_or(Value::Null),
@@ -596,7 +603,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
         ],
         "line" => &[
             "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "lx", "ly",
-            "lt", "ax", "ay", "rt", "av", "o", "rf", "z",
+            "lt", "ax", "ay", "rt", "av", "rtn", "o", "rf", "z",
         ],
         "text" => &["k", "b", "i", "g", "rf", "z"],
         "ink" => &["k", "g", "rf", "z"],
@@ -859,6 +866,12 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
         }
     } else if m.contains_key("av") {
         return None;
+    }
+    if let Some(r) = m.get("rtn") {
+        if boxy || !r.as_bool()? {
+            return None;
+        }
+        out += r#","rtn":true"#;
     }
     if let Some(x) = num("o", 0.05, 1.0)? {
         out += &format!(r#","o":{x}"#);
@@ -1193,6 +1206,7 @@ impl Room {
             last_edit: Mutex::new(HashMap::new()),
             auto_contrast: AtomicBool::new(auto_contrast),
             lint_page_lines: AtomicBool::new(lint_page_lines),
+            fix_memo: Mutex::default(),
             open_edit: AtomicBool::new(false),
             st: Mutex::new(State {
                 next_seq,
@@ -1319,6 +1333,46 @@ impl Room {
         crate::lint::printed(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
     }
 
+    /// The fault list with its page marks, `{lint, lint_total, lint_truncated, lint_next}`: the
+    /// first 50 (entries with a printed op first), or the page `from`/`max` of the faults that
+    /// match `kinds` and `ids`. `lint_truncated` is true whenever faults are left out.
+    pub fn lint_paged(
+        &self,
+        kinds: Option<&[&str]>,
+        ids: Option<&[&str]>,
+        from: usize,
+        max: usize,
+    ) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        let lp = self.lint_page_lines.load(Ordering::Relaxed);
+        let (page, total, next) = crate::lint::printed_page(
+            &items,
+            lp,
+            kinds,
+            ids,
+            from,
+            max,
+            &mut self.fix_memo.lock().unwrap(),
+        );
+        let mut out = serde_json::json!({
+            "lint": page,
+            "lint_total": total,
+            "lint_truncated": next.is_some(),
+        });
+        if let Some(n) = next {
+            out["lint_next"] = serde_json::json!(n);
+        }
+        out
+    }
+
     /// Why new diagram names cannot be used: an edge name that a shape or item already has, or
     /// a node name that an arrow already goes by. A name must point at one thing.
     pub fn name_clash(
@@ -1430,7 +1484,7 @@ impl Room {
                 v["label_box"] = json!(b);
             }
         }
-        Some(json!({
+        let mut read = json!({
             "items": items.into_iter().take(AGENT_READ_MAX).map(|(_, _, v)| v).collect::<Vec<_>>(),
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
@@ -1441,8 +1495,14 @@ impl Room {
                 "page": {"x": [crate::edit::PAGE_X.0, crate::edit::PAGE_X.1],
                          "y": [crate::edit::PAGE_Y.0, crate::edit::PAGE_Y.1]},
             },
-            "lint": self.lint_board(),
-        }))
+        });
+        if let (Some(o), Some(l)) = (
+            read.as_object_mut(),
+            self.lint_paged(None, None, 0, 50).as_object(),
+        ) {
+            o.extend(l.clone());
+        }
+        Some(read)
     }
 
     /// A-248: draw `frames` (`s` items) as this agent's own layer, in one atomic batch. The agent
@@ -1571,8 +1631,14 @@ impl Room {
             .flat_map(|k| said[*k].as_array().cloned().unwrap_or_default())
             .filter_map(|v| v.as_str().map(String::from))
             .collect();
-        let board_lint = self.lint_board();
-        said["lint"] = serde_json::Value::Array(board_lint.clone());
+        let paged = self.lint_paged(None, None, 0, 50);
+        let board_lint: Vec<serde_json::Value> =
+            paged["lint"].as_array().cloned().unwrap_or_default();
+        for k in ["lint", "lint_total", "lint_truncated", "lint_next"] {
+            if let Some(v) = paged.get(k) {
+                said[k] = v.clone();
+            }
+        }
         // how many arrows cross each other now (not always a fault, but worth knowing)
         if let Some(n) = board_lint
             .iter()

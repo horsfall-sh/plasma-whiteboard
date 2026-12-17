@@ -220,6 +220,13 @@ fn title_width(title: &str) -> f64 {
 /// A frame's title when the call gives none: the group with `_` as a space, capitalised.
 fn default_title(group: &str) -> String {
     let spaced = group.replace('_', " ");
+    // a one-letter tag word ("F cust") is not part of a title (A-270 r8 136)
+    let spaced = match spaced.trim().split_once(' ') {
+        Some((tag, rest)) if tag.chars().count() == 1 && !rest.trim().is_empty() => {
+            rest.to_string()
+        }
+        _ => spaced,
+    };
     let mut chars = spaced.trim().chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -1438,6 +1445,18 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         if partners || targets.iter().any(Option::is_some) {
             frame_notes.push("align and level_with are not applied with group_frames".into());
         }
+        let untitled: Vec<&str> = rects
+            .iter()
+            .map(|(g, _)| g.as_str())
+            .filter(|g| titles.get(*g).is_none())
+            .take(5)
+            .collect();
+        if !untitled.is_empty() {
+            frame_notes.push(format!(
+                "no groups title for {}: titles are made from the group names; give groups: {{group: title}}",
+                untitled.join(", ")
+            ));
+        }
         for (g, b) in &rects {
             // the frame goes by its group's name unless the call already uses it
             let taken =
@@ -2465,6 +2484,10 @@ mod tests {
     #[test]
     fn group_frames_is_opt_in_and_says_what_it_cannot_do() {
         assert_eq!(default_title("data_stores"), "Data stores");
+        // a one-letter tag word is dropped, a lone letter stays (A-270 r8 136)
+        assert_eq!(default_title("F_cust"), "Cust");
+        assert_eq!(default_title("a"), "A");
+        assert_eq!(default_title("b_"), "B");
         let two = json!([{"name":"x","group":"data_stores"},{"name":"y","group":"edge"}]);
         let long = "Where every request comes in";
         let call = json!({"nodes":two,"group_frames":true,"groups":{"edge":long}});

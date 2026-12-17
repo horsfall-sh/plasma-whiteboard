@@ -192,6 +192,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "opacity",
     "route",
     "avoid",
+    "return",
     "label_max_width",
     "label_dx",
     "label_dy",
@@ -278,7 +279,7 @@ pub fn style_errors(o: &Value) -> Vec<String> {
             continue;
         }
         // try the value on an item of a kind that takes the key
-        let line = key == "avoid" || key.starts_with("label_");
+        let line = key == "avoid" || key == "return" || key.starts_with("label_");
         let k = if line { "line" } else { "rect" };
         let mut v = json!({"c":INK,"w":LINE_W,"pts":[0.0,0.0,0.5,0.1,0.1,0.5],"sh":{"k":k}});
         let one = std::iter::once((key.clone(), val.clone())).collect();
@@ -654,6 +655,11 @@ pub fn apply(v: &mut Value, st: &Map<String, Value>) -> Result<(), String> {
             "avoid" if line => {
                 let on = truth(val, key)?;
                 set_or_clear(sh_of(v), "av", (!on).then(|| json!(false)));
+            }
+            "return" if line => {
+                // a deliberate return path: the flow lint leaves it be
+                let on = truth(val, key)?;
+                set_or_clear(sh_of(v), "rtn", on.then(|| json!(true)));
             }
             "label_max_width" if line => {
                 // how wide an arrow's label may grow before it wraps, a share of the board

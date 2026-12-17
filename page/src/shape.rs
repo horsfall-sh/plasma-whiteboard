@@ -342,6 +342,8 @@ pub struct Style {
     pub rt: Option<crate::route::RouteKind>,
     /// A routed line that keeps off no shapes but its own (`av` false).
     pub no_av: bool,
+    /// An arrow that is a deliberate return path (`rtn`): the flow lint leaves it be.
+    pub rtn: bool,
     /// A soft drop shadow under a box (`sd`).
     pub sd: bool,
     /// A box's label keeps its font size and wraps to the shape, which grows taller to hold it
@@ -456,6 +458,7 @@ impl Style {
                 .and_then(Value::as_str)
                 .and_then(crate::route::RouteKind::from_key),
             no_av: v.get("av").and_then(Value::as_bool) == Some(false),
+            rtn: v.get("rtn").and_then(Value::as_bool) == Some(true),
             sd: v.get("sd").and_then(Value::as_bool) == Some(true),
             wr: flag("wr"),
             gr: v.get("gr").and_then(Grad::from_value),
@@ -508,6 +511,9 @@ impl Style {
             if self.no_av {
                 f.push(("av", J::Bool(false)));
             }
+        }
+        if let (false, true) = (boxy, self.rtn) {
+            f.push(("rtn", J::Bool(true)));
         }
         if let Some(x) = self.o {
             f.push(("o", J::Num(x)));

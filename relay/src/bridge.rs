@@ -100,19 +100,19 @@ impl Writer {
 pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code or a key.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
-3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME for any board without opening it; wb_snapshot {all: true, name} keeps every board in one call. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
+3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME without opening it; wb_snapshot {all: true, name} keeps every board. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
 4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
-Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: large, complex diagrams are supported; lints advise, never block.\n\
+Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: large diagrams are fine; lints advise, never block.\n\
 1. No edge crossings; if one is forced, cross near 90 degrees. [crossings, crossing_angle, arrow_crosses_shape]\n\
 2. Short, near-straight edges, at most 1 bend each: put linked boxes side by side. [jog, bends, detour]\n\
 3. Every label touches what it names; no legend lookups. [label_detached, label_ambiguous]\n\
-4. Chunk to stay readable: frames of 4-7 related boxes, levels or more boards. [frame_size]\n\
+4. Chunk: frames of 4-7 related boxes, levels or more boards. [frame_size, arrow_through_frame]\n\
 5. One flow direction: sources left or top. [flow]\n\
 6. Never colour alone: add a word, shape or dash; at most 6 fills: safe-black|orange|sky|green|yellow|blue|vermillion|purple, light-safe-* to fill. (by eye)\n\
 7. Contrast 4.5:1 for text, 3:1 for lines. [contrast, text_invisible]\n\
 8. One label style; emphasis on the main path only. (by eye)\n\
-9. No shadow, gradient or decoration that says nothing. (by eye)\n10. Dense: a frame per subsystem, main path emphasised, rest muted, layout to cut crossings. [crossings]\n\
+9. No shadow, gradient or empty decoration. (by eye)\n10. Dense: a frame per subsystem, main path emphasised, rest muted, layout to cut crossings. [crossings]\n\
 \n\
 Facts to know before you lay anything out:\n\
 - The page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625). Anything placed past it is refused with an error naming the item. wb_read gives board.page.\n\
@@ -123,12 +123,12 @@ Facts to know before you lay anything out:\n\
 How to get a clean diagram with these tools:\n\
 1. Start from the page bounds above and leave the top free for frame titles.\n\
 2. Lay out columns by tier. Put each outside party in the column next to the tier it talks to, so an arrow crosses only the frames it connects.\n\
-3. Give a hub with many connections room: make it tall, stack its peers beside it with each peer level with a different t on the hub's facing side, then repoint each arrow with both ends given as {n, s, t}. This turns looping, merged lines into separate straight ones.\n\
+3. Give a hub with many connections room: make it tall and stack its peers beside it, each level with a different t on its facing side. Printed fixes pin ends for you; later fixes may move them.\n\
 4. Use layout for whole tiers, then move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
-5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
-6. Make labels readable: arrow labels at size S and bold, text one shade darker than the line.\n\
-7. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
-8. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
+5. Prune before styling: remove lines or fold low-value flows into box text.\n\
+6. Labels: one style (item 8), size S, a shade darker than their line. Wrap long text with \\n. clean = no fault left.\n\
+7. Check what the person will see: after a big edit, wb_render and look (a PNG; region or ids zoom in, max_px caps size), or view the link you gave. Lint can pass layouts people find unreadable.\n\
+8. Before you share a link, make sure it is the live board (wb_open returns it).";
 
 // ---------------------------------------------------------------------------------------------
 // The store

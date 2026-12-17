@@ -1029,6 +1029,83 @@ fn golden_dense_board_quality_is_reported() {
     }
 }
 
+/// A-270 r8 131, 136, 139: on both dense boards every counted fault can be paged to with its
+/// fix, `kinds` filters the list, a cut page says it is cut, no frame is named by a one-letter
+/// word, and a label fault always carries an op or says why it has none.
+#[test]
+fn golden_dense_faults_are_all_reachable_and_named() {
+    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
+        let l = diagram::layout(&dense(placed), "d", true).expect(what);
+        for f in l.frames.iter().filter(|f| f["sh"]["k"] == "frame") {
+            let t = f["text"].as_str().unwrap_or_default();
+            let first = t.split_whitespace().next().unwrap_or_default();
+            assert!(
+                first.chars().count() > 1 || t.is_empty(),
+                "{what}: title {t:?}"
+            );
+        }
+        let q = lint::quality(&l.frames, true);
+        let mut memo = std::collections::HashMap::new();
+        for (kind, n) in q["counts"].as_object().into_iter().flatten() {
+            let n = n.as_u64().unwrap_or(0) as usize;
+            if n == 0 || kind == "crossings" {
+                continue;
+            }
+            let (page, total, next) = lint::printed_page(
+                &l.frames,
+                true,
+                Some(&[kind.as_str()]),
+                None,
+                0,
+                3,
+                &mut memo,
+            );
+            assert_eq!(total, n, "{what}: kinds:[{kind}] total vs quality count");
+            assert!(
+                page.iter().all(|f| f["lint"] == kind.as_str()),
+                "{what} {kind}"
+            );
+            assert_eq!(
+                next.is_some(),
+                total > 3,
+                "{what} {kind}: cut page must have a cursor"
+            );
+            // page to the end: every fault is read
+            let mut seen = page.len();
+            let mut at = next;
+            while let Some(from) = at {
+                let (pg, _, nx) = lint::printed_page(
+                    &l.frames,
+                    true,
+                    Some(&[kind.as_str()]),
+                    None,
+                    from,
+                    25,
+                    &mut memo,
+                );
+                seen += pg.len();
+                for f in &pg {
+                    let fix = f["fix"].as_str().unwrap_or_default();
+                    if kind.starts_with("label_") {
+                        assert!(
+                            fix.contains("{\"op\"") || fix.contains("no clear spot"),
+                            "{what}: {f}"
+                        );
+                    }
+                }
+                at = nx;
+            }
+            assert_eq!(seen, n, "{what} {kind}: paging reaches every fault");
+        }
+        for f in lint::lint_with(&l.frames, usize::MAX, true) {
+            if f["lint"] == "arrow_through_frame" {
+                let fr = f["frame"].as_str().unwrap_or_default();
+                assert!(fr.contains('"') || !fr.is_empty(), "{what}: {f}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_crossing_line_has_an_op_that_removes_one() {
     let at = |name: &str, x: f64, y: f64, w: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":w,"h":0.08});
