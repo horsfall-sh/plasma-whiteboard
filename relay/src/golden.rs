@@ -1418,6 +1418,8 @@ fn golden_printed_fixes_never_run_through_the_own_end_box() {
         .find(|i| i["sh"]["k"] == "line" && i["sh"]["a"]["n"] == "hub")
         .unwrap();
     a["sh"]["w"] = json!([[mid.0, mid.1]]);
+    // a routed arrow is drawn again from its ends; a written one keeps its nodes
+    a["sh"].as_object_mut().unwrap().remove("rt");
     assert_eq!(
         own(&bad),
         1,
