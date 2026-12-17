@@ -24,6 +24,8 @@ const DETOUR: f64 = 1.5;
 const SPARE: f64 = 200.0;
 /// The most fix ops one [`Trial`] tries (each is a whole edit).
 const MAX_TRIED: usize = 12;
+/// The most ops a `crossings` fault tries.
+const MAX_TRIED_X: usize = 16;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
@@ -157,7 +159,8 @@ fn tally(items: &[Value], page_lines: bool) -> Tally {
 
 /// What [`Trial::pick`] found for one fault.
 pub(crate) enum Tried {
-    Fix(Value),
+    /// The op to print, and how many arrows it re-routes.
+    Fix(Value, usize),
     NoneClears,
     Later,
 }
@@ -173,6 +176,10 @@ pub(crate) struct Trial {
     used: HashSet<String>,
     page_lines: bool,
     left: usize,
+    /// The tries a `crossings` fault may use, kept apart so the other faults cannot spend them.
+    left_x: usize,
+    /// Why each op of the last `pick` was refused.
+    pub(crate) why: Vec<String>,
 }
 
 impl Trial {
@@ -183,6 +190,8 @@ impl Trial {
             used: HashSet::new(),
             page_lines,
             left: MAX_TRIED,
+            left_x: MAX_TRIED_X,
+            why: Vec::new(),
         }
     }
 
@@ -199,17 +208,24 @@ impl Trial {
         })
     }
 
-    /// `f` with `n` tries of its own, leaving the shared ones as they were.
+    /// `f` with `n` crossing tries of its own, leaving the shared ones as they were.
     pub(crate) fn with_budget<T>(&mut self, n: usize, f: impl FnOnce(&mut Trial) -> T) -> T {
-        let left = std::mem::replace(&mut self.left, n);
+        let left = std::mem::replace(&mut self.left_x, n);
         let out = f(self);
-        self.left = left;
+        self.left_x = left;
         out
+    }
+
+    /// The side moves of the named arrows on the board as the fixes so far leave it.
+    pub(crate) fn moves(&self, names: &[String]) -> Vec<Value> {
+        side_moves(&self.board, names)
     }
 
     /// The first of `ops` that may be printed for the fault `lint` on `id`.
     pub(crate) fn pick(&mut self, lint: &Value, id: &Value, ops: &[Value]) -> Tried {
         let fault = key(lint, id);
+        let crossing = fault.0 == "crossings";
+        self.why.clear();
         for op in ops {
             let mut ids: Vec<&str> = id.as_str().into_iter().collect();
             ids.extend(op["id"].as_str());
@@ -220,39 +236,144 @@ impl Trial {
                     .flatten()
                     .filter_map(Value::as_str),
             );
-            if self.left == 0 || ids.iter().any(|i| self.used.contains(*i)) {
+            let left = if crossing { self.left_x } else { self.left };
+            if left == 0 {
                 return Tried::Later;
             }
-            self.left -= 1;
+            if ids.iter().any(|i| self.used.contains(*i)) {
+                if crossing {
+                    continue;
+                }
+                return Tried::Later;
+            }
+            if crossing {
+                self.left_x -= 1;
+            } else {
+                self.left -= 1;
+            }
             let Some(after) = applied(&self.board, op) else {
                 continue;
             };
             let now = self
                 .now
                 .get_or_insert_with(|| tally(&self.board, self.page_lines));
-            let crossing = fault.0 == "crossings";
             let had = now.faults.get(&fault).copied().unwrap_or(0);
             if had == 0 && !crossing {
                 return Tried::Later;
             }
             let then = tally(&after, self.page_lines);
-            let worse = then.faults.keys().any(|k| !now.faults.contains_key(k))
-                || then.faults.values().sum::<usize>() > now.faults.values().sum::<usize>()
-                || then.crossings > now.crossings;
+            let new = then.faults.keys().find(|k| !now.faults.contains_key(*k));
+            let total = (
+                then.faults.values().sum::<usize>(),
+                now.faults.values().sum::<usize>(),
+            );
             let cleared = if crossing {
                 then.crossings < now.crossings
             } else {
                 then.faults.get(&fault).copied().unwrap_or(0) < had
             };
-            if cleared && !worse {
-                self.used.extend(ids.iter().map(|i| i.to_string()));
-                self.board = after;
-                self.now = Some(then);
-                return Tried::Fix(op.clone());
+            let refusal = if !cleared {
+                Some(if crossing {
+                    format!("crossings stay {} -> {}", now.crossings, then.crossings)
+                } else {
+                    "its own fault stays".to_string()
+                })
+            } else if let Some(k) = new {
+                Some(format!("adds {} on {}", k.0, k.1))
+            } else if total.0 > total.1 {
+                Some(format!("faults rise {} -> {}", total.1, total.0))
+            } else if then.crossings > now.crossings {
+                Some(format!(
+                    "crossings rise {} -> {}",
+                    now.crossings, then.crossings
+                ))
+            } else {
+                None
+            };
+            if let Some(r) = refusal {
+                self.why.push(format!("{}: {r}", describe(op)));
+                continue;
             }
+            let moved = rerouted(&self.board, &after);
+            self.used.extend(ids.iter().map(|i| i.to_string()));
+            self.board = after;
+            self.now = Some(then);
+            return Tried::Fix(op.clone(), moved);
         }
         Tried::NoneClears
     }
+}
+
+/// An op in a few words, for the reason it was refused.
+fn describe(op: &Value) -> String {
+    let id = op["id"]
+        .as_str()
+        .or_else(|| op["ids"][0].as_str())
+        .unwrap_or("?");
+    let side = |k: &str| {
+        op[k]
+            .as_str()
+            .map(|s| format!(" {k} {s}"))
+            .unwrap_or_default()
+    };
+    format!("{id}{}{}", side("from_side"), side("to_side"))
+}
+
+/// How many arrows have another route on `after` than on `before`.
+fn rerouted(before: &[Value], after: &[Value]) -> usize {
+    after
+        .iter()
+        .filter(|v| v["sh"]["k"] == "line")
+        .filter(|v| {
+            !before
+                .iter()
+                .any(|b| b["id"] == v["id"] && b["pts"] == v["pts"] && b["sh"] == v["sh"])
+        })
+        .count()
+}
+
+/// For each of the arrows named, a `repoint` that puts one end on each other side of its shape.
+/// An end the caller pinned stays where it is.
+pub fn side_moves(items: &[Value], names: &[String]) -> Vec<Value> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let rf: HashMap<String, String> = its
+        .iter()
+        .map(|i| {
+            (
+                i.id.clone(),
+                i.st.rf.clone().unwrap_or_else(|| i.id.clone()),
+            )
+        })
+        .collect();
+    let lines = arrows(&its, &scene, &rf);
+    let mut per: Vec<Vec<Value>> = Vec::new();
+    for name in names {
+        let Some(a) = lines.iter().find(|a| &a.name == name) else {
+            continue;
+        };
+        let mut out = Vec::new();
+        for (k, key) in ["from_side", "to_side"].into_iter().enumerate() {
+            let Some(end) = a.ends[k] else {
+                continue;
+            };
+            if caller_pin(end.pin) {
+                continue;
+            }
+            for (s, side) in SIDES.iter().enumerate() {
+                if s != usize::from(end.s) {
+                    out.push(json!({"op":"repoint","id":a.name,"soft":true,key:side}));
+                }
+            }
+        }
+        per.push(out);
+    }
+    // one move of each arrow in turn, so a short try budget reaches every worst arrow
+    let mut out = Vec::new();
+    for i in 0..per.iter().map(Vec::len).max().unwrap_or(0) {
+        out.extend(per.iter().filter_map(|v| v.get(i).cloned()));
+    }
+    out
 }
 
 /// Try each advice op with `trial` before it is printed; with none left the advice says why.
@@ -270,7 +391,7 @@ pub(crate) fn checked(trial: &mut Trial, mut list: Vec<Value>) -> Vec<Value> {
             ops.push(json!({"op":"reroute","ids":[o["id"]]}));
         }
         let fix = match trial.pick(&o["lint"], &o["id"], &ops) {
-            Tried::Fix(op) => format!("{why}: {op}"),
+            Tried::Fix(op, n) => format!("{why}: {op} (re-routes {n} arrows)"),
             Tried::NoneClears => {
                 format!("{why}: no op clears this without new trouble: move the shapes")
             }

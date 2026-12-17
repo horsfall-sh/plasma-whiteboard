@@ -720,17 +720,40 @@ fn report_dense(what: &str, items: &[Value]) {
         n("border_hug"),
         n("collinear_overlap")
     );
-    // the first runs through a frame, with what the router saw of them
-    let through = |f: &&Value| f["lint"] == "arrow_through_frame";
-    for f in read_faults(items).iter().filter(through).take(4) {
-        let name = |v: &Value| v["sh"]["n"] == f["frame"] && v["sh"]["k"] == "frame";
-        let arrow = |v: &Value| v["id"] == f["id"] || v["sh"]["rf"] == f["id"];
-        let _ = writeln!(
-            std::io::stderr(),
-            "DENSE {what} through: {f} arrow={:?} frame={:?}",
-            items.iter().find(|v| arrow(v)).map(|v| v["sh"].to_string()),
-            items.iter().find(|v| name(v)).map(|v| v.to_string()),
-        );
+    // the first runs along an outline, with what the router saw of them
+    let faults = read_faults(items);
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what} offered ops: {}",
+        faults.iter().filter_map(printed_op).count()
+    );
+    for f in faults.iter().filter(|f| f["lint"] == "crossings") {
+        let fix = f["fix"].as_str().unwrap_or_default();
+        let _ = writeln!(std::io::stderr(), "DENSE {what} crossings fix: {fix}");
+    }
+    for kind in ["arrow_through_frame", "border_hug"] {
+        for f in faults
+            .iter()
+            .filter(|f| f["lint"] == kind)
+            .take(if kind == "border_hug" { 8 } else { 4 })
+        {
+            let name = |v: &Value| {
+                v["id"] == f["frame"]
+                    || v["sh"]["rf"] == f["frame"]
+                    || v["sh"]["n"] == f["shape"]
+                    || (v["sh"]["n"] == f["frame"] && v["sh"]["k"] == "frame")
+            };
+            let arrow = |v: &Value| v["id"] == f["id"] || v["sh"]["rf"] == f["id"];
+            let _ = writeln!(
+                std::io::stderr(),
+                "DENSE {what} {kind}: {f} arrow={:?} shape={:?}",
+                items.iter().find(|v| arrow(v)).map(|v| v["sh"].to_string()),
+                items
+                    .iter()
+                    .find(|v| name(v))
+                    .map(|v| (v["pts"].to_string(), v["sh"]["k"].to_string())),
+            );
+        }
     }
 }
 
@@ -773,6 +796,7 @@ fn blast_radius(what: &str, items: &[Value]) {
 /// every arrow takes minutes on a board this size and barely moves the crossing count.
 #[test]
 fn golden_dense_board_quality_is_reported() {
+    use std::io::Write;
     for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
         let t = std::time::Instant::now();
         let l = diagram::layout(&dense(placed), "d", true).expect(what);
@@ -784,12 +808,21 @@ fn golden_dense_board_quality_is_reported() {
             l.notes
         );
         report_dense(what, &l.frames);
+        if placed {
+            let all = lint::lint_with(&l.frames, usize::MAX, true);
+            let x = all
+                .iter()
+                .find(|f| f["lint"] == "crossings")
+                .expect("crossings");
+            let _ = writeln!(std::io::stderr(), "DENSE {what}: crossings fault {x}");
+            let fix = x["fix"].as_str().unwrap_or_default();
+            assert!(fix.contains("mostly positional"), "{x}");
+        }
         if !placed {
             let q = lint::quality(&l.frames, true);
             assert_eq!(q["counts"]["arrow_through_frame"].as_u64().unwrap_or(0), 0);
             assert!(q["crossings"].as_u64().is_some_and(|n| n <= 650), "{q}");
         }
-        use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
             "DENSE {what}: took {:?}, notes {:?}",

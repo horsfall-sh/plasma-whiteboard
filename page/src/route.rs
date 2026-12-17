@@ -528,7 +528,7 @@ pub fn route_wished(
     if avoid {
         // Avoidance is a hard constraint: a tighter margin is tried before the line is allowed
         // to pass through a shape, and a path is only taken if it really clears every box.
-        for pad in [PAD, PAD * 0.5, PAD * 0.2] {
+        for pad in [PAD, PAD * 0.75, PAD * 0.5, PAD * 0.35, PAD * 0.2] {
             if let Some(v) = search(a, b, obstacles, own, wish, pad) {
                 if clear_of(a.at, &v, b.at, obstacles) {
                     return v;

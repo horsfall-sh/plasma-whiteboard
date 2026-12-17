@@ -32,6 +32,9 @@ use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
 
+/// One straight arrow segment and the names of the shapes at its ends.
+type Seg<'a> = ([(f64, f64); 2], [&'a str; 2]);
+
 /// An arrow may clip this much of a frame it has no end in (board px at 1000 px wide).
 const THROUGH_MIN: f64 = 7.0;
 
@@ -192,6 +195,14 @@ fn uncross(f: &mut Value, trial: &mut Trial) {
         .iter()
         .map(|a| json!({"op":"reroute","ids":[a]}))
         .collect();
+    // the arrows with the most crossings, each end moved to each other side
+    let worst: Vec<String> = f["worst"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(String::from))
+        .collect();
+    ops.extend(trial.moves(&worst));
     for a in arrows.iter().filter(|a| !trial.pinned(a)) {
         for from in SIDES {
             for to in SIDES {
@@ -200,13 +211,20 @@ fn uncross(f: &mut Value, trial: &mut Trial) {
         }
     }
     let named = f["fix"].as_str().unwrap_or_default();
-    let why = named.split("; move a shape").next().unwrap_or_default();
+    let (head, tail) = named
+        .split_once("; move a shape or repoint an end")
+        .unwrap_or((named.split("; move a shape").next().unwrap_or_default(), ""));
+    let why = format!("{head}{tail}");
     let all = ops.len() <= MAX_CROSS_TRIED;
     ops.truncate(MAX_CROSS_TRIED);
     let line = match trial.with_budget(MAX_CROSS_TRIED, |t| t.pick(&f["lint"], &f["id"], &ops)) {
-        Tried::Fix(op) => format!("{why}: {op}"),
+        Tried::Fix(op, n) => format!("{why}: {op} (re-routes {n} arrows)"),
         Tried::NoneClears if all && !arrows.is_empty() => {
-            format!("{why}; no single op removes a crossing: move a shape")
+            let tried: Vec<String> = trial.why.iter().take(6).cloned().collect();
+            format!(
+                "{why}; no single op removes a crossing, refused: {}; move a shape",
+                tried.join("; ")
+            )
         }
         _ => format!("{why}; no op tried removes a crossing: move a shape"),
     };
@@ -222,8 +240,8 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
 }
 
 /// The fault lines that carry an op, in the order printed: each op is tried on the board the
-/// ones before it leave. A `jog` prints its own ops; `crossings` gets the reroute of one arrow
-/// of a named pair.
+/// ones before it leave. A `jog` prints its own ops; `crossings` gets one end of one of its worst
+/// arrows moved to another side, or says why each try was refused.
 fn try_ops(faults: &mut [Value], trial: &mut Trial) {
     for f in faults.iter_mut() {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
@@ -252,7 +270,7 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
         }
         let why = &fix[..start];
         f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
-            Tried::Fix(op) => format!("{why}{op}"),
+            Tried::Fix(op, _) => format!("{why}{op}"),
             Tried::NoneClears => {
                 format!("{why}no op clears this without new trouble: move the shapes")
             }
@@ -737,6 +755,52 @@ fn without_passes(route: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     out
 }
 
+/// How many times the arrows cross when each is drawn straight between the centres of its two
+/// shapes, and the (up to 3) shapes whose arrows cross the most that way: the crossings that
+/// where the shapes sit decides, whatever the route.
+fn positional(lines: &[(&Item, Vec<(f64, f64)>)], scene: &Scene) -> (usize, Vec<String>) {
+    let centre = |n: &str| {
+        scene.nodes.get(n).map(|nd| {
+            (
+                (nd.bb[0] + nd.bb[2]) / 2.0 * BW,
+                (nd.bb[1] + nd.bb[3]) / 2.0 * BW,
+            )
+        })
+    };
+    let mut segs: Vec<Seg> = Vec::new();
+    for (i, _) in lines {
+        if let Some(Shape::Line {
+            a: Some(a),
+            b: Some(b),
+            ..
+        }) = &i.sh
+        {
+            if let (Some(p), Some(q)) = (centre(&a.n), centre(&b.n)) {
+                segs.push(([p, q], [a.n.as_str(), b.n.as_str()]));
+            }
+        }
+    }
+    let mut total = 0;
+    let mut load: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (x, (p, pn)) in segs.iter().enumerate() {
+        for (q, qn) in &segs[x + 1..] {
+            if pn.iter().any(|n| qn.contains(n)) || !crosses(p, q) {
+                continue;
+            }
+            total += 1;
+            for n in pn.iter().chain(qn.iter()).copied() {
+                *load.entry(n).or_default() += 1;
+            }
+        }
+    }
+    let mut load: Vec<(&str, usize)> = load.into_iter().collect();
+    load.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(y.0)));
+    (
+        total,
+        load.into_iter().take(3).map(|l| l.0.to_string()).collect(),
+    )
+}
+
 /// The lints that compare arrows with each other.
 fn line_lints(
     its: &[Item],
@@ -756,6 +820,7 @@ fn line_lints(
     }
     let name = |i: &Item| names.get(&i.id).cloned().unwrap_or_else(|| i.id.clone());
     let mut count = 0;
+    let mut per: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut pairs = Vec::new();
     let mut anchored = std::collections::HashSet::new();
     for (x, (a, ra)) in lines.iter().enumerate() {
@@ -783,6 +848,8 @@ fn line_lints(
                 for q in rb.windows(2) {
                     if crosses(p, q) {
                         count += 1;
+                        *per.entry(name(a)).or_default() += 1;
+                        *per.entry(name(b)).or_default() += 1;
                         if pairs.len() < 10 && !pairs.contains(&(name(a), name(b))) {
                             pairs.push((name(a), name(b)));
                         }
@@ -795,8 +862,24 @@ fn line_lints(
     out.extend(crate::geomlint::pair_lints(&geo));
     if count > 0 {
         let named: Vec<String> = pairs.iter().map(|(a, b)| format!("{a} x {b}")).collect();
-        out.push(json!({"lint":"crossings","count":count,"pairs":pairs,
-            "fix":format!("a fault: these arrows cross ({}); move a shape or repoint an end", named.join(", "))}));
+        let mut worst: Vec<(String, usize)> = per.into_iter().collect();
+        worst.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+        let worst: Vec<String> = worst.into_iter().take(6).map(|w| w.0).collect();
+        let (straight, movers) = positional(&lines, scene);
+        let mut fix = format!(
+            "a fault: these arrows cross ({}); move a shape or repoint an end",
+            named.join(", ")
+        );
+        if straight * 5 >= count * 4 {
+            fix.push_str(&format!(
+                "; mostly positional: drawn straight between the shape centres the same arrows cross {straight} times, so no routing removes them: move {} (layout by arrows orders the shapes to cut crossings)",
+                movers.join(", ")
+            ));
+        }
+        out.push(
+            json!({"lint":"crossings","count":count,"pairs":pairs,"worst":worst,"straight":straight,
+            "fix":fix}),
+        );
     }
     out
 }
