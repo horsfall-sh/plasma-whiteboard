@@ -620,6 +620,13 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     let r = b.map(|v| v * BW);
                     let inner = [r[0] + 2.0, r[1] + 2.0, r[2] - 2.0, r[3] - 2.0];
                     let mut over: Vec<String> = Vec::new();
+                    // how far the free items must drop to sit under the outline (None: one is not below)
+                    let mut drop: Option<f64> = Some(0.0);
+                    let mut under = |top: f64, bot: f64| {
+                        let mid = (top + bot) / 2.0;
+                        let d = b[3] - top + 0.01;
+                        drop = drop.and_then(|m| (mid > (b[1] + b[3]) / 2.0).then(|| m.max(d)));
+                    };
                     for o in &its {
                         match &o.sh {
                             Some(Shape::Line {
@@ -637,6 +644,11 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                                 });
                                 if !held && route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r))
                                 {
+                                    let ys = route.iter().map(|p| p.1 / BW);
+                                    under(
+                                        ys.clone().fold(f64::MAX, f64::min),
+                                        ys.fold(f64::MIN, f64::max),
+                                    );
                                     over.push(named(o));
                                 }
                             }
@@ -656,6 +668,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                                     && tb[1] >= inner[1]
                                     && tb[3] <= inner[3];
                                 if meets && !held {
+                                    under(tb[1] / BW, tb[3] / BW);
                                     over.push(named(o));
                                 }
                             }
@@ -663,9 +676,17 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                         }
                     }
                     if !over.is_empty() {
+                        let fix = match drop {
+                            Some(d) if d > 0.0 => format!(
+                                "the outline crosses {} free item(s): {{\"op\":\"move\",\"ids\":{},\"dy\":{}}}",
+                                over.len(),
+                                json!(over),
+                                (d * 1000.0).ceil() / 1000.0
+                            ),
+                            _ => "the outline crosses a free line or free text: move or resize the shape, or the line or text".into(),
+                        };
                         out.push(json!({"lint":"shape_over_free","id":id,"count":over.len(),
-                            "with":over,
-                            "fix":"the outline crosses a free line or free text: move or resize the shape, or the line or text"}));
+                            "with":over,"fix":fix}));
                     }
                 }
                 let cuts = |lo: f64, hi: f64, at: f64| lo < at - 1e-3 && hi > at + 1e-3;
@@ -1159,6 +1180,16 @@ mod tests {
         };
         // the line sits on the bottom outline: flagged; below the box: clean
         assert_eq!(count(&[key.clone(), line(0.2)]), Some(1));
+        // and the fix is a move of what is under the outline, by enough to clear it
+        let f = lint(&[key.clone(), line(0.2)], 50)
+            .into_iter()
+            .find(|x| x["lint"] == "shape_over_free")
+            .unwrap();
+        let fix = f["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("\"op\":\"move\"") && fix.contains("\"dy\":0.01"),
+            "{fix}"
+        );
         assert_eq!(count(&[key.clone(), line(0.25)]), None);
         // inside the box it is the box's own business
         assert_eq!(count(&[key, line(0.15)]), None);
