@@ -5,9 +5,9 @@ document.getElementById('loading').hidden = false;
 const loaded = () => {
   const at = (n) => Math.round((performance.getEntriesByType('resource').find((e) => e.name.endsWith(n)) || {}).responseEnd || 0);
   const nav = performance.getEntriesByType('navigation')[0];
-  console.log(`join: html ${Math.round(nav ? nav.responseEnd : 0)} ms, page.js ${at('/page.js')} ms, wasm fetched ${at('/page_bg.wasm')} ms, compiled ${Math.round(performance.now())} ms`);
+  console.log(`join: html ${Math.round(nav ? nav.responseEnd : 0)} ms, page.js ${at('/page.js')} ms, wasm fetched ${at('/page_bg.wasm')} ms, instantiated ${Math.round(performance.now())} ms`);
 };
-init().then(() => { loaded(); start(); }, () => { document.getElementById('needsWasm').hidden = false; });
+init().then(() => { loaded(); const t = performance.now(); start(); console.log(`join: start() ran ${Math.round(performance.now() - t)} ms`); }, () => { document.getElementById('needsWasm').hidden = false; });
 
 // The board owner's Agent access menu. The relay sends {"t":"adm"} to the owner alone; every
 // other frame here is an answer to one this menu asked for, and the relay refuses them all from

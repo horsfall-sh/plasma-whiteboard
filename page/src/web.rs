@@ -5291,8 +5291,16 @@ pub fn history_diff(summary: &str) -> String {
 #[wasm_bindgen]
 pub fn start() {
     std::panic::set_hook(Box::new(on_panic));
+    let t0 = now();
     let Some(page) = Page::new() else { return };
+    let t1 = now();
     wire(&page);
+    // where start-up time goes, apart from instantiation (boot.js logs that)
+    web_sys::console::log_1(&JsValue::from_str(&format!(
+        "join: start-up: page built {:.0} ms, wired {:.0} ms",
+        t1 - t0,
+        now() - t1
+    )));
     let mut conn = Conn::default();
     conn.engine = "wasm".into();
     let app = Rc::new(RefCell::new(App {
