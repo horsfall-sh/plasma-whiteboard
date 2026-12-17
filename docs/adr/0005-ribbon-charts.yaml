@@ -24,12 +24,19 @@ steps:
     why: every later test needs a new picture under the same link; today each version needs a new board name.
     accept: a board loaded twice with replace has the second file's items only; the snapshot restores the first; the link is unchanged;
       a viewer-key caller is refused.
+    keys: only a caller holding the board's edit key may replace; a view key, an unknown key, or a key of another board is refused and
+      nothing changes. A concurrent editor is not locked out: the replace is one atomic board swap, the editor's open page receives the
+      new board like any remote change, and an edit made in flight lands on the new board or is dropped whole, never half-merged.
+      The snapshot is taken first, so undo restores the previous board for both.
   - n: 2
     name: smooth route and add_stroke
     what: >
       route "smooth" draws one cubic curve that leaves and enters square to the two boxes (control points (x0, mid) and (x1, mid) for
       direction down; (mid, y0) and (mid, y1) for right, mid being halfway). add_stroke {points, color, width} adds one free curve in the
       existing stroke item (PROTOCOL "s"), with the point and width limits the page already enforces.
+    limits: points and width are held to the limits the relay already enforces in relay/src/store.rs (at most 1048576 coordinates per
+      stroke, width at most 1000); the pen in the page stops at 60000 points (page/src/input.rs MAX_PTS). add_stroke takes the tighter
+      of the two, 60000 points, and refuses above it naming the number. A ribbon line uses about 33 points.
     why: ribbons need curves through the tools; add_stroke is also the general escape for any picture.
     accept: a smooth line between two boxes is one item that follows both when either moves; add_stroke over the existing limits is
       refused with the limit named.
@@ -59,7 +66,7 @@ wb_ribbon:
     weight: a numeric field for bands (default each row counts 1)
     footer: string
   output: {boxes: [{stage, name, count}], totals: [{stage, total}], items_added, board_link}
-  limits: 2 to 6 stages; rows capped at 600; text 200 characters per label; beyond a limit the call is refused whole, naming it.
+  limits: 2 to 6 stages; rows capped at 600 and mark "lines" at 230 rows until tablet speed is measured (step 3 adds a Forge row timing a 230-line board; above the cap the tool picks bands or refuses, naming the cap); text 200 characters per label; beyond a limit the call is refused whole, naming it.
   geometry_start_values:
     curve: control points as in step 2, 33 samples when a stroke is used; a bound smooth line once step 2 lands
     line_and_gap: 114 items line 3.3 gap 4.6; 59 items line 4.6 gap up to 9; the gap must stay visible
@@ -78,7 +85,7 @@ mermaid_sankey_beta:
   mapping: >
     A sankey-beta graph is a set of weighted edges between named nodes; wb_ribbon is rows through ordered stages. Mapping:
     nodes are grouped into stages by longest path from a source (a node's stage is the length of the longest chain into it);
-    each edge becomes weight-many unit rows only when the weights are small integers, otherwise it becomes a bands group whose
+    each edge becomes weight-many unit rows only when its weight is a whole number of at most 20 and the total of unit rows stays within the 230-row lines cap, otherwise it becomes a bands group whose
     weight is the value. A node that sits on edges from different stages is refused with its name (a ribbon stage is a column,
     a Sankey node may skip one), unless the caller asks for "skip" and a pass-through box is added. The node name is the box
     label, the value total is the count, and colour_by is the stage-1 node. A cycle is refused, naming one node on it.
@@ -87,7 +94,7 @@ mermaid_sankey_beta:
 limits_and_safety:
   - nothing a caller sends is a path or markup; text is escaped on export like any label (ADR 0004).
   - tool text budget: the descriptions and instructions are held at 20690 characters; wb_ribbon's description must fit in what step 1
-    and 2 leave, or an older description is shortened first. Measure with the textlen script before each commit.
+    and 2 leave, or an older description is shortened first. Measure with the textlen script before each commit. That script is kept outside the repo today (a local helper script); step 1 adds it as scripts/textlen.py with the 20690 limit in one named constant, so the budget is checkable by anyone.
   - guidance, not limits: the sizes above are defaults a caller can change by naming them, except the visible gap.
 not_tested_in_the_report: hand editing a ribbon in the browser, two people at once, speed on a tablet above 230 curves, bands.
 acceptance_overall:
