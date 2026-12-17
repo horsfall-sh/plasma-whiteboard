@@ -1848,6 +1848,113 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The board as the lints read it.
+fn lint_board(c: &Ctx) -> Vec<Value> {
+    c.es.iter()
+        .filter(|e| !e.dead)
+        .map(|e| {
+            let v = &e.v;
+            let mut f = json!({"t":"s","id":v["id"],"c":v["c"],"w":v["w"],"pts":v["pts"]});
+            if let Some(t) = v.get("txt") {
+                f["txt"] = t.clone();
+            }
+            if let Some(sh) = v.get("sh") {
+                f["sh"] = sh.clone();
+            }
+            f
+        })
+        .collect()
+}
+
+/// Crossings, and the border_hug runs per arrow, of `items`.
+fn reroute_score(items: &[Value]) -> (u64, std::collections::HashMap<String, u64>) {
+    let said = crate::lint::lint_with(items, 100_000, false);
+    let mut crossings = 0;
+    let mut hug: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for f in &said {
+        match f["lint"].as_str() {
+            Some("crossings") => crossings = f["count"].as_u64().unwrap_or(0),
+            Some("border_hug") => {
+                *hug.entry(f["id"].as_str().unwrap_or_default().to_string())
+                    .or_default() += 1;
+            }
+            _ => {}
+        }
+    }
+    (crossings, hug)
+}
+
+/// A reroute is scored (item 134): an arrow it redrew whose route now runs along an outline it
+/// did not run along before goes back to the route it had, and when the board still has more
+/// crossings than before, every arrow whose shapes did not move in this call goes back. Arrows
+/// whose shapes moved must follow them and are never put back.
+fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
+    if snap.len() != c.es.len() {
+        return;
+    }
+    let board = |c: &Ctx| lint_board(c);
+    let before: Vec<Value> = {
+        // the board as it was before the reroute: swap the snapshot in, read, swap back
+        let now: Vec<Value> = c.es.iter().map(|e| e.v.clone()).collect();
+        for (e, (v, _)) in c.es.iter_mut().zip(snap) {
+            e.v = v.clone();
+        }
+        let b = board(c);
+        for (e, v) in c.es.iter_mut().zip(now) {
+            e.v = v;
+        }
+        b
+    };
+    let moved: Vec<usize> = (0..c.es.len())
+        .filter(|&i| {
+            c.es[i].v != snap[i].0 && kind(&c.es[i].v) == Some("line") && c.es[i].orig.is_some()
+        })
+        .collect();
+    let free = |c: &Ctx, i: usize| {
+        ["a", "b"].iter().all(|k| {
+            c.es[i]
+                .v
+                .pointer(&format!("/sh/{k}/n"))
+                .and_then(Value::as_str)
+                .and_then(|n| c.shape(n).ok())
+                .is_none_or(|j| !c.es[j].dirty)
+        })
+    };
+    let back: Vec<usize> = moved.into_iter().filter(|&i| free(c, i)).collect();
+    if back.is_empty() {
+        return;
+    }
+    let (x0, h0) = reroute_score(&before);
+    let (x1, h1) = reroute_score(&board(c));
+    let hug_of = |h: &std::collections::HashMap<String, u64>| h.values().sum::<u64>();
+    if x1 <= x0 && hug_of(&h1) <= hug_of(&h0) {
+        return;
+    }
+    let name = |v: &Value| {
+        v.pointer("/sh/rf")
+            .and_then(Value::as_str)
+            .or_else(|| v["id"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let restore = |c: &mut Ctx, i: usize| {
+        c.es[i].v = snap[i].0.clone();
+        c.es[i].dirty = snap[i].1;
+    };
+    for &i in &back {
+        let n = name(&c.es[i].v);
+        if h1.get(&n).copied().unwrap_or(0) > h0.get(&n).copied().unwrap_or(0) {
+            restore(c, i);
+        }
+    }
+    let (x2, h2) = reroute_score(&board(c));
+    if x2 > x0 || hug_of(&h2) > hug_of(&h0) {
+        for &i in &back {
+            restore(c, i);
+        }
+    }
+}
+
 /// Keep arrows joined. Each arrow of yours whose two ends name shapes of yours is redrawn
 /// between the sides it names. An arrow whose shape moved or was resized (or that a `reroute`
 /// or a new end names) picks the sides of its free ends again, and arrows that share a side of
@@ -2386,7 +2493,13 @@ pub fn plan(
         return Err(all_faults(errs));
     }
     if ops.len() > usize::from(undoing) {
+        let snap: Vec<(Value, bool)> = if c.forced.is_empty() {
+            Vec::new()
+        } else {
+            c.es.iter().map(|e| (e.v.clone(), e.dirty)).collect()
+        };
         reroute(&mut c);
+        keep_reroute_honest(&mut c, &snap);
         apply_orders(&mut c);
     }
     let mut undo = Vec::new();

@@ -460,6 +460,7 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     alignment(&boxes, &mut out);
     edge_style(&lines, &mut out);
     flow(&boxes, &lines, &mut out);
+    flow_layout(&boxes, &lines, &mut out);
     lines.truncate(MAX_PAIRS);
     crossing_angle(&lines, &mut out);
     paths(&boxes, &lines, &mut out);
@@ -1290,6 +1291,126 @@ fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> H
         })
         .map(|a| a.name.as_str())
         .collect()
+}
+
+/// `flow` again, on the layout (A-270 r8 135): frames packed in a grid that the arrows between
+/// them do not follow, and a route that runs out to the page edge and back.
+fn flow_layout(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
+    let nodes = by_node(boxes);
+    let up: Vec<Option<usize>> = (0..boxes.len()).map(|i| parent(boxes, i)).collect();
+    let mut frame_of: HashMap<&str, usize> = HashMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        if let (Some(f), false) = (up[i], b.node.is_empty()) {
+            frame_of.insert(b.node, f);
+        }
+    }
+    let mut frames: Vec<usize> = up.iter().flatten().copied().collect();
+    frames.sort_unstable();
+    frames.dedup();
+    if frames.len() >= 4 {
+        let mid: Vec<P> = frames.iter().map(|&f| centre(&boxes[f].r)).collect();
+        // rows and columns: centres more than half a frame apart are in different ones
+        let lanes = |axis: usize| {
+            let mut v: Vec<(f64, f64)> = frames
+                .iter()
+                .map(|&f| {
+                    let r = &boxes[f].r;
+                    ((r[axis] + r[axis + 2]) / 2.0, r[axis + 2] - r[axis])
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut n = 1;
+            for w in v.windows(2) {
+                if w[1].0 - w[0].0 > w[0].1.min(w[1].1) / 2.0 {
+                    n += 1;
+                }
+            }
+            n
+        };
+        let mut count = [0usize; 4];
+        for a in lines {
+            let (Some(x), Some(y)) = (a.ends[0], a.ends[1]) else {
+                continue;
+            };
+            let (Some(&fa), Some(&fb)) = (frame_of.get(x.n.as_str()), frame_of.get(y.n.as_str()))
+            else {
+                continue;
+            };
+            if fa == fb {
+                continue;
+            }
+            let (from, to) = (centre(&boxes[fa].r), centre(&boxes[fb].r));
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let way = if dx.abs() >= dy.abs() {
+                usize::from(dx < 0.0)
+            } else {
+                2 + usize::from(dy < 0.0)
+            };
+            count[way] += 1;
+        }
+        let between: usize = count.iter().sum();
+        let main = count.iter().copied().max().unwrap_or(0);
+        if mid.len() == frames.len()
+            && lanes(0) >= 2
+            && lanes(1) >= 2
+            && between >= 4
+            && main * 10 < between * 6
+        {
+            out.push(advice(
+                "flow",
+                &boxes[frames[0]].id,
+                format!(
+                    "{} frames are packed in a grid and only {main} of {between} arrows between them run one way: lay the frames in one direction by arrow rank, sources first (wb_diagram direction, group_frames true), so the arrows between them run along it",
+                    frames.len()
+                ),
+            ));
+        }
+    }
+    // a route that goes out to the page edge and back, while neither of its shapes is near it
+    let edge = 0.02 * BW;
+    let page = [
+        crate::edit::PAGE_X.0 * BW,
+        crate::edit::PAGE_Y.0 * BW,
+        crate::edit::PAGE_X.1 * BW,
+        crate::edit::PAGE_Y.1 * BW,
+    ];
+    for a in lines {
+        let near = |r: &Rect| {
+            [
+                r[0] - page[0] < 5.0 * edge,
+                r[1] - page[1] < 5.0 * edge,
+                page[2] - r[2] < 5.0 * edge,
+                page[3] - r[3] < 5.0 * edge,
+            ]
+        };
+        let ends: Vec<Rect> = a
+            .ends
+            .iter()
+            .flatten()
+            .filter_map(|e| nodes.get(e.n.as_str()).map(|b| b.r))
+            .collect();
+        if ends.len() != 2 || a.route.len() < 3 {
+            continue;
+        }
+        let (n0, n1) = (near(&ends[0]), near(&ends[1]));
+        let hit = a.route.iter().any(|p| {
+            [
+                p.0 - page[0] < edge && !n0[0] && !n1[0],
+                p.1 - page[1] < edge && !n0[1] && !n1[1],
+                page[2] - p.0 < edge && !n0[2] && !n1[2],
+                page[3] - p.1 < edge && !n0[3] && !n1[3],
+            ]
+            .contains(&true)
+        });
+        if hit {
+            out.push(advice(
+                "flow",
+                &a.name,
+                "it loops out to the page edge and back: move its shapes so the two face each other, or {\"op\":\"repoint\"} an end to the side that faces the other"
+                    .to_string(),
+            ));
+        }
+    }
 }
 
 /// `flow`: arrows that point against the way most of them point.

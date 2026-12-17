@@ -591,139 +591,147 @@ fn place_blocks(
     let (long, cross) = flip(wide, high);
     let mut short = String::new();
     // the widest gutter that fits, then the shape of the blocks
-    for gutter in [0.07, 0.055, 0.04, 0.03] {
-        let apart = f64::max(gutter, 0.06);
-        for shape in [1.6, 1.0, 2.5, 0.6] {
-            // each block: its columns, its cell and its size
-            let sizes: Vec<(usize, f64, f64, f64, f64)> = list
-                .iter()
-                .map(|(c, _)| {
-                    let cw = c.members.iter().map(|&i| nodes[i].w).fold(0.0, f64::max);
-                    let ch = c.members.iter().map(|&i| nodes[i].h).fold(0.0, f64::max);
-                    let k = c.members.len();
-                    let per = (k as f64 * shape * (ch + gutter) / (cw + gutter)).sqrt();
-                    let per = (per.ceil() as usize).clamp(1, k.max(1));
-                    let rows = k.div_ceil(per);
-                    let mut w = per as f64 * cw + (per - 1) as f64 * gutter;
-                    let mut h = rows as f64 * ch + (rows - 1) as f64 * gutter;
-                    if c.group.is_some() {
-                        let g = c.members.first().map_or("", |&i| nodes[i].title.as_str());
-                        w = (w + 2.0 * FRAME_PAD).max(title_width(g));
-                        h += 2.0 * FRAME_PAD + FRAME_TITLE;
-                    }
-                    (per, cw, ch, w, h)
-                })
-                .collect();
-            // layer by layer first, then packed without regard to the layers
-            for by_layer in [true, false] {
-                // where each block goes when they are packed in this order, or the block that
-                // did not fit
-                let pack = |order: &[usize]| -> Result<Vec<(f64, f64)>, usize> {
-                    // columns of blocks, each with its thickness and length
-                    let mut cols: Vec<(Vec<usize>, f64, f64)> = Vec::new();
-                    let mut used = 0.0;
-                    for &k in order {
-                        let layer = list[k].1;
-                        let (deep, len) = flip(sizes[k].3, sizes[k].4);
-                        let fits = cols.last().is_some_and(|col| {
-                            col.2 + apart + len <= cross && (!by_layer || list[col.0[0]].1 == layer)
-                        });
-                        if fits {
-                            let col = cols.last_mut().expect("fits a column");
-                            col.0.push(k);
-                            used += (deep - col.1).max(0.0);
-                            col.1 = col.1.max(deep);
-                            col.2 += apart + len;
-                        } else {
-                            used += deep + if cols.is_empty() { 0.0 } else { apart };
-                            cols.push((vec![k], deep, len));
+    // along the flow first: every gutter and shape is tried with the blocks in the order of the
+    // arrows between them before they are packed without regard to it (A-270 r8 135)
+    for by_layer in [true, false] {
+        for gutter in [0.07, 0.055, 0.04, 0.03] {
+            let apart = f64::max(gutter, 0.06);
+            for shape in [1.6, 1.0, 2.5, 0.6] {
+                // each block: its columns, its cell and its size
+                let sizes: Vec<(usize, f64, f64, f64, f64)> = list
+                    .iter()
+                    .map(|(c, _)| {
+                        let cw = c.members.iter().map(|&i| nodes[i].w).fold(0.0, f64::max);
+                        let ch = c.members.iter().map(|&i| nodes[i].h).fold(0.0, f64::max);
+                        let k = c.members.len();
+                        let per = (k as f64 * shape * (ch + gutter) / (cw + gutter)).sqrt();
+                        let per = (per.ceil() as usize).clamp(1, k.max(1));
+                        let rows = k.div_ceil(per);
+                        let mut w = per as f64 * cw + (per - 1) as f64 * gutter;
+                        let mut h = rows as f64 * ch + (rows - 1) as f64 * gutter;
+                        if c.group.is_some() {
+                            let g = c.members.first().map_or("", |&i| nodes[i].title.as_str());
+                            w = (w + 2.0 * FRAME_PAD).max(title_width(g));
+                            h += 2.0 * FRAME_PAD + FRAME_TITLE;
                         }
-                        if len > cross || used > long {
-                            return Err(k);
-                        }
-                    }
-                    let longest = cols.iter().map(|c| c.2).fold(0.0, f64::max);
-                    let mut at = vec![(0.0, 0.0); list.len()];
-                    let mut along = 0.0;
-                    for (ks, deep, len) in &cols {
-                        let mut across = (longest - len) / 2.0;
-                        for &k in ks {
-                            let (bdeep, blen) = flip(sizes[k].3, sizes[k].4);
-                            at[k] = flip(along + (deep - bdeep) / 2.0, across);
-                            across += blen + apart;
-                        }
-                        along += deep + apart;
-                    }
-                    Ok(at)
-                };
-                let mut order: Vec<usize> = (0..list.len()).collect();
-                let mut at = match pack(&order) {
-                    Ok(at) => at,
-                    Err(k) => {
-                        let c = &list[k].0;
-                        short = c
-                            .group
-                            .clone()
-                            .unwrap_or_else(|| nodes[c.members[0]].name.clone());
-                        continue;
-                    }
-                };
-                // on a dense board, blocks with many arrows between them are brought together
-                if pairs.len() > BIG && 2 * pairs.len() > 3 * nodes.len() {
-                    let length = |at: &[(f64, f64)]| -> f64 {
-                        let mid =
-                            |k: usize| (at[k].0 + sizes[k].3 / 2.0, at[k].1 + sizes[k].4 / 2.0);
-                        pairs
-                            .iter()
-                            .map(|&(a, b)| {
-                                let (p, q) = (mid(of[a]), mid(of[b]));
-                                (p.0 - q.0).abs() + (p.1 - q.1).abs()
-                            })
-                            .sum()
-                    };
-                    let mut best = length(&at);
-                    for _round in 0..8 {
-                        let mut better = false;
-                        for x in 0..order.len() {
-                            for y in x + 1..order.len() {
-                                order.swap(x, y);
-                                match pack(&order) {
-                                    Ok(next) if length(&next) < best - 1e-9 => {
-                                        best = length(&next);
-                                        at = next;
-                                        better = true;
-                                    }
-                                    _ => order.swap(x, y),
-                                }
+                        (per, cw, ch, w, h)
+                    })
+                    .collect();
+                {
+                    // where each block goes when they are packed in this order, or the block that
+                    // did not fit
+                    let pack = |order: &[usize]| -> Result<Vec<(f64, f64)>, usize> {
+                        // columns of blocks, each with its thickness and length
+                        let mut cols: Vec<(Vec<usize>, f64, f64)> = Vec::new();
+                        let mut used = 0.0;
+                        for &k in order {
+                            let layer = list[k].1;
+                            let (deep, len) = flip(sizes[k].3, sizes[k].4);
+                            let fits = cols.last().is_some_and(|col| {
+                                col.2 + apart + len <= cross
+                                    && (!by_layer || list[col.0[0]].1 == layer)
+                            });
+                            if fits {
+                                let col = cols.last_mut().expect("fits a column");
+                                col.0.push(k);
+                                used += (deep - col.1).max(0.0);
+                                col.1 = col.1.max(deep);
+                                col.2 += apart + len;
+                            } else {
+                                used += deep + if cols.is_empty() { 0.0 } else { apart };
+                                cols.push((vec![k], deep, len));
+                            }
+                            if len > cross || used > long {
+                                return Err(k);
                             }
                         }
-                        if !better {
-                            break;
+                        let longest = cols.iter().map(|c| c.2).fold(0.0, f64::max);
+                        let mut at = vec![(0.0, 0.0); list.len()];
+                        let mut along = 0.0;
+                        for (ks, deep, len) in &cols {
+                            let mut across = (longest - len) / 2.0;
+                            for &k in ks {
+                                let (bdeep, blen) = flip(sizes[k].3, sizes[k].4);
+                                at[k] = flip(along + (deep - bdeep) / 2.0, across);
+                                across += blen + apart;
+                            }
+                            along += deep + apart;
+                        }
+                        Ok(at)
+                    };
+                    let mut order: Vec<usize> = (0..list.len()).collect();
+                    let mut at = match pack(&order) {
+                        Ok(at) => at,
+                        Err(k) => {
+                            let c = &list[k].0;
+                            short = c
+                                .group
+                                .clone()
+                                .unwrap_or_else(|| nodes[c.members[0]].name.clone());
+                            continue;
+                        }
+                    };
+                    // on a dense board, blocks with many arrows between them are brought together
+                    if pairs.len() > BIG && 2 * pairs.len() > 3 * nodes.len() {
+                        let length = |at: &[(f64, f64)]| -> f64 {
+                            let mid =
+                                |k: usize| (at[k].0 + sizes[k].3 / 2.0, at[k].1 + sizes[k].4 / 2.0);
+                            pairs
+                                .iter()
+                                .map(|&(a, b)| {
+                                    let (p, q) = (mid(of[a]), mid(of[b]));
+                                    (p.0 - q.0).abs() + (p.1 - q.1).abs()
+                                })
+                                .sum()
+                        };
+                        let mut best = length(&at);
+                        for _round in 0..8 {
+                            let mut better = false;
+                            for x in 0..order.len() {
+                                for y in x + 1..order.len() {
+                                    // blocks keep their layers' order: they swap within one layer
+                                    if by_layer && list[order[x]].1 != list[order[y]].1 {
+                                        continue;
+                                    }
+                                    order.swap(x, y);
+                                    match pack(&order) {
+                                        Ok(next) if length(&next) < best - 1e-9 => {
+                                            best = length(&next);
+                                            at = next;
+                                            better = true;
+                                        }
+                                        _ => order.swap(x, y),
+                                    }
+                                }
+                            }
+                            if !better {
+                                break;
+                            }
                         }
                     }
-                }
-                for (k, &(bx, by)) in at.iter().enumerate() {
-                    let (c, (per, cw, ch, w, _)) = (&list[k].0, sizes[k]);
-                    let inner = per as f64 * cw + (per - 1) as f64 * gutter;
-                    let (lead, top) = match c.group {
-                        Some(_) => ((w - inner) / 2.0, FRAME_PAD + FRAME_TITLE),
-                        None => (0.0, 0.0),
-                    };
-                    for (m, &i) in c.members.iter().enumerate() {
-                        let n = &mut nodes[i];
-                        n.x = origin.0
-                            + bx
-                            + lead
-                            + (m % per) as f64 * (cw + gutter)
-                            + (cw - n.w) / 2.0;
-                        n.y = origin.1
-                            + by
-                            + top
-                            + (m / per) as f64 * (ch + gutter)
-                            + (ch - n.h) / 2.0;
+                    for (k, &(bx, by)) in at.iter().enumerate() {
+                        let (c, (per, cw, ch, w, _)) = (&list[k].0, sizes[k]);
+                        let inner = per as f64 * cw + (per - 1) as f64 * gutter;
+                        let (lead, top) = match c.group {
+                            Some(_) => ((w - inner) / 2.0, FRAME_PAD + FRAME_TITLE),
+                            None => (0.0, 0.0),
+                        };
+                        for (m, &i) in c.members.iter().enumerate() {
+                            let n = &mut nodes[i];
+                            n.x = origin.0
+                                + bx
+                                + lead
+                                + (m % per) as f64 * (cw + gutter)
+                                + (cw - n.w) / 2.0;
+                            n.y = origin.1
+                                + by
+                                + top
+                                + (m / per) as f64 * (ch + gutter)
+                                + (ch - n.h) / 2.0;
+                        }
                     }
+                    return Ok(());
                 }
-                return Ok(());
             }
         }
     }
