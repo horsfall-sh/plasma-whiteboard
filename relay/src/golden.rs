@@ -946,7 +946,8 @@ fn an_overfull_frame_has_ops_that_split_it() {
     let before = said(&items);
     assert_eq!(before.len(), 1, "{before:?}");
     let fix = before[0]["fix"].as_str().unwrap();
-    let ops: Value = serde_json::from_str(&fix[fix.find('[').unwrap()..]).expect(fix);
+    let ops: Value =
+        serde_json::from_str(&fix[fix.find('[').unwrap()..=fix.rfind(']').unwrap()]).expect(fix);
     let lists = ops
         .as_array()
         .unwrap()
