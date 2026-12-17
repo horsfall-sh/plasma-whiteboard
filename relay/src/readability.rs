@@ -485,6 +485,7 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     edge_style(&lines, &mut out);
     flow(&boxes, &lines, &mut out);
     flow_layout(&boxes, &lines, &mut out);
+    flow_backward(&boxes, &lines, &mut out);
     lines.truncate(MAX_PAIRS);
     crossing_angle(&lines, &mut out);
     paths(&boxes, &lines, &mut out);
@@ -1213,6 +1214,187 @@ fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> H
         })
         .map(|a| a.name.as_str())
         .collect()
+}
+
+/// The arrows between frames that can run along the flow (A-270 r9): arrows that close a cycle
+/// are left out, the rest are ranked by longest path and counted by the way they go.
+struct Forward {
+    nframes: usize,
+    first: usize,
+    total: usize,
+    along: usize,
+    way: usize,
+    /// (from frame, to frame, arrows) of the forward arrows that do not run the main way.
+    against: Vec<(usize, usize, usize)>,
+}
+
+fn flow_forward(boxes: &[Bx], lines: &[Arrow]) -> Option<Forward> {
+    let up: Vec<Option<usize>> = (0..boxes.len()).map(|i| parent(boxes, i)).collect();
+    let mut of: HashMap<&str, usize> = HashMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        if let (Some(f), false) = (up[i], b.node.is_empty()) {
+            of.insert(b.node, f);
+        }
+    }
+    let mut frames: Vec<usize> = up.iter().flatten().copied().collect();
+    frames.sort_unstable();
+    frames.dedup();
+    let n = frames.len();
+    if n < 2 {
+        return None;
+    }
+    let pos = |f: usize| frames.binary_search(&f).ok();
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for a in lines {
+        let (Some(x), Some(y)) = (a.ends[0], a.ends[1]) else {
+            continue;
+        };
+        let (x, y) = match a.heads {
+            [false, true] => (x, y),
+            [true, false] => (y, x),
+            _ => continue,
+        };
+        let (Some(&fa), Some(&fb)) = (of.get(x.n.as_str()), of.get(y.n.as_str())) else {
+            continue;
+        };
+        if let (Some(u), Some(v)) = (pos(fa), pos(fb)) {
+            if u != v {
+                edges.push((u, v));
+            }
+        }
+    }
+    let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (k, &(u, _)) in edges.iter().enumerate() {
+        out_of[u].push(k);
+    }
+    // depth-first from the lowest frame first: an edge into a frame still open closes a cycle
+    let mut state = vec![0u8; n];
+    let mut back = vec![false; edges.len()];
+    let mut order: Vec<usize> = Vec::new();
+    for root in 0..n {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+        state[root] = 1;
+        while let Some(&(u, i)) = stack.last() {
+            if let Some(&k) = out_of[u].get(i) {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                let v = edges[k].1;
+                match state[v] {
+                    0 => {
+                        state[v] = 1;
+                        stack.push((v, 0));
+                    }
+                    1 => back[k] = true,
+                    _ => {}
+                }
+            } else {
+                state[u] = 2;
+                order.push(u);
+                stack.pop();
+            }
+        }
+    }
+    let mut rank = vec![0usize; n];
+    for &u in order.iter().rev() {
+        for &k in &out_of[u] {
+            if !back[k] {
+                rank[edges[k].1] = rank[edges[k].1].max(rank[u] + 1);
+            }
+        }
+    }
+    let way_of = |u: usize, v: usize| {
+        let (a, b) = (centre(&boxes[frames[u]].r), centre(&boxes[frames[v]].r));
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        if dx.abs() >= dy.abs() {
+            usize::from(dx < 0.0)
+        } else {
+            2 + usize::from(dy < 0.0)
+        }
+    };
+    let mut count = [0usize; 4];
+    let mut fwd: Vec<(usize, usize)> = Vec::new();
+    for (k, &(u, v)) in edges.iter().enumerate() {
+        if !back[k] && rank[u] < rank[v] {
+            count[way_of(u, v)] += 1;
+            fwd.push((u, v));
+        }
+    }
+    let total = fwd.len();
+    let way = (0..4).max_by_key(|&w| (count[w], 4 - w))?;
+    let mut against: Vec<(usize, usize, usize)> = Vec::new();
+    for &(u, v) in &fwd {
+        if way_of(u, v) != way {
+            match against
+                .iter_mut()
+                .find(|e| e.0 == frames[u] && e.1 == frames[v])
+            {
+                Some(e) => e.2 += 1,
+                None => against.push((frames[u], frames[v], 1)),
+            }
+        }
+    }
+    against.sort_by(|a, b| b.2.cmp(&a.2));
+    Some(Forward {
+        nframes: n,
+        first: frames[0],
+        total,
+        along: count[way],
+        way,
+        against,
+    })
+}
+
+/// `flow` on a layout that runs against itself (A-270 r9): of the arrows between frames that
+/// are not closing a cycle, too many do not go the way most of them go. Advice only.
+fn flow_backward(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
+    let Some(f) = flow_forward(boxes, lines) else {
+        return;
+    };
+    if f.nframes < 3 || f.total < 4 || (f.total - f.along) * 10 <= f.total * 4 {
+        return;
+    }
+    if out.iter().any(|v| {
+        v["lint"] == "flow"
+            && v["fix"]
+                .as_str()
+                .is_some_and(|s| s.contains("packed in a grid"))
+    }) {
+        return;
+    }
+    let names = ["right", "left", "down", "up"];
+    let pairs: Vec<String> = f
+        .against
+        .iter()
+        .take(3)
+        .map(|&(u, v, c)| format!("{} to {} ({c})", boxes[u].id, boxes[v].id))
+        .collect();
+    out.push(advice(
+        "flow",
+        &boxes[f.first].id,
+        format!(
+            "only {} of {} arrows between frames, not counting cycles, run {}, the way most go; the rest: {}. Order the frames by arrow rank, sources first, in one direction (wb_diagram direction, group_frames true)",
+            f.along,
+            f.total,
+            names[f.way],
+            pairs.join(", ")
+        ),
+    ));
+}
+
+/// (forward arrows between frames, of them those running the main way, the main way 0 right 1 left
+/// 2 down 3 up) of stored items, for the golden report.
+pub(crate) fn flow_forward_of(items: &[Value]) -> Option<(usize, usize, usize)> {
+    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let scene = Scene::build(its.iter(), |_| false);
+    let names = names_of(&its);
+    let boxes = boxes_of(&its, &names);
+    let lines = arrows(&its, &scene, &names);
+    let f = flow_forward(&boxes, &lines)?;
+    Some((f.total, f.along, f.way))
 }
 
 /// `flow` again, on the layout (A-270 r8 135): frames packed in a grid that the arrows between

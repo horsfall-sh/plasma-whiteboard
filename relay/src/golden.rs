@@ -567,6 +567,46 @@ fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
     );
 }
 
+/// A-270 r9: three frames whose arrows run the way their rank says draw no flow advice; the same
+/// frames in a different order, with the arrows going back and forth, draw one.
+#[test]
+fn golden_frames_out_of_rank_order_get_flow_advice() {
+    let board = |xs: [f64; 3]| -> Vec<Value> {
+        let mut nodes = Vec::new();
+        for (g, x) in ["a", "b", "c"].iter().zip(xs) {
+            nodes.push(json!({"name":format!("{g}f"),"text":g,"shape":"frame",
+                "x":x,"y":0.0,"w":0.4,"h":0.2}));
+            for k in 0..2 {
+                nodes.push(json!({"name":format!("{g}{k}"),"text":format!("{g}{k}"),
+                    "x":x + 0.05 + 0.18 * f64::from(k),"y":0.08,"w":0.14,"h":0.07}));
+            }
+        }
+        let edges: Vec<Value> = [("a0", "b0"), ("a1", "c0"), ("b1", "c1"), ("b0", "c0")]
+            .iter()
+            .map(|(x, y)| json!({"from":x,"to":y}))
+            .collect();
+        settle(json!({"nodes":nodes,"edges":edges})).unwrap()
+    };
+    let flow = |items: &[Value]| -> Vec<Value> {
+        crate::readability::readability(items)
+            .into_iter()
+            .filter(|f| f["lint"] == "flow")
+            .collect()
+    };
+    let ranked = board([0.0, 0.5, 1.0]);
+    assert!(flow(&ranked).is_empty(), "{:#?}", flow(&ranked));
+    let (total, along, way) = crate::readability::flow_forward_of(&ranked).unwrap();
+    assert_eq!((total, along, way), (4, 4, 0));
+    let mixed = board([0.0, 1.0, 0.5]);
+    let said = flow(&mixed);
+    assert!(
+        said.iter().any(|f| f["fix"]
+            .as_str()
+            .is_some_and(|s| s.contains("not counting cycles"))),
+        "{said:#?}"
+    );
+}
+
 /// A-281: the golden boards draw no advice about their looks or grouping.
 #[test]
 fn golden_boards_get_no_advice_on_looks_or_grouping() {
@@ -902,6 +942,13 @@ fn report_dense(what: &str, items: &[Value]) {
         std::io::stderr(),
         "DENSE {what} flow: between_frames={between} to_the_right={right} out_of_bounds={out}"
     );
+    if let Some((total, along, way)) = crate::readability::flow_forward_of(items) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} forward: total={total} along={along} way={way} ratio_pct={}",
+            along * 100 / total.max(1)
+        );
+    }
     let _ = writeln!(
         std::io::stderr(),
         "DENSE {what} offered ops: {}",
