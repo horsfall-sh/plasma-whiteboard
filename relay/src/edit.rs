@@ -1930,8 +1930,8 @@ fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
     if x1 <= x0 && hug_of(&h1) <= hug_of(&h0) {
         return;
     }
-    // a board with no crossings that the reroute leaves with no more findings in all is kept
-    if x0 == 0 && x1 == 0 {
+    // a board the reroute leaves with no crossings and no more findings in all is kept
+    if x1 == 0 {
         let total = |c: &Ctx| crate::lint::lint_with(&lint_board(c), 100_000, false).len();
         let now = total(c);
         let then = {
