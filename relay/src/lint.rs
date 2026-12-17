@@ -744,14 +744,15 @@ pub(crate) fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
     t > e && t < 1.0 - e && u > e && u < 1.0 - e
 }
 
-/// `route` without the points it passes straight through: a crossing at one of those is inside
-/// a run, not at the end of two.
+/// `route` (board px) without the points it passes all but straight through, a step of under
+/// half a pixel included: a crossing at one of those is inside a run, not at the end of two.
 fn without_passes(route: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(route.len());
     for p in route {
         if let [.., a, b] = out[..] {
             let (u, v) = ((b.0 - a.0, b.1 - a.1), (p.0 - b.0, p.1 - b.1));
-            if (u.0 * v.1 - u.1 * v.0).abs() < 1e-6 && u.0 * v.0 + u.1 * v.1 >= 0.0 {
+            let off = (u.0 * v.1 - u.1 * v.0).abs();
+            if off <= 0.5 * (p.0 - a.0).hypot(p.1 - a.1) && u.0 * v.0 + u.1 * v.1 >= 0.0 {
                 out.pop();
             }
         }

@@ -569,24 +569,6 @@ fn the_crossing_line_has_an_op_that_removes_one() {
     }))
     .unwrap();
     let (faults, crossings) = lint::tally(&items, false);
-    {
-        let its: Vec<wb_page::proto::Item> = items
-            .iter()
-            .filter_map(wb_page::proto::Item::from_value)
-            .collect();
-        let scene = wb_page::shape::Scene::build(its.iter(), |_| false);
-        for i in &its {
-            if let Some(s) = scene.seg(&i.id) {
-                eprintln!("DIAG route {} {:?} {:?}", i.id, s.p, s.bends);
-            }
-        }
-        eprintln!(
-            "DIAG {} items {} {:?}",
-            items.len(),
-            its.len(),
-            lint::lint(&items, 50)
-        );
-    }
     assert!(crossings > 0, "pq runs through lr");
     let fix = fix_of(&items);
     let at = fix
