@@ -1337,7 +1337,7 @@ fn flow_forward(boxes: &[Bx], lines: &[Arrow]) -> Option<Forward> {
             }
         }
     }
-    against.sort_by(|a, b| b.2.cmp(&a.2));
+    against.sort_by_key(|b| std::cmp::Reverse(b.2));
     Some(Forward {
         nframes: n,
         first: frames[0],
@@ -1387,6 +1387,7 @@ fn flow_backward(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
 
 /// (forward arrows between frames, of them those running the main way, the main way 0 right 1 left
 /// 2 down 3 up) of stored items, for the golden report.
+#[cfg(test)]
 pub(crate) fn flow_forward_of(items: &[Value]) -> Option<(usize, usize, usize)> {
     let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
     let scene = Scene::build(its.iter(), |_| false);

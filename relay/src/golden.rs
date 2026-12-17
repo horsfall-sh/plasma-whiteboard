@@ -1035,6 +1035,14 @@ fn golden_dense_board_quality_is_reported() {
             l.notes
         );
         report_dense(what, &l.frames);
+        // A-270 r9 ratchet, at the measured forward-right share (dense-auto-80 11 of 33, dense-placed-80
+        // 13 of 33 as drawn); raise it when the layout follows the arrow rank
+        let (total, along, way) = crate::readability::flow_forward_of(&l.frames).expect(what);
+        let floor = if placed { 39 } else { 33 };
+        assert!(
+            way == 0 && along * 100 >= total * floor,
+            "{what}: forward {along} of {total} way {way}, floor {floor}%"
+        );
         if placed {
             let all = lint::lint_with(&l.frames, usize::MAX, true);
             let x = all
