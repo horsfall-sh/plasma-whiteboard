@@ -164,6 +164,9 @@ pub(crate) fn title_clear(
     fitted
 }
 
+/// How far inside its own end shape a run must be to count as crossing it, board px.
+const OWN_INSET: f64 = 4.0;
+
 /// The most ops tried to find one that removes a crossing.
 const MAX_CROSS_TRIED: usize = 64;
 
@@ -565,6 +568,23 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                 }
                 for (name, nd) in &scene.nodes {
                     if own.contains(&Some(name.as_str())) {
+                        // A-270 r9 147: a run through the inside of its own end shape, well past
+                        // the border it starts or ends on, is the arrow crossing its own box
+                        if nd.kind == BoxKind::Rect {
+                            let b = nd.bb.map(|v| v * BW);
+                            let r = [
+                                b[0] + OWN_INSET,
+                                b[1] + OWN_INSET,
+                                b[2] - OWN_INSET,
+                                b[3] - OWN_INSET,
+                            ];
+                            if r[0] < r[2]
+                                && r[1] < r[3]
+                                && route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r))
+                            {
+                                out.push(json!({"lint":"arrow_crosses_shape","id":id,"shape":name,"own":true}));
+                            }
+                        }
                         continue;
                     }
                     if nd.kind == BoxKind::Frame {

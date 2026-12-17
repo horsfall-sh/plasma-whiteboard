@@ -567,6 +567,46 @@ fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
     );
 }
 
+/// A-270 r9: three frames whose arrows run the way their rank says draw no flow advice; the same
+/// frames in a different order, with the arrows going back and forth, draw one.
+#[test]
+fn golden_frames_out_of_rank_order_get_flow_advice() {
+    let board = |xs: [f64; 3]| -> Vec<Value> {
+        let mut nodes = Vec::new();
+        for (g, x) in ["a", "b", "c"].iter().zip(xs) {
+            nodes.push(json!({"name":format!("{g}f"),"text":g,"shape":"frame",
+                "x":x,"y":0.0,"w":0.4,"h":0.2}));
+            for k in 0..2 {
+                nodes.push(json!({"name":format!("{g}{k}"),"text":format!("{g}{k}"),
+                    "x":x + 0.05 + 0.18 * f64::from(k),"y":0.08,"w":0.14,"h":0.07}));
+            }
+        }
+        let edges: Vec<Value> = [("a0", "b0"), ("a1", "c0"), ("b1", "c1"), ("b0", "c0")]
+            .iter()
+            .map(|(x, y)| json!({"from":x,"to":y}))
+            .collect();
+        settle(json!({"nodes":nodes,"edges":edges})).unwrap()
+    };
+    let flow = |items: &[Value]| -> Vec<Value> {
+        crate::readability::readability(items)
+            .into_iter()
+            .filter(|f| f["lint"] == "flow")
+            .collect()
+    };
+    let ranked = board([0.0, 0.5, 1.0]);
+    assert!(flow(&ranked).is_empty(), "{:#?}", flow(&ranked));
+    let (total, along, way) = crate::readability::flow_forward_of(&ranked).unwrap();
+    assert_eq!((total, along, way), (4, 4, 0));
+    let mixed = board([0.0, 1.0, 0.5]);
+    let said = flow(&mixed);
+    assert!(
+        said.iter().any(|f| f["fix"]
+            .as_str()
+            .is_some_and(|s| s.contains("not counting cycles"))),
+        "{said:#?}"
+    );
+}
+
 /// A-281: the golden boards draw no advice about their looks or grouping.
 #[test]
 fn golden_boards_get_no_advice_on_looks_or_grouping() {
@@ -955,6 +995,13 @@ fn report_dense(what: &str, items: &[Value]) {
         std::io::stderr(),
         "DENSE {what} flow: between_frames={between} to_the_right={right} out_of_bounds={out}"
     );
+    if let Some((total, along, way)) = crate::readability::flow_forward_of(items) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} forward: total={total} along={along} way={way} ratio_pct={}",
+            along * 100 / total.max(1)
+        );
+    }
     let _ = writeln!(
         std::io::stderr(),
         "DENSE {what} offered ops: {}",
@@ -1041,6 +1088,14 @@ fn golden_dense_board_quality_is_reported() {
             l.notes
         );
         report_dense(what, &l.frames);
+        // A-270 r9 ratchet, at the measured forward-right share (dense-auto-80 11 of 33, dense-placed-80
+        // 13 of 33 as drawn); raise it when the layout follows the arrow rank
+        let (total, along, way) = crate::readability::flow_forward_of(&l.frames).expect(what);
+        let floor = if placed { 39 } else { 33 };
+        assert!(
+            way == 0 && along * 100 >= total * floor,
+            "{what}: forward {along} of {total} way {way}, floor {floor}%"
+        );
         if placed {
             let all = lint::lint_with(&l.frames, usize::MAX, true);
             let x = all
@@ -1368,4 +1423,61 @@ fn split_frame_cuts_an_overfull_frame_along_its_fewest_arrows() {
         .filter(|f| f["lint"] == "frame_size")
         .collect();
     assert!(said.is_empty(), "{said:?}");
+}
+
+/// A-270 round 9, item 147: no printed fix routes an arrow through the inside of its own end
+/// box, and a run built that way is a fault.
+#[test]
+fn golden_printed_fixes_never_run_through_the_own_end_box() {
+    let planned = |name: &str, p: [f64; 4]| {
+        json!({"name":name,"text":name,"shape":"rect",
+            "x":p[0],"y":p[1],"w":p[2],"h":p[3]})
+    };
+    let args = json!({"nodes":[
+        planned("hub",[0.0,0.0,0.2,0.5]),
+        planned("t1",[0.6,0.05,0.2,0.08]),
+        planned("t2",[0.6,0.20,0.2,0.08]),
+        planned("t3",[0.6,0.35,0.2,0.08]),
+        planned("t4",[0.6,0.50,0.2,0.08])],
+        "edges":[
+        {"from":"hub","to":"t1"},{"from":"hub","to":"t2"},
+        {"from":"hub","to":"t3"},{"from":"t4","to":"hub"}]});
+    let own = |items: &[Value]| {
+        lint::lint_with(items, usize::MAX, true)
+            .into_iter()
+            .filter(|f| f["lint"] == "arrow_crosses_shape" && f["own"] == true)
+            .count()
+    };
+    let items = settle(args).unwrap();
+    let (items, pasted) = fix_round("own-end", items);
+    assert_eq!(
+        own(&items),
+        0,
+        "a fix ran an arrow through its own box ({pasted} pasted)"
+    );
+    // a hand-built run bent through the middle of the hub, which is its own end box
+    let mid = {
+        let h = items.iter().find(|i| i["sh"]["n"] == "hub").unwrap()["pts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect::<Vec<_>>();
+        ((h[0] + h[3]) / 2.0, (h[1] + h[4]) / 2.0)
+    };
+    let mut bad = items.clone();
+    let a = bad
+        .iter_mut()
+        .find(|i| i["sh"]["k"] == "line" && i["sh"]["a"]["n"] == "hub")
+        .unwrap();
+    a["sh"]["w"] = json!([[mid.0, mid.1]]);
+    // a routed arrow is drawn again from its ends; a written one keeps its nodes
+    a["sh"].as_object_mut().unwrap().remove("rt");
+    assert_eq!(
+        own(&bad),
+        1,
+        "{:?}",
+        lint::lint_with(&bad, usize::MAX, true)
+    );
+    assert_eq!(lint::quality(&bad, true)["clean"], json!(false));
 }
