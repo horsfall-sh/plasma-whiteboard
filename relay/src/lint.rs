@@ -238,7 +238,35 @@ fn uncross(f: &mut Value, trial: &mut Trial) {
 pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let mut out = lint_with(items, max, page_lines);
     try_ops(&mut out, &mut Trial::new(items, page_lines));
+    no_gate(&mut out);
     out
+}
+
+/// Every fault in `list` ends with a fix line, and none points at ops "above" unless an op is
+/// printed above it (A-270 r9 151).
+fn no_gate(list: &mut [Value]) {
+    let mut seen_op = false;
+    for f in list.iter_mut() {
+        let fix = f["fix"].as_str().unwrap_or_default().to_string();
+        let mut line = fix.clone();
+        if line.trim().is_empty() {
+            line = format!(
+                "no op for {}: move or resize the shapes it names",
+                f["lint"].as_str().unwrap_or("this")
+            );
+        } else if !seen_op {
+            for gate in [
+                "fix the faults above first, then lint again",
+                "apply the ops above, then lint again",
+            ] {
+                line = line.replace(gate, "no op clears this yet: move the shapes it names");
+            }
+        }
+        seen_op |= line.contains("{\"op\"");
+        if line != fix {
+            f["fix"] = Value::String(line);
+        }
+    }
 }
 
 /// One page of the fault list (A-270 r8 131): every fault is reachable. `kinds` and `ids` keep
@@ -277,6 +305,7 @@ pub fn printed_page(
     let mut trial = Trial::new(items, page_lines);
     trial.prior = memo.clone();
     try_ops(&mut page, &mut trial);
+    no_gate(&mut page);
     for f in &page {
         if let Some(op) = first_op(f["fix"].as_str().unwrap_or_default()) {
             memo.insert(fault_key(f), op);

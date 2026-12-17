@@ -788,6 +788,35 @@ fn golden_every_printed_repoint_is_soft() {
     }
 }
 
+/// A-270 round 9 item 151: on the dense boards every printed entry has a fix line, and none
+/// says "above" unless an op is printed above it on its page.
+#[test]
+fn golden_dense_entries_have_a_fix_and_no_empty_gate() {
+    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
+        let l = diagram::layout(&dense(placed), "d", true).expect(what);
+        let mut memo = std::collections::HashMap::new();
+        let mut from = 0;
+        loop {
+            let (page, _, next) =
+                lint::printed_page(&l.frames, true, None, None, from, 60, &mut memo);
+            let mut seen_op = false;
+            for f in &page {
+                let fix = f["fix"].as_str().unwrap_or_default();
+                assert!(!fix.trim().is_empty(), "{what}: no fix line: {f}");
+                assert!(
+                    seen_op || !fix.contains("above"),
+                    "{what}: gate with no op above: {f}"
+                );
+                seen_op |= fix.contains("{\"op\"");
+            }
+            match next {
+                Some(n) => from = n,
+                None => break,
+            }
+        }
+    }
+}
+
 /// A seeded generator, so the dense board is the same on every build.
 struct Seeded(u64);
 
