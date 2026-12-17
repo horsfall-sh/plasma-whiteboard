@@ -163,6 +163,7 @@ pub(crate) fn title_clear(
 const MAX_CROSS_TRIED: usize = 32;
 
 /// The faults on the board (the crossing line and the capped note apart) and the crossings.
+#[cfg(test)]
 pub(crate) fn tally(items: &[Value], page_lines: bool) -> (usize, u64) {
     let (mut faults, mut crossings) = (0, 0);
     for f in lint_with(items, usize::MAX, page_lines) {
