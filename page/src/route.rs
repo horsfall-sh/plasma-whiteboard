@@ -607,6 +607,18 @@ pub fn spline(a: (f64, f64), nodes: &[(f64, f64)], b: (f64, f64)) -> Vec<[(f64, 
     out
 }
 
+/// The one cubic of a `Smooth` line from `a` to `b`: it leaves and arrives along the longer axis.
+pub fn s_curve(a: (f64, f64), b: (f64, f64)) -> [(f64, f64); 3] {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if dy.abs() >= dx.abs() {
+        let ym = (a.1 + b.1) / 2.0;
+        [(a.0, ym), (b.0, ym), b]
+    } else {
+        let xm = (a.0 + b.0) / 2.0;
+        [(xm, a.1), (xm, b.1), b]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,17 +776,5 @@ mod tests {
             assert_eq!(RouteKind::from_key(k.key()), Some(k));
         }
         assert_eq!(RouteKind::from_key("straight"), None);
-    }
-}
-
-/// The one cubic of a `Smooth` line from `a` to `b`: it leaves and arrives along the longer axis.
-pub fn s_curve(a: (f64, f64), b: (f64, f64)) -> [(f64, f64); 3] {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    if dy.abs() >= dx.abs() {
-        let ym = (a.1 + b.1) / 2.0;
-        [(a.0, ym), (b.0, ym), b]
-    } else {
-        let xm = (a.0 + b.0) / 2.0;
-        [(xm, a.1), (xm, b.1), b]
     }
 }
