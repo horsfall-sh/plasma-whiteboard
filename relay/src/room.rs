@@ -341,6 +341,9 @@ pub struct Room {
     /// Whether `crosses_page_line` is reported by the lint (off by default: a canvas that is
     /// never printed has no use for it).
     lint_page_lines: AtomicBool,
+    /// The op last printed for each fault, tried first next time so that a fault whose
+    /// geometry did not change keeps its fix text (A-270 r8 140).
+    fix_memo: Mutex<std::collections::HashMap<String, serde_json::Value>>,
     /// Local mode: any editor may undo, restyle or move any item, whoever drew it. The author
     /// (layer) of an edited item becomes the editor: the layer is attribution, not a lock.
     open_edit: AtomicBool,
@@ -1203,6 +1206,7 @@ impl Room {
             last_edit: Mutex::new(HashMap::new()),
             auto_contrast: AtomicBool::new(auto_contrast),
             lint_page_lines: AtomicBool::new(lint_page_lines),
+            fix_memo: Mutex::default(),
             open_edit: AtomicBool::new(false),
             st: Mutex::new(State {
                 next_seq,
@@ -1349,7 +1353,15 @@ impl Room {
                 .collect()
         };
         let lp = self.lint_page_lines.load(Ordering::Relaxed);
-        let (page, total, next) = crate::lint::printed_page(&items, lp, kinds, ids, from, max);
+        let (page, total, next) = crate::lint::printed_page(
+            &items,
+            lp,
+            kinds,
+            ids,
+            from,
+            max,
+            &mut self.fix_memo.lock().unwrap(),
+        );
         let mut out = serde_json::json!({
             "lint": page,
             "lint_total": total,

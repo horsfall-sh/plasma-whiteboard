@@ -184,6 +184,8 @@ pub(crate) struct Trial {
     left_l: usize,
     /// Why each op of the last `pick` was refused.
     pub(crate) why: Vec<String>,
+    /// The op printed for each fault last time (`lint::fault_key`), tried first.
+    pub(crate) prior: HashMap<String, Value>,
 }
 
 impl Trial {
@@ -197,6 +199,7 @@ impl Trial {
             left_x: MAX_TRIED_X,
             left_l: MAX_TRIED_L,
             why: Vec::new(),
+            prior: HashMap::new(),
         }
     }
 

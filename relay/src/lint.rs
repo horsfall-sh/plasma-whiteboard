@@ -250,6 +250,7 @@ pub fn printed_page(
     ids: Option<&[&str]>,
     from: usize,
     max: usize,
+    memo: &mut std::collections::HashMap<String, Value>,
 ) -> (Vec<Value>, usize, Option<usize>) {
     let mut all = lint_with(items, usize::MAX, page_lines);
     all.retain(|f| {
@@ -271,13 +272,42 @@ pub fn printed_page(
     let start = from.min(total);
     let end = start.saturating_add(max).min(total);
     let mut page: Vec<Value> = first[start..end].to_vec();
-    try_ops(&mut page, &mut Trial::new(items, page_lines));
+    let mut trial = Trial::new(items, page_lines);
+    trial.prior = memo.clone();
+    try_ops(&mut page, &mut trial);
+    for f in &page {
+        if let Some(op) = first_op(f["fix"].as_str().unwrap_or_default()) {
+            memo.insert(fault_key(f), op);
+        }
+    }
     (page, total, (end < total).then_some(end))
 }
 
 /// The fault lines that carry an op, in the order printed: each op is tried on the board the
 /// ones before it leave. A `jog` prints its own ops; `crossings` gets one end of one of its worst
 /// arrows moved to another side, or says why each try was refused.
+/// The key under which a fault's last printed op is remembered.
+fn fault_key(f: &Value) -> String {
+    format!("{}\u{1}{}", f["lint"], f["id"])
+}
+
+/// The first op in a fix line.
+fn first_op(fix: &str) -> Option<Value> {
+    let at = fix.find("{\"op\"")?;
+    serde_json::Deserializer::from_str(&fix[at..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()
+}
+
+/// `ops` with the op printed for `f` last time first, so that the same geometry gives the same text.
+fn prior_first(f: &Value, trial: &Trial, ops: &mut Vec<Value>) {
+    if let Some(p) = trial.prior.get(&fault_key(f)) {
+        ops.retain(|o| o != p);
+        ops.insert(0, p.clone());
+    }
+}
+
 fn try_ops(faults: &mut [Value], trial: &mut Trial) {
     for f in faults.iter_mut() {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
@@ -311,6 +341,7 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
         if f["lint"] == "jog" {
             ops.push(json!({"op":"reroute","ids":[f["id"]]}));
         }
+        prior_first(f, trial, &mut ops);
         let why = &fix[..start];
         f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
             Tried::Fix(op, _) => format!("{why}{op}"),
@@ -328,10 +359,11 @@ const LABEL_SPOTS: [f64; 5] = [0.5, 0.3, 0.7, 0.2, 0.8];
 /// A label fault's fix: the first `label_t` that clears it without a new fault, or the line
 /// `no clear spot` when none of the spots does.
 fn label_fix(f: &mut Value, trial: &mut Trial) {
-    let ops: Vec<Value> = LABEL_SPOTS
+    let mut ops: Vec<Value> = LABEL_SPOTS
         .iter()
         .map(|t| json!({"op":"set_style","id":f["id"],"label_t":t}))
         .collect();
+    prior_first(f, trial, &mut ops);
     f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
         Tried::Fix(op, _) => format!("move the label: {op}"),
         Tried::NoneClears => format!(
