@@ -713,17 +713,28 @@ fn report_dense(what: &str, items: &[Value]) {
         n("border_hug"),
         n("collinear_overlap")
     );
-    // the first runs through a frame, with what the router saw of them
-    let through = |f: &&Value| f["lint"] == "arrow_through_frame";
-    for f in read_faults(items).iter().filter(through).take(4) {
-        let name = |v: &Value| v["id"] == f["frame"] || v["sh"]["rf"] == f["frame"];
-        let arrow = |v: &Value| v["id"] == f["id"] || v["sh"]["rf"] == f["id"];
-        let _ = writeln!(
-            std::io::stderr(),
-            "DENSE {what} through: {f} arrow={:?} frame={:?}",
-            items.iter().find(|v| arrow(v)).map(|v| v["sh"].to_string()),
-            items.iter().find(|v| name(v)).map(|v| v["sh"].to_string()),
-        );
+    // the first runs along an outline, with what the router saw of them
+    let faults = read_faults(items);
+    for kind in ["arrow_through_frame", "border_hug"] {
+        for f in faults
+            .iter()
+            .filter(|f| f["lint"] == kind)
+            .take(if kind == "border_hug" { 8 } else { 4 })
+        {
+            let name = |v: &Value| {
+                v["id"] == f["frame"] || v["sh"]["rf"] == f["frame"] || v["sh"]["n"] == f["shape"]
+            };
+            let arrow = |v: &Value| v["id"] == f["id"] || v["sh"]["rf"] == f["id"];
+            let _ = writeln!(
+                std::io::stderr(),
+                "DENSE {what} {kind}: {f} arrow={:?} shape={:?}",
+                items.iter().find(|v| arrow(v)).map(|v| v["sh"].to_string()),
+                items
+                    .iter()
+                    .find(|v| name(v))
+                    .map(|v| (v["pts"].to_string(), v["sh"]["k"].to_string())),
+            );
+        }
     }
 }
 
