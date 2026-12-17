@@ -723,102 +723,6 @@ fn parent(boxes: &[Bx], i: usize) -> Option<usize> {
         .min_by(|&x, &y| area(&boxes[x].r).total_cmp(&area(&boxes[y].r)))
 }
 
-/// The ops that make frame `f` into frames of at most `MAX_IN_FRAME`, cut across `axis`
-/// (0: columns, 1: rows): each later part moves along to leave room between the frames, is
-/// given a frame of its own, and frame `f` is fitted to the first. None when no clear line
-/// through the members gives parts of that size.
-fn split(boxes: &[Bx], f: usize, kids: &[usize], axis: usize) -> Option<Value> {
-    const PAD: f64 = 0.02 * BW;
-    const TITLE: f64 = 0.04 * BW;
-    let mut k = kids.to_vec();
-    k.sort_by(|&a, &b| centre_on(&boxes[a].r, axis).total_cmp(&centre_on(&boxes[b].r, axis)));
-    let n = k.len();
-    let parts = n.div_ceil(MAX_IN_FRAME);
-    let hi = |s: &[usize]| {
-        s.iter()
-            .map(|&i| boxes[i].r[axis + 2])
-            .fold(f64::MIN, f64::max)
-    };
-    let lo = |s: &[usize]| s.iter().map(|&i| boxes[i].r[axis]).fold(f64::MAX, f64::min);
-    let mut cuts = vec![0];
-    for part in 1..parts {
-        let want = part * n / parts;
-        let from = *cuts.last()?;
-        let at = (from + 1..n)
-            .filter(|&c| c - from <= MAX_IN_FRAME && n - c <= (parts - part) * MAX_IN_FRAME)
-            .filter(|&c| hi(&k[..c]) <= lo(&k[c..]))
-            .min_by_key(|&c| c.abs_diff(want))?;
-        cuts.push(at);
-    }
-    cuts.push(n);
-    let mut near: Vec<f64> = k
-        .iter()
-        .filter_map(|&i| {
-            k.iter()
-                .filter(|&&j| j != i)
-                .map(|&j| gap(&boxes[i].r, &boxes[j].r))
-                .min_by(f64::total_cmp)
-        })
-        .collect();
-    near.sort_by(f64::total_cmp);
-    let usual = near.get(near.len() / 2).copied()?;
-    let band = if axis == 1 { TITLE } else { 0.0 };
-    let dim = ["dx", "dy"][axis];
-    let quoted = |i: usize| boxes[i].id.clone();
-    let mut ops: Vec<Value> = Vec::new();
-    let mut shift = vec![0.0; parts];
-    for part in 1..parts {
-        let c = cuts[part];
-        let room = lo(&k[c..]) - hi(&k[..c]);
-        let more = ((usual + 2.0 * PAD + band + 2.0 - room).max(0.0) / BW * 1000.0).ceil() / 1000.0;
-        shift[part] = shift[part - 1] + more;
-        if more == 0.0 {
-            continue;
-        }
-        // everything from this line on moves along, so nothing is passed over
-        let line = lo(&k[c..]);
-        let ids: Vec<String> = (0..boxes.len())
-            .filter(|&i| i != f && boxes[i].r[axis] >= line)
-            .map(quoted)
-            .collect();
-        if ids.len() > 50 {
-            return None;
-        }
-        ops.push(json!({"op":"move","ids":ids,dim:more}));
-    }
-    let title = boxes[f].item.st.l.as_deref().unwrap_or_default();
-    let taken = |name: &str| boxes.iter().any(|b| b.id == name || b.node == name);
-    let mut number = 2;
-    for part in 1..parts {
-        let members: Vec<String> = k[cuts[part]..cuts[part + 1]]
-            .iter()
-            .map(|&i| quoted(i))
-            .collect();
-        while taken(&format!("{}-{number}", boxes[f].id)) {
-            number += 1;
-        }
-        let name = format!("{}-{number}", boxes[f].id);
-        let mut at = [boxes[k[cuts[part]]].r[0], boxes[k[cuts[part]]].r[1]];
-        at[axis] += shift[part] * BW;
-        let mut add = json!({"op":"add_shape","name":name,"kind":"frame",
-            "x":(at[0] / BW * 1000.0).round() / 1000.0,
-            "y":(at[1] / BW * 1000.0).round() / 1000.0});
-        if !title.is_empty() {
-            add["text"] = json!(format!("{title} {number}"));
-        }
-        ops.push(add);
-        ops.push(json!({"op":"fit_frame","id":name,"members":members}));
-        number += 1;
-    }
-    let first: Vec<String> = k[..cuts[1]].iter().map(|&i| quoted(i)).collect();
-    ops.push(json!({"op":"fit_frame","id":boxes[f].id,"members":first}));
-    Some(Value::Array(ops))
-}
-
-fn centre_on(r: &Rect, axis: usize) -> f64 {
-    (r[axis] + r[axis + 2]) / 2.0
-}
-
 /// `frame_size` and `group_gap`.
 fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
     let up: Vec<Option<usize>> = (0..boxes.len()).map(|i| parent(boxes, i)).collect();
@@ -834,16 +738,10 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
                 "{} shapes in one frame: split it into frames of about 4 to {MAX_IN_FRAME}",
                 k.len()
             );
-            // one list of ops for wb_edit each: cut into columns, or into rows
-            let mut ops: Vec<Value> =
+            // one op: it cuts the frame along its fewest arrows
+            let ops: Vec<Value> =
                 vec![json!([{"op":"split_frame","id":boxes[*f].id,"by":"arrows"}])];
-            ops.extend([0, 1].iter().filter_map(|&axis| split(boxes, *f, k, axis)));
-            let by_hand = if ops.is_empty() {
-                ": add_shape a second frame, then fit_frame each to its own members"
-            } else {
-                ""
-            };
-            out.push(op_advice("frame_size", &boxes[*f].id, why, ops, by_hand));
+            out.push(op_advice("frame_size", &boxes[*f].id, why, ops, ""));
         }
     }
     // a frame far bigger than what it holds reads as empty space
