@@ -285,6 +285,13 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
             uncross(f, trial);
             continue;
         }
+        if matches!(
+            f["lint"].as_str(),
+            Some("label_overlap" | "label_clip" | "label_detached" | "label_ambiguous")
+        ) {
+            label_fix(f, trial);
+            continue;
+        }
         if f["lint"] != "jog" && f["lint"] != "group_gap" {
             continue;
         }
@@ -313,6 +320,26 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
             Tried::Later => format!("{why}fix the faults above first, then lint again"),
         });
     }
+}
+
+/// The places along its arrow a label is tried at, best first (A-270 r8 139).
+const LABEL_SPOTS: [f64; 5] = [0.5, 0.3, 0.7, 0.2, 0.8];
+
+/// A label fault's fix: the first `label_t` that clears it without a new fault, or the line
+/// `no clear spot` when none of the spots does.
+fn label_fix(f: &mut Value, trial: &mut Trial) {
+    let ops: Vec<Value> = LABEL_SPOTS
+        .iter()
+        .map(|t| json!({"op":"set_style","id":f["id"],"label_t":t}))
+        .collect();
+    f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
+        Tried::Fix(op, _) => format!("move the label: {op}"),
+        Tried::NoneClears => format!(
+            "no clear spot within {} tries along the arrow: shorten the label, or move its shapes",
+            LABEL_SPOTS.len()
+        ),
+        Tried::Later => "no clear spot found yet: apply the ops above, then lint again".to_string(),
+    });
 }
 
 /// A box's text taller than the room its shape gives it, so it runs out of the shape. (Too

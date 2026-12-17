@@ -549,9 +549,13 @@ fn plain_item(json: &str) -> Option<serde_json::Value> {
                 None if sh.get("w").is_some() => "elbow",
                 None => "straight",
             };
-            json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
+            let mut arrow = json!({"id":id,"kind":"arrow","from":end("a",pts[0],pts[1]),"to":end("b",pts[3],pts[4]),
                 "heads":sh.get("h").cloned().unwrap_or(Value::Null),"route":route,
-                "avoid":sh.get("av").is_none(),"layer":layer,"group":group})
+                "avoid":sh.get("av").is_none(),"layer":layer,"group":group});
+            if sh.get("rtn").is_some() {
+                arrow["return"] = json!(true);
+            }
+            arrow
         }
         Some("text") if pts.len() >= 3 => {
             json!({"id":id,"kind":"text","text":v.get("txt").cloned().unwrap_or(Value::Null),
@@ -596,7 +600,7 @@ pub(crate) fn clean_shape(v: &serde_json::Value, pts: &[f32], txt: bool) -> Opti
         ],
         "line" => &[
             "k", "h", "a", "b", "w", "d", "g", "l", "tc", "fs", "tb", "ti", "ta", "lw", "lx", "ly",
-            "lt", "ax", "ay", "rt", "av", "o", "rf", "z",
+            "lt", "ax", "ay", "rt", "av", "rtn", "o", "rf", "z",
         ],
         "text" => &["k", "b", "i", "g", "rf", "z"],
         "ink" => &["k", "g", "rf", "z"],
@@ -859,6 +863,12 @@ fn style_fragment(m: &serde_json::Map<String, serde_json::Value>, boxy: bool) ->
         }
     } else if m.contains_key("av") {
         return None;
+    }
+    if let Some(r) = m.get("rtn") {
+        if boxy || !r.as_bool()? {
+            return None;
+        }
+        out += r#","rtn":true"#;
     }
     if let Some(x) = num("o", 0.05, 1.0)? {
         out += &format!(r#","o":{x}"#);

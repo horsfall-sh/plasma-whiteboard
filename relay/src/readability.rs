@@ -26,6 +26,8 @@ const SPARE: f64 = 200.0;
 const MAX_TRIED: usize = 12;
 /// The most ops a `crossings` fault tries.
 const MAX_TRIED_X: usize = 16;
+/// The tries the label faults may use, kept apart from the others (A-270 r8 139).
+const MAX_TRIED_L: usize = 30;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
@@ -178,6 +180,8 @@ pub(crate) struct Trial {
     left: usize,
     /// The tries a `crossings` fault may use, kept apart so the other faults cannot spend them.
     left_x: usize,
+    /// The tries a label fault may use.
+    left_l: usize,
     /// Why each op of the last `pick` was refused.
     pub(crate) why: Vec<String>,
 }
@@ -191,6 +195,7 @@ impl Trial {
             page_lines,
             left: MAX_TRIED,
             left_x: MAX_TRIED_X,
+            left_l: MAX_TRIED_L,
             why: Vec::new(),
         }
     }
@@ -225,6 +230,10 @@ impl Trial {
     pub(crate) fn pick(&mut self, lint: &Value, id: &Value, ops: &[Value]) -> Tried {
         let fault = key(lint, id);
         let crossing = fault.0 == "crossings";
+        let label = matches!(
+            fault.0.as_str(),
+            "label_overlap" | "label_clip" | "label_detached" | "label_ambiguous"
+        );
         self.why.clear();
         for op in ops {
             let mut ids: Vec<&str> = id.as_str().into_iter().collect();
@@ -236,7 +245,13 @@ impl Trial {
                     .flatten()
                     .filter_map(Value::as_str),
             );
-            let left = if crossing { self.left_x } else { self.left };
+            let left = if crossing {
+                self.left_x
+            } else if label {
+                self.left_l
+            } else {
+                self.left
+            };
             if left == 0 {
                 return Tried::Later;
             }
@@ -248,6 +263,8 @@ impl Trial {
             }
             if crossing {
                 self.left_x -= 1;
+            } else if label {
+                self.left_l -= 1;
             } else {
                 self.left -= 1;
             }
@@ -1298,7 +1315,7 @@ fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
     let nodes = by_node(boxes);
     let ways: Vec<(&str, usize)> = lines
         .iter()
-        .filter(|a| a.heads == [false, true])
+        .filter(|a| a.heads == [false, true] && !a.item.st.rtn)
         .filter_map(|a| {
             let from = centre(&nodes.get(a.ends[0]?.n.as_str())?.r);
             let to = centre(&nodes.get(a.ends[1]?.n.as_str())?.r);
