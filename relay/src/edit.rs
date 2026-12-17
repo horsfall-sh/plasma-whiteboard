@@ -2487,7 +2487,7 @@ pub fn plan(
             .filter(|&i| !c.es[i].dead && (c.es[i].orig.is_none() || c.es[i].dirty))
             .collect();
         for i in todo {
-            grow_clear(&mut c, i);
+            look::grow_wrapped(&mut c.es[i].v);
         }
         if let Err(e) = done {
             if !here.contains(&e) {
@@ -2512,7 +2512,7 @@ pub fn plan(
         return Err(all_faults(errs));
     }
     if ops.len() > usize::from(undoing) {
-        let snap: Vec<(Value, bool)> = if c.forced.is_empty() {
+        let snap: Vec<(Value, bool)> = if true {
             Vec::new()
         } else {
             c.es.iter().map(|e| (e.v.clone(), e.dirty)).collect()
