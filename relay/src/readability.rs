@@ -1556,7 +1556,7 @@ fn flow(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
                 "flow",
                 id,
                 format!(
-                    "it points against the flow ({way}): {{\"op\":\"move\"}} its shapes so it points {way} too, or keep it if it is a return path"
+                    "it points against the flow ({way}): move its shapes so it points {way} too, or keep it if it is a return path"
                 ),
             ));
         }

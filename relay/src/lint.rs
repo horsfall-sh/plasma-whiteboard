@@ -541,7 +541,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     if own.contains(&Some(name.as_str())) {
                         // A-270 r9 147: a run through the inside of its own end shape, well past
                         // the border it starts or ends on, is the arrow crossing its own box
-                        if nd.kind != BoxKind::Frame {
+                        if nd.kind == BoxKind::Rect {
                             let b = nd.bb.map(|v| v * BW);
                             let r = [
                                 b[0] + OWN_INSET,
