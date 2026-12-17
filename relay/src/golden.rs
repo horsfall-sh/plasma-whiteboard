@@ -569,9 +569,6 @@ fn the_crossing_line_has_an_op_that_removes_one() {
     }))
     .unwrap();
     let (faults, crossings) = lint::tally(&items, false);
-    for x in &items {
-        eprintln!("DIAG x {} {} {}", x["id"], x["pts"], x["sh"]);
-    }
     assert!(crossings > 0, "pq runs through lr");
     let fix = fix_of(&items);
     let at = fix

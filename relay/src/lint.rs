@@ -81,9 +81,27 @@ pub(crate) fn title_run(items: &[Value], id: &str) -> Option<TitleRun> {
         })
 }
 
+/// The least coordinate `1 - axis` of the segment `p`-`q` where its `axis` coordinate is within
+/// `lo..hi`.
+fn low_in_band(p: (f64, f64), q: (f64, f64), axis: usize, lo: f64, hi: f64) -> f64 {
+    let at = |v: (f64, f64)| {
+        if axis == 0 {
+            (v.0, v.1)
+        } else {
+            (v.1, v.0)
+        }
+    };
+    let ((u, a), (v, b)) = (at(p), at(q));
+    if (v - u).abs() < 1e-9 {
+        return a.min(b);
+    }
+    let in_band = |w: f64| a + (b - a) * ((w - u) / (v - u)).clamp(0.0, 1.0);
+    in_band(lo).min(in_band(hi))
+}
+
 /// The box of frame `id`, `fitted`, grown left or up until no arrow of `items` runs through its
-/// title. `fitted` again when that takes more than three steps, leaves the page, or gives a box
-/// that `blocked` refuses.
+/// title: the way the run asks for first, else the other. `fitted` again when both take more
+/// than three steps, leave the page, or give a box that `blocked` refuses.
 pub(crate) fn title_clear(
     mut items: Vec<Value>,
     id: &str,
@@ -94,19 +112,27 @@ pub(crate) fn title_clear(
     let Some(f) = items.iter().position(|v| v["id"] == id) else {
         return fitted;
     };
-    let mut bx = fitted;
-    for _ in 0..4 {
-        items[f]["pts"] = json!([bx[0], bx[1], 0.5, bx[2], bx[3], 0.5]);
-        let Some((t, p, q)) = title_run(&items, id) else {
-            return bx;
-        };
-        if (p.0 - q.0).abs() < (p.1 - q.1).abs() {
-            bx[0] -= t[2] - p.0.min(q.0) + AIR;
-        } else {
-            bx[1] -= t[3] - p.1.min(q.1) + AIR;
-        }
-        if blocked(bx) || bx[0] < -1.0 || bx[1] < -0.5625 {
-            break;
+    items[f]["pts"] = json!([fitted[0], fitted[1], 0.5, fitted[2], fitted[3], 0.5]);
+    let Some((_, p, q)) = title_run(&items, id) else {
+        return fitted;
+    };
+    // a steep run is left behind by growing left, a flat one by growing up
+    let steep = (p.0 - q.0).abs() < (p.1 - q.1).abs();
+    for left in [steep, !steep] {
+        let mut bx = fitted;
+        for _ in 0..4 {
+            items[f]["pts"] = json!([bx[0], bx[1], 0.5, bx[2], bx[3], 0.5]);
+            let Some((t, p, q)) = title_run(&items, id) else {
+                return bx;
+            };
+            if left {
+                bx[0] -= t[2] - low_in_band(p, q, 1, t[1], t[3]) + AIR;
+            } else {
+                bx[1] -= t[3] - low_in_band(p, q, 0, t[0], t[2]) + AIR;
+            }
+            if blocked(bx) || bx[0] < -1.0 || bx[1] < -0.5625 {
+                break;
+            }
         }
     }
     fitted
@@ -717,6 +743,22 @@ pub(crate) fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
     t > e && t < 1.0 - e && u > e && u < 1.0 - e
 }
 
+/// `route` without the points it passes straight through: a crossing at one of those is inside
+/// a run, not at the end of two.
+fn without_passes(route: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(route.len());
+    for p in route {
+        if let [.., a, b] = out[..] {
+            let (u, v) = ((b.0 - a.0, b.1 - a.1), (p.0 - b.0, p.1 - b.1));
+            if (u.0 * v.1 - u.1 * v.0).abs() < 1e-6 && u.0 * v.0 + u.1 * v.1 >= 0.0 {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
 /// The lints that compare arrows with each other.
 fn line_lints(
     its: &[Item],
@@ -727,7 +769,7 @@ fn line_lints(
     let mut lines: Vec<(&Item, Vec<(f64, f64)>)> = its
         .iter()
         .filter(|i| matches!(i.sh, Some(Shape::Line { .. })))
-        .filter_map(|i| scene.seg(&i.id).map(|s| (i, s.route(BW))))
+        .filter_map(|i| scene.seg(&i.id).map(|s| (i, without_passes(s.route(BW)))))
         .collect();
     if lines.len() > MAX_PAIR_LINES {
         out.push(json!({"lint":"pair_lints_capped","arrows":lines.len(),"compared":MAX_PAIR_LINES,

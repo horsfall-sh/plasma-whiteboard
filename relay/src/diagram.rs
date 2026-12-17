@@ -2234,12 +2234,6 @@ mod tests {
                 .into_iter()
                 .filter(|x| x["lint"] == "frame_title_covered" || x["lint"] == "label_overlap")
                 .collect();
-            for x in f {
-                eprintln!(
-                    "DIAG {dir} {} {} {} {}",
-                    x["id"], x["sh"]["k"], x["pts"], x["sh"]
-                );
-            }
             assert!(faults.is_empty(), "{dir}: {faults:?}");
         }
     }

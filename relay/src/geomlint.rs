@@ -479,6 +479,27 @@ pub fn end_lints(ar: &[Arrow], scene: &Scene) -> Vec<Value> {
                     "fix":"line the two ends up (same height or same column) so the run is straight"}));
             }
         }
+        // one corner with a leg of a few pixels: the two ends are all but in line
+        if n == 3 {
+            let leg = |i: usize| {
+                (
+                    (a.route[i + 1].0 - a.route[i].0).abs(),
+                    (a.route[i + 1].1 - a.route[i].1).abs(),
+                )
+            };
+            let (l0, l1) = (leg(0), leg(1));
+            let corner = (l0.0 < 0.5 && l1.1 < 0.5) || (l0.1 < 0.5 && l1.0 < 0.5);
+            let step = (l0.0 + l0.1).min(l1.0 + l1.1);
+            let tol = if a.lw > JOG_TOL + 1.0 {
+                1.0
+            } else {
+                JOG_TOL - 0.5
+            };
+            if corner && step > tol && step <= NEAR_STEP.max(a.lw) {
+                out.push(json!({"lint":"near_level","id":a.name,"off":step.round(),
+                    "fix":"an elbow with a leg of a few pixels: line the two ends up so the run is straight"}));
+            }
+        }
         // an elbow whose two runs are parallel and whose end shapes overlap across the run
         // could be one straight line: the jog is a fault
         if n == 4 {
@@ -811,17 +832,7 @@ mod tests {
                 a["sh"]["rt"] = json!("elbow");
                 a
             };
-            use super::BW;
-            use wb_page::proto::Item;
-            use wb_page::shape::Scene;
-            let items = [elbow("p", 0.2), elbow("q", 0.4)];
-            let f = lint(&items, 50);
-            let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
-            let scene = Scene::build(its.iter(), |_| false);
-            for i in &its {
-                let s = scene.seg(&i.id).map(|s| s.route(BW));
-                eprintln!("DIAG step {dy} {BW} {s:?} {f:?}");
-            }
+            let f = lint(&[elbow("p", 0.2), elbow("q", 0.4)], 50);
             count(&f, "near_level") + count(&f, "jog")
         };
         assert_eq!(with(0.002), 2);
