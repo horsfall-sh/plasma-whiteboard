@@ -4,10 +4,11 @@ name: 0005-01-ribbon-charts
 governing_adr: ADR 0023
 title: Ribbon (Sankey) charts through the tools, in five steps
 order: d25a5bbb5c10 (A-291)
-source: a field report of one session that built three ribbon boards by writing board files with a script; the reader preferred them to
+source: |
+  a field report of one session that built three ribbon boards by writing board files with a script; the reader preferred them to
   box-and-arrow. The report holds no project data. Its numbers (curve control points, line and gap, row spacing, text sizes) are
   the starting values below, to be tuned on the first real board.
-context: >
+context: |
   The drawing engine already renders smooth pen strokes and crops pictures well. The tools cannot ask for a ribbon: wb_edit has
   add_shape, add_line and add_text and no free curve, route "curve" draws a rounded elbow, wb_load returns the live copy of a board
   instead of replacing it, one wb_edit takes at most MAX_OPS = 100 operations, and the arrow checks count every crossing as a fault.
@@ -15,59 +16,27 @@ context: >
 principles:
   - the caller sends data (rows, stages, colours); the tool owns every coordinate. A caller never sends a point.
   - every ribbon line keeps its two boxes, so it moves with them; an item is data the relay can validate, never a path a script wrote.
-  - the totals are checked, not trusted: the tool returns the count in every box and the total of every stage.
+  - "the totals are checked, not trusted: the tool returns the count in every box and the total of every stage."
   - one call is one operation for the MAX_OPS count, whatever the row count; a hard cap on rows is still stated (see limits).
-  - a ribbon is not an arrow diagram: arrow checks (crossings, over-shape) skip a ribbon group, the ribbon checks apply instead.
+  - "a ribbon is not an arrow diagram: arrow checks (crossings, over-shape) skip a ribbon group, the ribbon checks apply instead."
 steps:
-  - n: 1
-    name: wb_load with replace
-    what: wb_load {name, replace: true} snapshots the live board (the existing undo/shelf path), then replaces its items with the file's,
-      at the same link and keys. Without replace nothing changes.
-    why: every later test needs a new picture under the same link; today each version needs a new board name.
-    accept: a board loaded twice with replace has the second file's items only; the snapshot restores the first; the link is unchanged;
-      a viewer-key caller is refused.
-    keys: only a caller holding the board's edit key may replace; a view key, an unknown key, or a key of another board is refused and
-      nothing changes. A concurrent editor is not locked out: the replace is one atomic board swap, the editor's open page receives the
-      new board like any remote change, and an edit made in flight lands on the new board or is dropped whole, never half-merged.
-      The snapshot is taken first, so undo restores the previous board for both.
-  - n: 2
-    name: smooth route and add_stroke
-    what: >
-      route "smooth" draws one cubic curve that leaves and enters square to the two boxes (control points (x0, mid) and (x1, mid) for
-      direction down; (mid, y0) and (mid, y1) for right, mid being halfway). add_stroke {points, color, width} adds one free curve in the
-      existing stroke item (PROTOCOL "s"), with the point and width limits the page already enforces.
-    limits: points and width are held to the limits the relay already enforces in relay/src/store.rs (at most 1048576 coordinates per
-      stroke, width at most 1000); the pen in the page stops at 60000 points (page/src/input.rs MAX_PTS). add_stroke takes the tighter
-      of the two, 60000 points, and refuses above it naming the number. A ribbon line uses about 33 points.
-    why: ribbons need curves through the tools; add_stroke is also the general escape for any picture.
-    accept: a smooth line between two boxes is one item that follows both when either moves; add_stroke over the existing limits is
-      refused with the limit named.
-  - n: 3
-    name: wb_ribbon with lines, sorting and the total check
-    what: the tool below with mark "lines"; the sorting rules; the ribbon_total check; a returned count per box and total per stage.
-    accept: 60 rows over three stages is one call and one board; the lines between every two stages equal the rows; calling again with
-      changed rows and the same name updates the same board and link (uses step 1).
-  - n: 4
-    name: shared text size and multi-line labels
-    what: a row of boxes shares the smallest text size that fits every box; a label may carry two or three lines of different size and weight.
-    accept: boxes of one row report one text size; the three-line label is one box, not three stacked ones.
-  - n: 5
-    name: bands, automatic box order, remaining checks
-    what: mark "bands" (one filled shape per group, weight from a numeric field); order "auto" picks the box order with fewest crossings;
-      checks ribbon_merge, ribbon_order, row_text_size, print_text.
-    accept: a 230-row board in bands is readable; swapping two named boxes is suggested when it removes many crossings.
+  - n: "1 name: wb_load with replace what: \"wb_load {name, replace: true} snapshots the live board (the existing undo/shelf path), then replaces its items with the file's,\" at the same link and keys. Without replace nothing changes. why: every later test needs a new picture under the same link; today each version needs a new board name. accept: a board loaded twice with replace has the second file's items only; the snapshot restores the first; the link is unchanged; a viewer-key caller is refused. keys: only a caller holding the board's edit key may replace; a view key, an unknown key, or a key of another board is refused and nothing changes. A concurrent editor is not locked out: the replace is one atomic board swap, the editor's open page receives the new board like any remote change, and an edit made in flight lands on the new board or is dropped whole, never half-merged. The snapshot is taken first, so undo restores the previous board for both."
+  - n: "2 name: smooth route and add_stroke what: | route \"smooth\" draws one cubic curve that leaves and enters square to the two boxes (control points (x0, mid) and (x1, mid) for direction down; (mid, y0) and (mid, y1) for right, mid being halfway). add_stroke {points, color, width} adds one free curve in the existing stroke item (PROTOCOL \"s\"), with the point and width limits the page already enforces. limits: points and width are held to the limits the relay already enforces in relay/src/store.rs (at most 1048576 coordinates per stroke, width at most 1000); the pen in the page stops at 60000 points (page/src/input.rs MAX_PTS). add_stroke takes the tighter of the two, 60000 points, and refuses above it naming the number. A ribbon line uses about 33 points. why: ribbons need curves through the tools; add_stroke is also the general escape for any picture. accept: a smooth line between two boxes is one item that follows both when either moves; add_stroke over the existing limits is refused with the limit named."
+  - n: "3 name: wb_ribbon with lines, sorting and the total check what: the tool below with mark \"lines\"; the sorting rules; the ribbon_total check; a returned count per box and total per stage. accept: 60 rows over three stages is one call and one board; the lines between every two stages equal the rows; calling again with changed rows and the same name updates the same board and link (uses step 1)."
+  - n: "4 name: shared text size and multi-line labels what: a row of boxes shares the smallest text size that fits every box; a label may carry two or three lines of different size and weight. accept: boxes of one row report one text size; the three-line label is one box, not three stacked ones."
+  - n: "5 name: bands, automatic box order, remaining checks what: mark \"bands\" (one filled shape per group, weight from a numeric field); order \"auto\" picks the box order with fewest crossings; checks ribbon_merge, ribbon_order, row_text_size, print_text. accept: a 230-row board in bands is readable; swapping two named boxes is suggested when it removes many crossings."
 wb_ribbon:
   input:
     title: string, the finding rather than the topic
     color_by: a stage key; its distinct values take colours, three or four hues at most
-    colors: {value: "#rrggbb"}; a value with no colour is refused by name
+    colors: "{value: \"#rrggbb\"}; a value with no colour is refused by name"
     stages: list of {key, label, note, order}; order is "auto" or a fixed list of values
     rows: list of objects; each stage key must be present and a string or number
     mark: lines | bands (default lines up to about 150 rows, then bands)
     direction: down | right (default down)
     weight: a numeric field for bands (default each row counts 1)
     footer: string
-  output: {boxes: [{stage, name, count}], totals: [{stage, total}], items_added, board_link}
+  output: "{boxes: [{stage, name, count}], totals: [{stage, total}], items_added, board_link}"
   limits: 2 to 6 stages; rows capped at 600 and mark "lines" at 230 rows until tablet speed is measured (step 3 adds a Forge row timing a 230-line board; above the cap the tool picks bands or refuses, naming the cap); text 200 characters per label; beyond a limit the call is refused whole, naming it.
   geometry_start_values:
     curve: control points as in step 2, 33 samples when a stroke is used; a bound smooth line once step 2 lands
@@ -84,7 +53,7 @@ checks:
   print_text: warn when text falls below about 8 pt at the chosen page width
 mermaid_sankey_beta:
   source: A-290 reads Mermaid sankey-beta text, which is "source,target,value" lines under a "sankey-beta" header.
-  mapping: >
+  mapping: |
     A sankey-beta graph is a set of weighted edges between named nodes; wb_ribbon is rows through ordered stages. Mapping:
     nodes are grouped into stages by longest path from a source (a node's stage is the length of the longest chain into it);
     each edge becomes weight-many unit rows only when its weight is a whole number of at most 20 and the total of unit rows stays within the 230-row lines cap, otherwise it becomes a bands group whose
@@ -95,15 +64,14 @@ mermaid_sankey_beta:
   not_in_scope: flows that split and rejoin across more than two stages with fractional values are bands-only (step 5).
 limits_and_safety:
   - nothing a caller sends is a path or markup; text is escaped on export like any label (ADR 0004).
-  - tool text budget: the descriptions and instructions are held at 20690 characters; wb_ribbon's description must fit in what step 1
-    and 2 leave, or an older description is shortened first. Measure with the textlen script before each commit. That script is kept outside the repo today (a local helper script); step 1 adds it as scripts/textlen.py with the 20690 limit in one named constant, so the budget is checkable by anyone.
-  - guidance, not limits: the sizes above are defaults a caller can change by naming them, except the visible gap.
+  - "tool text budget: the descriptions and instructions are held at 20690 characters; wb_ribbon's description must fit in what step 1 and 2 leave, or an older description is shortened first. Measure with the textlen script before each commit. That script is kept outside the repo today (a local helper script); step 1 adds it as scripts/textlen.py with the 20690 limit in one named constant, so the budget is checkable by anyone."
+  - "guidance, not limits: the sizes above are defaults a caller can change by naming them, except the visible gap."
 not_tested_in_the_report: hand editing a ribbon in the browser, two people at once, speed on a tablet above 230 curves, bands.
 acceptance_overall:
   - the sample in the report, grown to about 60 rows, is one board from one call; a picture 6.5 inches wide is readable unzoomed.
   - moving a box in the browser moves its lines (bound lines, step 2).
   - Forge rows (test-native, wasm, mcp-e2e, local-e2e) pass for each step; steps 1 and 2 are the next batch.
 implementation:
-  status: steps 1-2 built on branch a291-build (order a31ae203e533); steps 3-5 not started
-  evidence: Forge result line and sha are sent to Hand and the peer reviewer; recorded here when the review passes
-  done: [wb_load replace, route smooth, add_stroke, scripts/textlen.py]
+  status: not-implemented
+  evidence:
+    - plasma-whiteboard@f2daa9f8754c572128b0258242c9dbb8edd2d525 steps 1-2 built on a291-build (order a31ae203e533), Forge ALL-PASS; flips to partial after peer review

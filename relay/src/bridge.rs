@@ -1014,6 +1014,7 @@ impl Bridge {
         }
         self.local("/local/replace", &json!({"edit":edit.clone(),"doc":doc}))
             .await?;
+        // unlike wb_restore there is no save after this: the file already holds these items
         self.sign_in(name, edit).await
     }
 

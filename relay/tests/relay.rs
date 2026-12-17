@@ -3027,6 +3027,65 @@ mod bridge_tests {
     }
 
     #[tokio::test]
+    async fn wb_load_replace_swaps_the_items_in_place_keeps_a_snapshot_and_refuses_a_reader() {
+        let root = store_dir("loadreplace");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("loadreplace"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (made, bad) = tool(&mut b, "wb_create", json!({"name":"rp"})).await;
+        assert!(!bad, "{made}");
+        let link = made.rsplit(' ').next().unwrap().to_string();
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        // a second bridge on the same data folder only reads: it is refused, and nothing changes
+        let mut other = bridge(&dirs, &s, "claude-other");
+        let (t, bad) = tool(&mut other, "wb_open", json!({"name":"rp"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut other, "wb_load", json!({"name":"rp","replace":true})).await;
+        assert!(
+            bad && t.contains("refused"),
+            "a reader must be refused: {t}"
+        );
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("Alpha"), "the refusal changed nothing: {r}");
+        // the saved file now holds different items than the live board
+        let file = root.join("boards/rp.wb.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("Alpha"));
+        std::fs::write(&file, text.replace("Alpha", "Omega")).unwrap();
+        // replace: only the file's items remain, on the same link
+        let (t, bad) = tool(&mut b, "wb_load", json!({"name":"rp","replace":true})).await;
+        assert!(!bad && t.ends_with(&link), "same link {link}: {t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("Omega") && !r.contains("Alpha"), "{r}");
+        // the board it replaced is kept as a snapshot, and restoring it brings it back
+        let (t, _) = tool(&mut b, "wb_history", json!({})).await;
+        let h: Value = serde_json::from_str(&t).unwrap();
+        let snap = h["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                m["what"]
+                    .as_str()
+                    .unwrap()
+                    .contains("before wb_load replace")
+            })
+            .unwrap_or_else(|| panic!("no snapshot kept: {t}"))
+            .clone();
+        let (t, bad) = tool(&mut b, "wb_restore", json!({"id":snap["id"]})).await;
+        assert!(!bad, "{t}");
+        let (r, _) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(r.contains("Alpha") && !r.contains("Omega"), "{r}");
+        // a name other than the open board is refused too
+        let (t, bad) = tool(&mut b, "wb_load", json!({"name":"nope","replace":true})).await;
+        assert!(bad, "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
     async fn names_still_resolve_after_a_reload_and_a_same_batch_repoint_takes() {
         let root = store_dir("names");
         let dirs = Dirs::prepare(&root).unwrap();
