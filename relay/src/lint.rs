@@ -31,6 +31,9 @@ use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
 
+/// One straight arrow segment and the names of the shapes at its ends.
+type Seg<'a> = ([(f64, f64); 2], [&'a str; 2]);
+
 /// An arrow may clip this much of a frame it has no end in (board px at 1000 px wide).
 const THROUGH_MIN: f64 = 7.0;
 
@@ -510,7 +513,7 @@ fn positional(lines: &[(&Item, Vec<(f64, f64)>)], scene: &Scene) -> (usize, Vec<
             )
         })
     };
-    let mut segs: Vec<([(f64, f64); 2], [&str; 2])> = Vec::new();
+    let mut segs: Vec<Seg> = Vec::new();
     for (i, _) in lines {
         if let Some(Shape::Line {
             a: Some(a),
