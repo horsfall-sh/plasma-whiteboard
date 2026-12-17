@@ -1930,24 +1930,9 @@ fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
     if x1 <= x0 && hug_of(&h1) <= hug_of(&h0) {
         return;
     }
-    // a board the reroute leaves with no crossings and no more findings in all is kept
-    if x1 == 0 {
-        let total = |c: &Ctx| crate::lint::lint_with(&lint_board(c), 100_000, false).len();
-        let now = total(c);
-        let then = {
-            let held: Vec<Value> = c.es.iter().map(|e| e.v.clone()).collect();
-            for (e, (v, _)) in c.es.iter_mut().zip(snap) {
-                e.v = v.clone();
-            }
-            let n = total(c);
-            for (e, v) in c.es.iter_mut().zip(held) {
-                e.v = v;
-            }
-            n
-        };
-        if now <= then {
-            return;
-        }
+    // only a crowded board is guarded: a small one is left to the reroute as it always was
+    if x0 < 50 {
+        return;
     }
     let name = |v: &Value| {
         v.pointer("/sh/rf")
@@ -2325,6 +2310,16 @@ fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
         }
         _ => w,
     };
+    // a detour never leaves the page; a clamp keeps the runs orthogonal (they share a coordinate)
+    let w: Vec<(f64, f64)> = w
+        .into_iter()
+        .map(|(x, y)| {
+            (
+                x.clamp(PAGE_X.0 + 0.002, PAGE_X.1 - 0.002),
+                y.clamp(PAGE_Y.0 + 0.002, PAGE_Y.1 - 0.002),
+            )
+        })
+        .collect();
     let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
         .as_array()
         .map(|w| {
@@ -2487,7 +2482,7 @@ pub fn plan(
             .filter(|&i| !c.es[i].dead && (c.es[i].orig.is_none() || c.es[i].dirty))
             .collect();
         for i in todo {
-            look::grow_wrapped(&mut c.es[i].v);
+            grow_clear(&mut c, i);
         }
         if let Err(e) = done {
             if !here.contains(&e) {
@@ -2512,7 +2507,7 @@ pub fn plan(
         return Err(all_faults(errs));
     }
     if ops.len() > usize::from(undoing) {
-        let snap: Vec<(Value, bool)> = if true {
+        let snap: Vec<(Value, bool)> = if c.forced.is_empty() {
             Vec::new()
         } else {
             c.es.iter().map(|e| (e.v.clone(), e.dirty)).collect()
