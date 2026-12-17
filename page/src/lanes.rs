@@ -8,7 +8,7 @@
 //! - [`separate`] moves the middle run of parallel orthogonal routes apart so they never share a
 //!   channel.
 
-use crate::shape::{anchor_point, BoxKind, Node};
+use crate::shape::{anchor_point, holds_t, BoxKind, Node};
 use std::collections::HashMap;
 
 /// One end of an arrow as stored: the shape, the side, `t` along it and how far it is pinned
@@ -266,7 +266,7 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
     let mut any = false;
     for &(i, k) in g {
         let w = ws[i].as_ref().expect("grouped");
-        let want = if w.pin[k] == 2 {
+        let want = if holds_t(w.pin[k]) {
             None
         } else {
             level_at(&w.s, &w.node, k)
@@ -288,7 +288,7 @@ fn level_spread(ws: &mut [Option<W>], g: &[(usize, usize)]) {
             }
             None => (w.t[k], edge),
         };
-        ends.push((t, w.pin[k] != 2, (i, k), near));
+        ends.push((t, !holds_t(w.pin[k]), (i, k), near));
     }
     if !any {
         return;
@@ -349,7 +349,7 @@ fn follow(w: &mut W, alone: [bool; 2]) {
     }
     // move the lone, free end onto the other end's line when that stays clear of the corners
     for k in [1, 0] {
-        if !alone[k] || w.pin[k] == 2 {
+        if !alone[k] || holds_t(w.pin[k]) {
             continue;
         }
         let bb = &w.node[k].bb;
@@ -397,7 +397,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
                 if w.pin[k] == 0 {
                     w.s[k] = auto;
                 }
-                if w.pin[k] < 2 {
+                if !holds_t(w.pin[k]) {
                     w.t[k] = 0.5;
                 }
             }
@@ -450,7 +450,7 @@ pub fn replan(nodes: &HashMap<String, Node>, lines: &[Ln]) -> Vec<Done> {
             along(w.s[k], at)
         };
         let side = ws[g[0].0].as_ref().expect("grouped").s[g[0].1];
-        let pinned = |&(i, k): &(usize, usize)| ws[i].as_ref().is_some_and(|w| w.pin[k] == 2);
+        let pinned = |&(i, k): &(usize, usize)| ws[i].as_ref().is_some_and(|w| holds_t(w.pin[k]));
         let n = g.len() as f64 + 1.0;
         let mut slots: Vec<f64> = (1..g.len() + 1).map(|k| k as f64 / n).collect();
         for e in g.iter().filter(|e| pinned(e)) {
@@ -633,21 +633,62 @@ pub fn separate_off(
             if (to - was).abs() < 1e-6 {
                 continue;
             }
-            let mut moved = paths[pi].clone();
-            for q in [k, k + 1] {
-                if v {
-                    moved[q].0 = to;
-                } else {
-                    moved[q].1 = to;
-                }
-            }
-            let mid_pts = &moved[1..moved.len() - 1];
-            if crate::route::clear_of(moved[0], mid_pts, moved[moved.len() - 1], obstacles) {
-                paths[pi] = moved;
-            }
+            shift(&mut paths[pi], k, v, to, obstacles, frames);
         }
     }
     keep_off_end_runs(paths, gaps, obstacles, frames);
+}
+
+/// How much of an elbow path runs inside the frames it has no end in.
+fn through(frames: &[[f64; 4]], obstacles: &[[f64; 4]], p: &[(f64, f64)]) -> f64 {
+    let foreign = crate::route::foreign(frames, obstacles, p[0], p[p.len() - 1]);
+    let mut sum = 0.0;
+    for r in foreign {
+        for w in p.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let cut =
+                |lo: f64, hi: f64, x: f64, y: f64| (x.max(y).min(hi) - x.min(y).max(lo)).max(0.0);
+            if (a.0 - b.0).abs() < 1e-6 && a.0 > r[0] && a.0 < r[2] {
+                sum += cut(r[1], r[3], a.1, b.1);
+            } else if (a.1 - b.1).abs() < 1e-6 && a.1 > r[1] && a.1 < r[3] {
+                sum += cut(r[0], r[2], a.0, b.0);
+            }
+        }
+    }
+    sum
+}
+
+/// Moves the run at `k` of `path` towards the cross coordinate `to`. A move that would take it
+/// further into a foreign frame is tried at half and a quarter of the way instead.
+fn shift(
+    path: &mut Vec<(f64, f64)>,
+    k: usize,
+    vertical: bool,
+    to: f64,
+    obstacles: &[[f64; 4]],
+    frames: &[[f64; 4]],
+) {
+    let was = if vertical { path[k].0 } else { path[k].1 };
+    let inside = through(frames, obstacles, path);
+    for part in [1.0, 0.5, 0.25] {
+        let at = was + (to - was) * part;
+        let mut moved = path.clone();
+        for q in [k, k + 1] {
+            if vertical {
+                moved[q].0 = at;
+            } else {
+                moved[q].1 = at;
+            }
+        }
+        let mid = &moved[1..moved.len() - 1];
+        if !crate::route::clear_of(moved[0], mid, moved[moved.len() - 1], obstacles) {
+            return;
+        }
+        if through(frames, obstacles, &moved) <= inside + 1e-9 {
+            *path = moved;
+            return;
+        }
+    }
 }
 
 /// The first and last run of a route hold its end points and cannot move; a middle run of
@@ -722,18 +763,7 @@ fn keep_off_end_runs(
             if (to - was).abs() < 1e-6 {
                 continue;
             }
-            let mut moved = paths[pi].clone();
-            for q in [k, k + 1] {
-                if v {
-                    moved[q].0 = to;
-                } else {
-                    moved[q].1 = to;
-                }
-            }
-            let mid_pts = &moved[1..moved.len() - 1];
-            if crate::route::clear_of(moved[0], mid_pts, moved[moved.len() - 1], obstacles) {
-                paths[pi] = moved;
-            }
+            shift(&mut paths[pi], k, v, to, obstacles, frames);
         }
     }
 }

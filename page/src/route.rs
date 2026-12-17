@@ -48,6 +48,44 @@ const TURN: f64 = 0.03;
 pub const KEEP: f64 = 0.012;
 /// What running along a frame border costs, per board unit: a wish, not a wall.
 const HUG: f64 = 3.0;
+/// What running inside a frame the line has no end in costs, per board unit.
+const THROUGH: f64 = 8.0;
+/// What crossing another line costs, in board units of extra length.
+const CROSS: f64 = 0.08;
+/// What running on top of another line costs, per board unit.
+const OVER: f64 = 2.0;
+/// How near a parallel run counts as on top.
+const NEAR: f64 = 0.012;
+
+/// What a route would rather keep off, none of it a wall: the borders of `frames`, the inside
+/// of the `foreign` frames (the ones it has no end in) and the upright and level `runs` of the
+/// lines already drawn.
+#[derive(Clone, Copy, Default)]
+pub struct Wish<'a> {
+    pub frames: &'a [[f64; 4]],
+    pub foreign: &'a [[f64; 4]],
+    pub runs: &'a [[(f64, f64); 2]],
+}
+
+/// The frames an arrow between `a` and `b` has no end in, of those that hold one of `shapes`.
+pub fn foreign(
+    frames: &[[f64; 4]],
+    shapes: &[[f64; 4]],
+    a: (f64, f64),
+    b: (f64, f64),
+) -> Vec<[f64; 4]> {
+    let holds = |r: &[f64; 4], p: (f64, f64)| p.0 > r[0] && p.0 < r[2] && p.1 > r[1] && p.1 < r[3];
+    frames
+        .iter()
+        .filter(|f| !holds(f, a) && !holds(f, b))
+        .filter(|f| {
+            shapes
+                .iter()
+                .any(|s| holds(f, ((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0)))
+        })
+        .copied()
+        .collect()
+}
 
 /// The length of the level or upright segment `p`-`q` that runs within [`KEEP`] of a border of
 /// one of `frames`.
@@ -102,10 +140,6 @@ pub struct End {
     pub out: Option<(f64, f64)>,
 }
 
-fn inside(r: &[f64; 4], p: (f64, f64)) -> bool {
-    p.0 > r[0] + 1e-9 && p.0 < r[2] - 1e-9 && p.1 > r[1] + 1e-9 && p.1 < r[3] - 1e-9
-}
-
 /// Whether the axis-aligned segment `p`-`q` passes through the inside of `r`.
 fn hits(r: &[f64; 4], p: (f64, f64), q: (f64, f64)) -> bool {
     let (x0, x1) = (p.0.min(q.0), p.0.max(q.0));
@@ -149,7 +183,7 @@ pub fn orthogonal(
     own: &[[f64; 4]],
     pad: f64,
 ) -> Vec<(f64, f64)> {
-    search(a, b, obstacles, own, &[], pad)
+    search(a, b, obstacles, own, Wish::default(), pad)
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
 }
 
@@ -161,15 +195,100 @@ fn search(
     b: End,
     obstacles: &[[f64; 4]],
     own: &[[f64; 4]],
-    frames: &[[f64; 4]],
+    wish: Wish,
     pad: f64,
 ) -> Option<Vec<(f64, f64)>> {
     if pad < PAD {
-        if let Some(v) = search_stub(a, b, obstacles, own, frames, (pad, PAD)) {
+        if let Some(v) = search_stub(a, b, obstacles, own, wish, (pad, PAD)) {
             return Some(v);
         }
     }
-    search_stub(a, b, obstacles, own, frames, (pad, pad))
+    search_stub(a, b, obstacles, own, wish, (pad, pad))
+}
+
+/// The places of `v` (sorted) strictly between `lo` and `hi`.
+fn between(v: &[f64], lo: f64, hi: f64) -> std::ops::Range<usize> {
+    let from = v.partition_point(|&x| x <= lo);
+    from..v.partition_point(|&x| x < hi).max(from)
+}
+
+/// The steps of `v` (from place k to k + 1) that reach into `lo`..`hi`.
+fn steps(v: &[f64], lo: f64, hi: f64) -> std::ops::Range<usize> {
+    let from = v.partition_point(|&x| x <= lo + 1e-9).saturating_sub(1);
+    let to = v
+        .partition_point(|&x| x < hi - 1e-9)
+        .min(v.len().saturating_sub(1));
+    from..to.max(from)
+}
+
+/// What every step of the search grid costs beyond its length: level steps, then upright.
+fn costs(xs: &[f64], ys: &[f64], wish: Wish) -> (Vec<f64>, Vec<f64>) {
+    let (nx, ny) = (xs.len(), ys.len());
+    let mut level = vec![0.0; nx * ny];
+    let mut upright = vec![0.0; nx * ny];
+    if !wish.frames.is_empty() {
+        for j in 0..ny {
+            for i in 0..nx {
+                if i + 1 < nx {
+                    level[j * nx + i] +=
+                        HUG * along(wish.frames, (xs[i], ys[j]), (xs[i + 1], ys[j]));
+                }
+                if j + 1 < ny {
+                    upright[j * nx + i] +=
+                        HUG * along(wish.frames, (xs[i], ys[j]), (xs[i], ys[j + 1]));
+                }
+            }
+        }
+    }
+    let part = |v: &[f64], k: usize, lo: f64, hi: f64| (v[k + 1].min(hi) - v[k].max(lo)).max(0.0);
+    for r in wish.foreign {
+        for j in between(ys, r[1], r[3]) {
+            for i in steps(xs, r[0], r[2]) {
+                level[j * nx + i] += THROUGH * part(xs, i, r[0], r[2]);
+            }
+        }
+        for i in between(xs, r[0], r[2]) {
+            for j in steps(ys, r[1], r[3]) {
+                upright[j * nx + i] += THROUGH * part(ys, j, r[1], r[3]);
+            }
+        }
+    }
+    for &[p, q] in wish.runs {
+        let flat = (p.1 - q.1).abs() < 1e-6;
+        if !flat && (p.0 - q.0).abs() >= 1e-6 {
+            continue;
+        }
+        let (at, lo, hi) = if flat {
+            (p.1, p.0.min(q.0), p.0.max(q.0))
+        } else {
+            (p.0, p.1.min(q.1), p.1.max(q.1))
+        };
+        let (along_v, across_v) = if flat { (xs, ys) } else { (ys, xs) };
+        // on top of it: the parallel steps beside it
+        for k in between(across_v, at - NEAR, at + NEAR) {
+            for s in steps(along_v, lo, hi) {
+                let len = part(along_v, s, lo, hi);
+                if flat {
+                    level[k * nx + s] += OVER * len;
+                } else {
+                    upright[s * nx + k] += OVER * len;
+                }
+            }
+        }
+        // across it: the one step over each place of the run
+        let over = across_v.partition_point(|&x| x < at);
+        if over == 0 || over == across_v.len() {
+            continue;
+        }
+        for s in between(along_v, lo, hi) {
+            if flat {
+                upright[(over - 1) * nx + s] += CROSS;
+            } else {
+                level[s * nx + over - 1] += CROSS;
+            }
+        }
+    }
+    (level, upright)
 }
 
 fn search_stub(
@@ -177,7 +296,7 @@ fn search_stub(
     b: End,
     obstacles: &[[f64; 4]],
     own: &[[f64; 4]],
-    frames: &[[f64; 4]],
+    wish: Wish,
     (pad, stub_len): (f64, f64),
 ) -> Option<Vec<(f64, f64)>> {
     let stub = |e: &End| match e.out {
@@ -195,7 +314,7 @@ fn search_stub(
         ys.extend([r[1], r[3]]);
     }
     // a channel on each side of a frame border
-    for r in frames {
+    for r in wish.frames {
         for d in [-1.5 * KEEP, 1.5 * KEEP] {
             xs.extend([r[0] + d, r[2] + d]);
             ys.extend([r[1] + d, r[3] + d]);
@@ -212,7 +331,27 @@ fn search_stub(
     let (Some(s), Some(t)) = (idx(sa), idx(sb)) else {
         return None;
     };
-    let free = |i: usize, j: usize| !rects.iter().any(|r| inside(r, at(i, j)));
+    // the places inside a shape and the steps through one, marked once
+    let mut taken = vec![false; nx * ny];
+    let mut shut_level = vec![false; nx * ny];
+    let mut shut_upright = vec![false; nx * ny];
+    for r in &rects {
+        let (l, t, rr, bt) = (r[0] + 1e-9, r[1] + 1e-9, r[2] - 1e-9, r[3] - 1e-9);
+        for j in between(&ys, t, bt) {
+            for i in between(&xs, l, rr) {
+                taken[j * nx + i] = true;
+            }
+            for i in steps(&xs, l - 1e-9, rr + 1e-9) {
+                shut_level[j * nx + i] |= hits(r, at(i, j), at(i + 1, j));
+            }
+        }
+        for i in between(&xs, l, rr) {
+            for j in steps(&ys, t - 1e-9, bt + 1e-9) {
+                shut_upright[j * nx + i] |= hits(r, at(i, j), at(i, j + 1));
+            }
+        }
+    }
+    let (level, upright) = costs(&xs, &ys, wish);
     let (mx, my) = ((sa.0 + sb.0) / 2.0, (sa.1 + sb.1) / 2.0);
     let span = (sb.0 - sa.0).abs().max((sb.1 - sa.1).abs()).max(1e-6);
     // state: node * 4 + direction (0 up, 1 right, 2 down, 3 left); 4 = none yet
@@ -237,6 +376,10 @@ fn search_stub(
         if c > dist[st] + 1e-12 {
             continue;
         }
+        // nothing left in the queue can end cheaper than the end already found
+        if goal.is_some_and(|(_, g)| c >= g) {
+            break;
+        }
         let n = st / 5;
         let (i, j) = (n % nx, n / nx);
         if (i, j) == t {
@@ -257,13 +400,19 @@ fn search_stub(
                 3 if i > 0 => (i - 1, j),
                 _ => continue,
             };
-            if !free(ni, nj) {
+            // the step is kept under its lower end
+            let key = nj.min(j) * nx + ni.min(i);
+            let flat = nj == j;
+            if taken[nj * nx + ni]
+                || (if flat {
+                    shut_level[key]
+                } else {
+                    shut_upright[key]
+                })
+            {
                 continue;
             }
             let (p, q) = (at(i, j), at(ni, nj));
-            if rects.iter().any(|r| hits(r, p, q)) {
-                continue;
-            }
             let len = (q.0 - p.0).abs() + (q.1 - p.1).abs();
             // a little pull towards the middle channel, so a Z turns halfway
             let dev = if nd % 2 == 0 {
@@ -272,7 +421,7 @@ fn search_stub(
                 (p.1 - my).abs()
             };
             let mut step = len * (1.0 + 0.2 * (dev / span).min(1.0));
-            step += HUG * along(frames, p, q);
+            step += if flat { level[key] } else { upright[key] };
             if d != 4 && d != nd {
                 step += TURN;
             }
@@ -360,18 +509,34 @@ pub fn route_off(
     avoid: bool,
     frames: &[[f64; 4]],
 ) -> Vec<(f64, f64)> {
+    let wish = Wish {
+        frames,
+        ..Wish::default()
+    };
+    route_wished(a, b, obstacles, own, avoid, wish)
+}
+
+/// [`route_off`] with every wish: see [`Wish`].
+pub fn route_wished(
+    a: End,
+    b: End,
+    obstacles: &[[f64; 4]],
+    own: &[[f64; 4]],
+    avoid: bool,
+    wish: Wish,
+) -> Vec<(f64, f64)> {
     if avoid {
         // Avoidance is a hard constraint: a tighter margin is tried before the line is allowed
         // to pass through a shape, and a path is only taken if it really clears every box.
         for pad in [PAD, PAD * 0.5, PAD * 0.2] {
-            if let Some(v) = search(a, b, obstacles, own, frames, pad) {
+            if let Some(v) = search(a, b, obstacles, own, wish, pad) {
                 if clear_of(a.at, &v, b.at, obstacles) {
                     return v;
                 }
             }
         }
     }
-    search(a, b, &[], own, frames, PAD)
+    search(a, b, &[], own, wish, PAD)
         .unwrap_or_else(|| crate::shape::elbow(&[a.at.0, a.at.1, b.at.0, b.at.1]))
 }
 

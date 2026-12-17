@@ -166,7 +166,14 @@ pub struct Anchor {
     pub t: f64,
     /// Whether the person or agent chose this anchor (`p` on the wire): 0 not (the router may
     /// pick another side when the shape moves), 1 the side is held, 2 the side and `t` are held.
+    /// 3 and 4 hold the same as 1 and 2 but were set by a printed lint fix, so a later fix may
+    /// move them.
     pub pin: u8,
+}
+
+/// Whether `pin` holds the position along the side too.
+pub fn holds_t(pin: u8) -> bool {
+    matches!(pin, 2 | 4)
 }
 
 impl Anchor {
@@ -178,7 +185,7 @@ impl Anchor {
             .filter(|t| t.is_finite())?
             .clamp(0.0, 1.0);
         let pin = match v.get("p").and_then(Value::as_u64) {
-            Some(p @ (1 | 2)) => p as u8,
+            Some(p @ 1..=4) => p as u8,
             _ => 0,
         };
         Some(Anchor {
@@ -962,8 +969,17 @@ impl Scene {
             .filter(|nd| nd.kind != BoxKind::Frame)
             .map(|nd| nd.bb)
             .collect();
+        let mut frames: Vec<[f64; 4]> = self
+            .nodes
+            .values()
+            .filter(|nd| nd.kind == BoxKind::Frame)
+            .map(|nd| nd.bb)
+            .collect();
+        // the map's order differs from run to run, and the spreading depends on the order
+        frames.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
         let before = paths.clone();
-        crate::lanes::separate(&mut paths, &gaps, &boxes);
+        // a run is not spread into a frame its arrow neither starts nor ends in
+        crate::lanes::separate_off(&mut paths, &gaps, &boxes, &frames);
         for ((&(i, _), p), q) in lanes.iter().zip(&paths).zip(&before) {
             if p != q {
                 self.segs[i].bends = p[1..p.len() - 1].to_vec();
@@ -1008,7 +1024,10 @@ impl Scene {
         // an automatic route follows the ends it is attached to; any other keeps its nodes
         let written = [it.pts[0], it.pts[1], it.pts[3], it.pts[4]];
         let bends = if let Some(kind) = it.st.rt {
-            self.routed(kind, it.st.no_av, a, b, &p, &moved)
+            // the nodes written with the line may go round frames and other arrows, which a
+            // line routed alone here cannot know of: they are drawn while they still fit
+            self.kept(kind, it.st.no_av, a, b, &p, bends, &moved)
+                .unwrap_or_else(|| self.routed(kind, it.st.no_av, a, b, &p, &moved))
         } else if is_auto(&written, bends) {
             elbow(&p)
         } else {
@@ -1028,6 +1047,74 @@ impl Scene {
                 .filter(|t| !t.trim().is_empty())
                 .map(|_| Box::new((it.st.clone(), it.c.clone()))),
         })
+    }
+
+    /// The written nodes `w` of an elbow or curve route, squared onto the ends `p`, when they
+    /// still fit: every piece square, each end left outwards from its side, and (unless
+    /// `free`) no shape in the way.
+    #[allow(clippy::too_many_arguments)]
+    fn kept(
+        &self,
+        kind: crate::route::RouteKind,
+        free: bool,
+        a: &Option<Anchor>,
+        b: &Option<Anchor>,
+        p: &[f64; 4],
+        w: &[(f64, f64)],
+        moved: &impl Fn(&str) -> Option<Node>,
+    ) -> Option<Vec<(f64, f64)>> {
+        // written nodes are rounded to four places
+        const SLACK: f64 = 2e-4;
+        if kind == crate::route::RouteKind::Lazy || w.is_empty() {
+            return None;
+        }
+        let mut q = w.to_vec();
+        let last = q.len() - 1;
+        for (i, x, y) in [(0, p[0], p[1]), (last, p[2], p[3])] {
+            if (q[i].0 - x).abs() <= SLACK {
+                q[i].0 = x;
+            } else if (q[i].1 - y).abs() <= SLACK {
+                q[i].1 = y;
+            } else {
+                return None;
+            }
+        }
+        let square = q
+            .windows(2)
+            .all(|s| (s[0].0 - s[1].0).abs() <= SLACK || (s[0].1 - s[1].1).abs() <= SLACK);
+        if !square {
+            return None;
+        }
+        let node = |n: &str| moved(n).or_else(|| self.nodes.get(n).copied());
+        for (e, at, next) in [(a, (p[0], p[1]), q[0]), (b, (p[2], p[3]), q[last])] {
+            let Some(e) = e else { continue };
+            let Some(nd) = node(&e.n) else { continue };
+            let out = crate::route::normal(nd.kind == BoxKind::Tri, e.s % 4);
+            if (next.0 - at.0) * out.0 + (next.1 - at.1) * out.1 <= 0.0 {
+                return None;
+            }
+        }
+        if !free {
+            let names: Vec<&str> = [a, b]
+                .iter()
+                .filter_map(|e| e.as_ref().map(|e| e.n.as_str()))
+                .collect();
+            let others: Vec<[f64; 4]> = self
+                .nodes
+                .iter()
+                .filter(|(n, nd)| nd.kind != BoxKind::Frame && !names.contains(&n.as_str()))
+                .map(|(_, nd)| nd.bb)
+                .collect();
+            if !crate::route::clear_of((p[0], p[1]), &q, (p[2], p[3]), &others) {
+                return None;
+            }
+            // the end shapes may only be touched by the first and last piece
+            let own: Vec<[f64; 4]> = names.iter().filter_map(|n| node(n)).map(|n| n.bb).collect();
+            if q.len() > 1 && !crate::route::clear_of(q[0], &q[1..last], q[last], &own) {
+                return None;
+            }
+        }
+        Some(q)
     }
 
     /// The nodes of a routed line (S2-5) from `p[0..2]` to `p[2..4]`: square to the sides it is

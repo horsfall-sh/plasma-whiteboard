@@ -376,7 +376,10 @@ fn jog_fix(a: &Arrow, scene: &Scene, level: bool) -> Option<String> {
     }
     let mut ways = Vec::new();
     if repoint && !moved.is_empty() {
-        ways.push(format!("{{\"op\":\"repoint\",\"id\":\"{}\"{set}}}", a.name));
+        ways.push(format!(
+            "{{\"op\":\"repoint\",\"id\":\"{}\"{set},\"soft\":true}}",
+            a.name
+        ));
     }
     if let [(shape, by)] = moved.as_slice() {
         let axis = if level { "dy" } else { "dx" };
@@ -837,30 +840,6 @@ mod tests {
         };
         assert_eq!(with(0.002), 2);
         assert_eq!(with(0.0), 0);
-    }
-
-    #[test]
-    fn an_arrow_through_a_frame_that_holds_neither_end_is_found() {
-        let with = |y: f64| {
-            let frame = boxi("g", "frame", [0.3, 0.1, 0.5, 0.3]);
-            lint(&[frame, free("p", 0.003, [0.1, y, 0.8, y], None)], 50)
-        };
-        assert_eq!(
-            count(&with(0.2), "arrow_crosses_frame"),
-            1,
-            "{:?}",
-            with(0.2)
-        );
-        assert_eq!(count(&with(0.4), "arrow_crosses_frame"), 0);
-        // an end inside the frame: the arrow belongs to it
-        let into = lint(
-            &[
-                boxi("g", "frame", [0.3, 0.1, 0.5, 0.3]),
-                free("p", 0.003, [0.1, 0.2, 0.4, 0.2], None),
-            ],
-            50,
-        );
-        assert_eq!(count(&into, "arrow_crosses_frame"), 0, "{into:?}");
     }
 
     #[test]

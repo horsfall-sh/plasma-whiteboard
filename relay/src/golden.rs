@@ -326,6 +326,17 @@ fn golden_wrap_keeps_tokens_whole_and_flags_the_overflow() {
     assert!(!fires(&roomy, "label_overflow"));
 }
 
+/// A-270 item 20: text pushed out of its box is `text_overflow`, also when no ellipsis says so.
+#[test]
+fn golden_text_pushed_out_of_its_box_is_flagged() {
+    let boxed = |h: f64| vec![rect("b", "rect", [0.1, 0.1, 0.4, 0.1 + h], Some("svc-a"))];
+    // one short line in a box lower than the smallest text: it runs over, nothing is cut
+    assert!(fires(&boxed(0.012), "text_overflow"));
+    // a box with no room for text at all: the label is not drawn
+    assert!(fires(&boxed(0.006), "text_overflow"));
+    assert!(!fires(&boxed(0.08), "text_overflow"));
+}
+
 /// A-270 round 3, item 69: elbows leaving one side must not share one jog x, or their vertical
 /// runs touch end to end and read as one path. Each gets its own channel; `junction` flags it
 /// where two runs still meet on one line.
@@ -470,15 +481,140 @@ fn golden_boards_get_no_advice_on_looks_or_grouping() {
     assert!(said.is_empty(), "{said:#?}");
 }
 
-/// A-270 round 6, fixture 2: apply each printed advice op once, as printed. Its fault does not
-/// come back and no crossing is added.
+/// `items` after `ops`, as one edit.
+fn edited(items: &[Value], ops: &[Value]) -> Vec<Value> {
+    let stored: Vec<Item> = items
+        .iter()
+        .map(|v| Item {
+            id: v["id"].as_str().unwrap().into(),
+            json: v.to_string(),
+        })
+        .collect();
+    let w = crate::readability::nonce(items, 'w');
+    let p = match plan(&stored, &json!(ops), &w, &Last::default(), true) {
+        Ok(p) => p,
+        Err(e) if e.contains("nothing changed") => return items.to_vec(),
+        Err(e) => panic!("{ops:?}: {e}"),
+    };
+    let mut after: Vec<Value> = items
+        .iter()
+        .filter(|v| !p.undo.iter().any(|u| v["id"] == *u))
+        .cloned()
+        .collect();
+    after.extend(p.frames);
+    after
+}
+
+/// Every fault line a caller can read: the lint lines, then the advice.
+fn read_faults(items: &[Value]) -> Vec<Value> {
+    let mut all = lint::printed(items, 2000, true);
+    if let Some(a) = lint::quality(items, true)["readability"]["faults"].as_array() {
+        all.extend(a.iter().cloned());
+    }
+    all
+}
+
+/// The op a fault line prints, if it prints one to paste.
+fn printed_op(f: &Value) -> Option<Value> {
+    let fix = f["fix"].as_str()?;
+    let at = fix.find("{\"op\"")?;
+    serde_json::Deserializer::from_str(&fix[at..])
+        .into_iter()
+        .next()?
+        .ok()
+}
+
+/// How often each (lint, id) is on the board, and the crossings.
+fn counted(items: &[Value]) -> (std::collections::HashMap<(String, String), usize>, u64) {
+    let mut n = std::collections::HashMap::new();
+    let mut crossings = 0;
+    let advice = crate::readability::readability(items);
+    for f in lint::lint_with(items, usize::MAX, true)
+        .into_iter()
+        .chain(advice)
+    {
+        let kind = f["lint"].as_str().unwrap_or_default().to_string();
+        match kind.as_str() {
+            "crossings" => crossings = f["count"].as_u64().unwrap_or_default(),
+            "pair_lints_capped" => {}
+            _ => *n.entry((kind, f["id"].to_string())).or_insert(0) += 1,
+        }
+    }
+    (n, crossings)
+}
+
+/// Pastes every printed fix once, in order. No step may add a crossing or a kind of fault on
+/// an item, or raise the faults in total; no arrow is
+/// given two fixes and no fixed line comes back. Returns the board and how many were pasted.
+fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
+    use std::io::Write;
+    let offered: Vec<(Value, Value)> = read_faults(&items)
+        .into_iter()
+        .filter_map(|f| printed_op(&f).map(|op| (f, op)))
+        .collect();
+    let mut arrows = std::collections::HashSet::new();
+    let start = counted(&items);
+    for (f, op) in &offered {
+        if op["op"] == "repoint" {
+            let id = op["id"].to_string();
+            assert!(arrows.insert(id), "{name}: {f}: a second fix for one arrow");
+        }
+        let (was, was_crossings) = counted(&items);
+        items = edited(&items, std::slice::from_ref(op));
+        let (now, crossings) = counted(&items);
+        assert!(crossings <= was_crossings, "{name}: {f} adds a crossing");
+        for k in now.keys() {
+            assert!(was.contains_key(k), "{name}: {f} adds {k:?}");
+        }
+        let (all, before): (usize, usize) = (now.values().sum(), was.values().sum());
+        assert!(all <= before, "{name}: {f} raises the faults");
+    }
+    let left = read_faults(&items);
+    for (f, _) in &offered {
+        assert!(!left.contains(f), "{name}: {f} came back");
+    }
+    let end = counted(&items);
+    let _ = writeln!(
+        std::io::stderr(),
+        "FIXES {name}: faults {} -> {}, crossings {} -> {}, pasted {}",
+        start.0.values().sum::<usize>(),
+        end.0.values().sum::<usize>(),
+        start.1,
+        end.1,
+        offered.len()
+    );
+    (items, offered.len())
+}
+
+/// 18 shapes placed a little out of line in a 6 by 3 grid, with 22 arrows.
+fn medium() -> Value {
+    let nodes: Vec<Value> = (0..18)
+        .map(|i| {
+            json!({"name":format!("s{i}"),"text":format!("step {i}"),
+                "x":-0.85 + (i % 6) as f64 * 0.30,
+                "y":-0.20 + (i / 6) as f64 * 0.40 + (i % 3) as f64 * 0.025,
+                "w":0.18,"h":0.09})
+        })
+        .collect();
+    let mut rnd = Seeded(0x0270_0718);
+    let mut seen = std::collections::HashSet::new();
+    let mut edges = Vec::new();
+    while edges.len() < 22 {
+        let a = rnd.below(18);
+        // mostly neighbours in the grid, as a drawn flow is
+        let b = [a + 1, a + 6, a + 7, rnd.below(18)][rnd.below(4)];
+        if b < 18 && a != b && seen.insert((a.min(b), a.max(b))) {
+            edges.push(json!({"from":format!("s{a}"),"to":format!("s{b}"),
+                "style":{"route":"elbow"}}));
+        }
+    }
+    json!({"nodes":nodes,"edges":edges})
+}
+
+/// A-270 round 6 fixture 2 and round 7 items 116 to 118: paste every printed fix once, then
+/// those of a second reading. A fix never counts as a side the caller pinned.
 #[test]
 fn golden_printed_fixes_work_when_applied_once() {
-    let crossings = |v: &[Value]| {
-        lint::quality(v, true)["crossings"]
-            .as_u64()
-            .unwrap_or_default()
-    };
     // a detour and two bends from sides the caller gave, then the golden boards
     let mut boards = vec![
         (
@@ -497,49 +633,202 @@ fn golden_printed_fixes_work_when_applied_once() {
         ),
     ];
     boards.extend(fixtures());
+    boards.push(("medium-18", medium()));
     for (name, args) in boards {
-        let items = settle(args).unwrap();
-        let faults = |v: &[Value]| {
-            let mut all = lint::printed(v, 2000, true);
-            // as `grouped` prints it: an op is there only once `checked` has tried it
-            let advice = crate::readability::readability(v);
-            all.extend(crate::readability::checked(v, advice));
-            all
-        };
-        let before = crossings(&items);
-        for f in faults(&items) {
-            let fix = f["fix"].as_str().unwrap_or_default();
-            // every op the line prints; a line with a blank to fill in is not one to paste
-            let ops: Result<Vec<Value>, _> = fix
-                .match_indices("{\"op\"")
-                .map(|(at, _)| {
-                    serde_json::Deserializer::from_str(&fix[at..])
-                        .into_iter()
-                        .next()
-                        .unwrap()
-                })
-                .collect();
-            let Ok(ops) = ops else { continue };
-            if ops.is_empty() {
-                continue;
+        let caller_pins = args.to_string().contains("_side");
+        let (items, _) = fix_round(name, settle(args).unwrap());
+        let (items, _) = fix_round(name, items);
+        if !caller_pins {
+            for f in read_faults(&items) {
+                let fix = f["fix"].as_str().unwrap_or_default();
+                assert!(!fix.contains("side the caller"), "{name}: {f}");
             }
-            let stored: Vec<Item> = items
-                .iter()
-                .map(|v| Item {
-                    id: v["id"].as_str().unwrap().into(),
-                    json: v.to_string(),
-                })
-                .collect();
-            let p = plan(&stored, &json!(ops), "w", &Last::default(), true)
-                .unwrap_or_else(|e| panic!("{name}: {f}: {e}"));
-            let mut after: Vec<Value> = items
-                .iter()
-                .filter(|v| !p.undo.iter().any(|u| v["id"] == *u))
-                .cloned()
-                .collect();
-            after.extend(p.frames);
-            assert!(crossings(&after) <= before, "{name}: {f} adds a crossing");
-            assert!(!faults(&after).contains(&f), "{name}: {f} came back");
+        }
+    }
+}
+
+/// A seeded generator, so the dense board is the same on every build.
+struct Seeded(u64);
+
+impl Seeded {
+    fn below(&mut self, n: usize) -> usize {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+const DENSE_SHAPES: usize = 80;
+const DENSE_GROUPS: usize = 12;
+const DENSE_ARROWS: usize = 154;
+
+/// 80 shapes in 12 groups with 154 arrows, two in three inside a group. `placed` gives every
+/// shape a place: the groups in a 4 by 3 grid, the members of each in 3 columns.
+fn dense(placed: bool) -> Value {
+    let mut members = vec![Vec::new(); DENSE_GROUPS];
+    let nodes: Vec<Value> = (0..DENSE_SHAPES)
+        .map(|i| {
+            let g = i * DENSE_GROUPS / DENSE_SHAPES;
+            let k = members[g].len();
+            members[g].push(i);
+            let mut n = json!({"name":format!("s{i}"),"group":format!("group {}", g + 1)});
+            if placed {
+                n["x"] = json!(-0.87 + (g % 4) as f64 * 0.74 + (k % 3) as f64 * 0.22);
+                n["y"] = json!(-0.41 + (g / 4) as f64 * 0.50 + (k / 3) as f64 * 0.12);
+                n["w"] = json!(0.16);
+                n["h"] = json!(0.07);
+            }
+            n
+        })
+        .collect();
+    let mut rnd = Seeded(0x0270_0720);
+    let mut seen = std::collections::HashSet::new();
+    let mut edges = Vec::new();
+    while edges.len() < DENSE_ARROWS {
+        let a = rnd.below(DENSE_SHAPES);
+        let b = if rnd.below(3) < 2 {
+            let m = &members[a * DENSE_GROUPS / DENSE_SHAPES];
+            m[rnd.below(m.len())]
+        } else {
+            rnd.below(DENSE_SHAPES)
+        };
+        if a != b && seen.insert((a.min(b), a.max(b))) {
+            edges.push(json!({"from":format!("s{a}"),"to":format!("s{b}"),
+                "style":{"route":"elbow"}}));
+        }
+    }
+    json!({"nodes":nodes,"edges":edges,"group_frames":true})
+}
+
+/// Written past the test harness's capture, so a passing build's log carries the numbers.
+fn report_dense(what: &str, items: &[Value]) {
+    use std::io::Write;
+    let q = lint::quality(items, true);
+    let n = |k: &str| q["counts"][k].as_u64().unwrap_or(0);
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what}: crossings={} through_frame={} border_hug={} collinear_overlap={}",
+        q["crossings"],
+        n("arrow_through_frame"),
+        n("border_hug"),
+        n("collinear_overlap")
+    );
+    // the first runs through a frame, with what the router saw of them
+    let through = |f: &&Value| f["lint"] == "arrow_through_frame";
+    for f in read_faults(items).iter().filter(through).take(4) {
+        let name = |v: &Value| v["id"] == f["frame"] || v["sh"]["rf"] == f["frame"];
+        let arrow = |v: &Value| v["id"] == f["id"] || v["sh"]["rf"] == f["id"];
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} through: {f} arrow={:?} frame={:?}",
+            items.iter().find(|v| arrow(v)).map(|v| v["sh"].to_string()),
+            items.iter().find(|v| name(v)).map(|v| v["sh"].to_string()),
+        );
+    }
+}
+
+/// Why a dense board is offered no reroute: what each of the first named arrows' reroutes does
+/// to the crossings, the fault total and the kinds of fault.
+fn why_no_reroute(what: &str, items: &[Value]) {
+    use std::io::Write;
+    let (was, crossings) = counted(items);
+    let faults = lint::lint_with(items, usize::MAX, true);
+    let pairs = faults
+        .iter()
+        .filter(|f| f["lint"] == "crossings")
+        .filter_map(|f| f["pairs"].as_array())
+        .flatten();
+    for a in pairs.filter_map(|p| p.get(0)).take(6) {
+        let after = edited(items, &[json!({"op":"reroute","ids":[a]})]);
+        let (now, then) = counted(&after);
+        let new: Vec<_> = now
+            .keys()
+            .filter(|k| !was.contains_key(k))
+            .take(3)
+            .collect();
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} why: {a} crossings {crossings}->{then} faults {}->{} new={new:?}",
+            was.values().sum::<usize>(),
+            now.values().sum::<usize>(),
+        );
+    }
+}
+
+/// Fix-list 114: how many arrows each printed repoint re-routes when pasted alone, against how
+/// many touch the two shapes of the arrow it names.
+fn blast_radius(what: &str, items: &[Value]) {
+    use std::io::Write;
+    let lines: Vec<&Value> = items.iter().filter(|v| v["sh"]["k"] == "line").collect();
+    for op in read_faults(items).iter().filter_map(printed_op) {
+        let Some(l) = lines
+            .iter()
+            .find(|l| op["op"] == "repoint" && (l["sh"]["rf"] == op["id"] || l["id"] == op["id"]))
+        else {
+            continue;
+        };
+        let ends = [&l["sh"]["a"]["n"], &l["sh"]["b"]["n"]];
+        let touching = lines
+            .iter()
+            .filter(|o| ends.contains(&&o["sh"]["a"]["n"]) || ends.contains(&&o["sh"]["b"]["n"]))
+            .count();
+        let after = edited(items, std::slice::from_ref(&op));
+        let changed = lines
+            .iter()
+            .filter(|o| {
+                !after
+                    .iter()
+                    .any(|v| v["id"] == o["id"] && v["pts"] == o["pts"])
+            })
+            .count();
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} repoint: changed={changed} touching={touching}"
+        );
+    }
+}
+
+/// A-270 fix-list 15 and 16: how good a dense board comes out, measured on every build. The
+/// numbers are reported, with no ceiling yet. Each layout is measured as drawn: a reroute of
+/// every arrow takes minutes on a board this size and barely moves the crossing count.
+#[test]
+fn golden_dense_board_quality_is_reported() {
+    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
+        let t = std::time::Instant::now();
+        let l = diagram::layout(&dense(placed), "d", true).expect(what);
+        let count = |k: &str| l.frames.iter().filter(|f| f["sh"]["k"] == k).count();
+        assert_eq!(
+            (count("rect"), count("frame"), count("line")),
+            (DENSE_SHAPES, DENSE_GROUPS, DENSE_ARROWS),
+            "{what}: {:?}",
+            l.notes
+        );
+        report_dense(what, &l.frames);
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what}: took {:?}, notes {:?}",
+            t.elapsed(),
+            l.notes
+        );
+        let mut items = l.frames.clone();
+        if placed {
+            items = edited(&items, &[json!({"op":"reroute","all":true})]);
+            report_dense(&format!("{what} rerouted"), &items);
+            blast_radius(what, &items);
+        }
+        why_no_reroute(what, &items);
+        for round in 1..=2 {
+            let t = std::time::Instant::now();
+            items = fix_round(what, items).0;
+            report_dense(&format!("{what} fix round {round}"), &items);
+            let _ = writeln!(
+                std::io::stderr(),
+                "DENSE {what}: round took {:?}",
+                t.elapsed()
+            );
         }
     }
 }
@@ -585,22 +874,6 @@ fn the_crossing_line_has_an_op_that_removes_one() {
 }
 
 #[test]
-fn one_arrow_gets_one_op_however_many_lines_name_it() {
-    let mut list = vec![
-        json!({"fix":"one: {\"op\":\"reroute\",\"ids\":[\"a\"]}"}),
-        json!({"fix":"two: {\"op\":\"repoint\",\"id\":\"a\",\"to_side\":\"top\"}, or move"}),
-        json!({"fix":"three: {\"op\":\"set_style\",\"ids\":[\"a\",\"b\"],\"route\":\"elbow\"}"}),
-    ];
-    lint::one_op_per_arrow(&mut list);
-    assert_eq!(list[1]["fix"], "two: see the op for a above, or move");
-    let third = list[2]["fix"].as_str().unwrap();
-    assert!(
-        third.contains("[\"b\"]") && !third.contains("\"a\""),
-        "{third}"
-    );
-}
-
-#[test]
 fn an_arrow_through_a_frames_title_is_found_and_fit_frame_steps_aside() {
     let at =
         |name: &str, x: f64, y: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":0.2,"h":0.1});
@@ -641,10 +914,13 @@ fn an_overfull_frame_has_ops_that_split_it() {
         .collect();
     let items = settle(json!({"nodes":nodes,"group_frames":true})).unwrap();
     let said = |v: &[Value]| {
-        crate::readability::checked(v, crate::readability::readability(v))
-            .into_iter()
-            .filter(|f| f["lint"] == "frame_size" || f["lint"] == "group_gap")
-            .collect::<Vec<_>>()
+        crate::readability::checked(
+            &mut crate::readability::Trial::new(v, false),
+            crate::readability::readability(v),
+        )
+        .into_iter()
+        .filter(|f| f["lint"] == "frame_size" || f["lint"] == "group_gap")
+        .collect::<Vec<_>>()
     };
     let before = said(&items);
     assert_eq!(before.len(), 1, "{before:?}");

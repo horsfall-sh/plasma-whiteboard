@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (A-270, round 7: dense boards, fix lines, page load)
+
+- Routes keep out of frames they have no end in and, on dense boards, off other lines. A written route is
+  drawn and linted as long as it still fits its ends. New lint `arrow_through_frame`.
+- New lints for a label cut or out of its box, a label on a frame border, a 2 px elbow step and an arrow
+  through a frame's title (`frame_title_covered`); `fit_frame` grows clear of the title.
+- Every printed fix op is tried on the board first: an arrow gets at most one, a `jog` also tries a reroute,
+  `crossings` carries an op that lowers the count or says none does, `frame_size` gives a list of ops.
+- `wb_read` takes `lint_only`, `kinds` and `ids`; headline faults are counted even at 0. Frames made from
+  groups get readable titles; edge labels are drawn in ink.
+- `wb_import` (mermaid) passes `align`, `group_frames` and `groups` to the layout.
+- Page: no refused inline styles on load, the module is preloaded, page files are served under `/v/<version>/`
+  and cached, and a cold load logs where its time went.
+
 ## Unreleased (A-270, batch 3: layout and checks)
 
 - Arrow labels are placed one after the other, each off the labels before it, off the other lines and

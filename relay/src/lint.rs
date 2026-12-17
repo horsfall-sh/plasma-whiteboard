@@ -3,14 +3,15 @@
 //! It runs the page's own label layout over the stored items (text measured at 0.55 em a
 //! character, as the SVG export does), so what it reports is what the page draws. Each fault is
 //! `{"lint": kind, "id": item, ...}`:
-//! - `text_overflow`: a label that did not fit and ends in an ellipsis.
+//! - `text_overflow`: a shape's text is pushed out of its box: cut to end in an ellipsis, taller
+//!   than the room even at the smallest size, or not drawn because the box holds no text at all.
 //! - `label_overflow`: one word of a label is wider than its room (kept whole, so it runs over).
 //! - `label_overlap`: an arrow's label still on a shape, a frame border or another line after
 //!   it was moved off as far as it can be (`with` names what it meets: `shape <name>`, `frame border <name>`, `line <id>`).
 //! - `text_small`: a label shrunk under a readable size.
 //!   `label_overlap` also counts free text, frame titles and shapes' own text.
 //! - `arrow_crosses_shape`: an arrow's route passes through a shape it is not attached to.
-//! - `arrow_crosses_frame`: an arrow's route passes through a frame that holds neither end.
+//! - `arrow_through_frame`: an arrow runs through a frame it has no end in (`frame` names it).
 //! - `parallel_segments`: two arrows that run side by side closer than a lane gap for a good
 //!   stretch, so they read as one line that splits somewhere (`with` names the other arrow,
 //!   `run` its length and `gap` the distance, in board px at 1000 px wide).
@@ -23,12 +24,34 @@
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
+use crate::readability::{checked, Trial, Tried};
 use serde_json::{json, Value};
 use wb_page::label::seg_meets_rect;
 use wb_page::proto::Item;
 use wb_page::shape::{BoxKind, Scene, Shape};
 use wb_page::svg::BW;
 use wb_page::view::ASPECT;
+
+/// An arrow may clip this much of a frame it has no end in (board px at 1000 px wide).
+const THROUGH_MIN: f64 = 7.0;
+
+/// The length of the segment `p`-`q` inside the box `r`.
+fn within(p: (f64, f64), q: (f64, f64), r: &[f64; 4]) -> f64 {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for (d, at, min, max) in [(dx, p.0, r[0], r[2]), (dy, p.1, r[1], r[3])] {
+        if d.abs() < 1e-9 {
+            if at <= min || at >= max {
+                return 0.0;
+            }
+        } else {
+            let (s, t) = ((min - at) / d, (max - at) / d);
+            lo = lo.max(s.min(t));
+            hi = hi.min(s.max(t));
+        }
+    }
+    (hi - lo).max(0.0) * dx.hypot(dy)
+}
 
 /// A label under this size (board px at 1000 px wide) cannot be read.
 const MIN_TEXT: f64 = 10.0;
@@ -52,9 +75,6 @@ pub fn label_boxes(items: &[Value]) -> std::collections::HashMap<String, [f64; 4
 pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     lint_with(items, max, true)
 }
-
-/// The most jog ops tried for one printed list.
-const MAX_JOG_TRIED: usize = 16;
 
 /// A run of an arrow through a frame's title: the title's box and the run's two ends.
 pub(crate) type TitleRun = ([f64; 4], (f64, f64), (f64, f64));
@@ -140,7 +160,7 @@ pub(crate) fn title_clear(
 }
 
 /// The most ops tried to find one that removes a crossing.
-const MAX_CROSS_TRIED: usize = 64;
+const MAX_CROSS_TRIED: usize = 32;
 
 /// The faults on the board (the crossing line and the capped note apart) and the crossings.
 pub(crate) fn tally(items: &[Value], page_lines: bool) -> (usize, u64) {
@@ -155,155 +175,99 @@ pub(crate) fn tally(items: &[Value], page_lines: bool) -> (usize, u64) {
     (faults, crossings)
 }
 
-/// The first op written in a fix line, with where it starts and ends.
-fn op_in(fix: &str) -> Option<(usize, usize, Value)> {
-    let at = fix.find("{\"op\"")?;
-    let mut read = serde_json::Deserializer::from_str(&fix[at..]).into_iter::<Value>();
-    let op = read.next()?.ok()?;
-    let end = at + read.byte_offset();
-    Some((at, end, op))
-}
-
-/// One printed op per item across the whole list: two ops for one arrow undo each other.
-pub(crate) fn one_op_per_arrow(list: &mut [Value]) {
-    let mut had = std::collections::HashSet::new();
-    for f in list {
-        let fix = f["fix"].as_str().unwrap_or_default().to_string();
-        let Some((at, end, mut op)) = op_in(&fix) else {
-            continue;
-        };
-        // a list of ops is one fix for a frame, not an op for an arrow
-        if fix[..at].ends_with('[') {
-            continue;
-        }
-        let ids: Vec<String> = match op["ids"].as_array() {
-            Some(a) => a
-                .iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect(),
-            None => op["id"].as_str().map(String::from).into_iter().collect(),
-        };
-        let new: Vec<&String> = ids.iter().filter(|i| !had.contains(*i)).collect();
-        if new.len() == ids.len() {
-            had.extend(ids);
-            continue;
-        }
-        let line = if new.is_empty() {
-            format!("see the op for {} above", ids[0])
-        } else {
-            op["ids"] = json!(new);
-            op.to_string()
-        };
-        had.extend(ids.iter().cloned());
-        f["fix"] = Value::String(format!("{}{line}{}", &fix[..at], &fix[end..]));
-    }
-}
-
-/// An op that leaves fewer crossings and no more faults, for one of the named pairs: a reroute
-/// first, then other sides for an end nobody pinned. `Err` says whether every op was tried.
-fn uncross(items: &[Value], pairs: &Value, page_lines: bool) -> Result<Value, bool> {
+/// Puts an op on the `crossings` line that lowers the count and that `trial` accepts: a reroute
+/// of a named arrow first, then other sides for an end nobody pinned. Else says none does.
+fn uncross(f: &mut Value, trial: &mut Trial) {
     const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
-    let mut arrows: Vec<&str> = Vec::new();
-    for p in pairs.as_array().into_iter().flatten() {
+    let mut arrows: Vec<String> = Vec::new();
+    for p in f["pairs"].as_array().into_iter().flatten() {
         for a in p.as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if !arrows.contains(&a) {
-                arrows.push(a);
+            if !arrows.iter().any(|x| x == a) && trial.free(a) {
+                arrows.push(a.to_string());
             }
         }
     }
-    let pinned = |name: &str| {
-        items.iter().any(|v| {
-            (v["id"] == name || v["sh"]["rf"] == name || v["st"]["rf"] == name)
-                && (v["sh"]["a"].get("p").is_some() || v["sh"]["b"].get("p").is_some())
-        })
-    };
     let mut ops: Vec<Value> = arrows
         .iter()
         .map(|a| json!({"op":"reroute","ids":[a]}))
         .collect();
-    for a in arrows.iter().filter(|a| !pinned(a)) {
+    for a in arrows.iter().filter(|a| !trial.pinned(a)) {
         for from in SIDES {
             for to in SIDES {
                 ops.push(json!({"op":"repoint","id":a,"from_side":from,"to_side":to}));
             }
         }
     }
-    let (faults, crossings) = tally(items, page_lines);
-    for op in ops.iter().take(MAX_CROSS_TRIED) {
-        let Some(after) = crate::readability::applied(items, op) else {
-            continue;
-        };
-        let (f, c) = tally(&after, page_lines);
-        if c < crossings && f <= faults {
-            return Ok(op.clone());
+    let named = f["fix"].as_str().unwrap_or_default();
+    let why = named.split("; move a shape").next().unwrap_or_default();
+    let all = ops.len() <= MAX_CROSS_TRIED;
+    ops.truncate(MAX_CROSS_TRIED);
+    let line = match trial.with_budget(MAX_CROSS_TRIED, |t| t.pick(&f["lint"], &f["id"], &ops)) {
+        Tried::Fix(op) => format!("{why}: {op}"),
+        Tried::NoneClears if all && !arrows.is_empty() => {
+            format!("{why}; no single op removes a crossing: move a shape")
         }
-    }
-    Err(ops.len() <= MAX_CROSS_TRIED)
+        _ => format!("{why}; no op tried removes a crossing: move a shape"),
+    };
+    f["fix"] = Value::String(line);
 }
 
-/// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that was
-/// tried on a copy of the board, clears that jog and adds no crossing or fault (a reroute is
-/// tried last); the `crossings` line has an op that removes one, or says none does; and no
-/// item gets two ops.
+/// [`lint_with`] as it is shown to a caller: a `jog` line keeps one op, and only one that
+/// [`Trial`] accepted.
 pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let mut out = lint_with(items, max, page_lines);
-    let mut before = None;
-    let mut left = MAX_JOG_TRIED;
-    for f in out.iter_mut().filter(|f| f["lint"] == "jog") {
+    try_ops(&mut out, &mut Trial::new(items, page_lines));
+    out
+}
+
+/// The fault lines that carry an op, in the order printed: each op is tried on the board the
+/// ones before it leave. A `jog` prints its own ops; `crossings` gets the reroute of one arrow
+/// of a named pair.
+fn try_ops(faults: &mut [Value], trial: &mut Trial) {
+    for f in faults.iter_mut() {
         let fix = f["fix"].as_str().unwrap_or_default().to_string();
-        let mut ops = fix.match_indices("{\"op\"").peekable();
-        let Some(&(start, _)) = ops.peek() else {
+        if f["lint"] == "crossings" {
+            uncross(f, trial);
+            continue;
+        }
+        if f["lint"] != "jog" {
+            continue;
+        }
+        let ops: Vec<(usize, Value)> = fix
+            .match_indices("{\"op\"")
+            .filter_map(|(at, _)| {
+                let op = serde_json::Deserializer::from_str(&fix[at..])
+                    .into_iter::<Value>()
+                    .next()?;
+                Some((at, op.ok()?))
+            })
+            .collect();
+        let Some(&(start, _)) = ops.first() else {
             continue;
         };
-        let mut good = None;
-        let mut all_tried = true;
-        let mut list: Vec<Value> = ops
-            .filter_map(|(at, _)| Some(op_in(&fix[at..])?.2))
-            .collect();
-        list.push(json!({"op":"reroute","ids":[f["id"]]}));
-        for op in list {
-            if left == 0 {
-                all_tried = false;
-                break;
-            }
-            left -= 1;
-            let Some(after) = crate::readability::applied(items, &op) else {
-                continue;
-            };
-            let was = *before.get_or_insert_with(|| tally(items, page_lines));
-            let now = tally(&after, page_lines);
-            let then = lint_with(&after, usize::MAX, page_lines);
-            if now.0 <= was.0
-                && now.1 <= was.1
-                && !then
-                    .iter()
-                    .any(|g| g["lint"] == "jog" && g["id"] == f["id"])
-            {
-                good = Some(op);
-                break;
-            }
-        }
+        let mut ops: Vec<Value> = ops.into_iter().map(|(_, op)| op).collect();
+        ops.push(json!({"op":"reroute","ids":[f["id"]]}));
         let why = &fix[..start];
-        f["fix"] = Value::String(match good {
-            Some(op) => format!("{why}{op}"),
-            None if all_tried => {
+        f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
+            Tried::Fix(op) => format!("{why}{op}"),
+            Tried::NoneClears => {
                 format!("{why}no op clears this without new trouble: move the shapes")
             }
-            None => format!("{why}fix the faults above first, then lint again"),
+            Tried::Later => format!("{why}fix the faults above first, then lint again"),
         });
     }
-    if let Some(f) = out.iter_mut().find(|f| f["lint"] == "crossings") {
-        let named = f["fix"].as_str().unwrap_or_default();
-        let why = named.split("; move a shape").next().unwrap_or_default();
-        let line = match uncross(items, &f["pairs"], page_lines) {
-            Ok(op) => format!("{why}: {op}"),
-            Err(true) => format!("{why}; no single op removes a crossing: move a shape"),
-            Err(false) => format!("{why}; no op tried removes a crossing: move a shape"),
-        };
-        f["fix"] = Value::String(line);
-    }
-    one_op_per_arrow(&mut out);
-    out
+}
+
+/// A box's text taller than the room its shape gives it, so it runs out of the shape. (Too
+/// wide is `label_overflow`.)
+fn spills(it: &Item, sh: &Shape, p: &wb_page::label::Placed) -> bool {
+    let Shape::Box { kind, .. } = sh else {
+        return false;
+    };
+    wb_page::shape::norm_box(&it.pts).is_some_and(|bb| {
+        let a = wb_page::label::area(*kind, bb.map(|v| v * BW));
+        p.bounds[3] - p.bounds[1] > a[3] - a[1] + 0.5
+    })
 }
 
 /// The width of `s` in em as a real sans draws it, by class of glyph. Labels are laid out at
@@ -335,18 +299,6 @@ fn wider_than_shape(it: &Item, p: &wb_page::label::Placed) -> bool {
     p.lines
         .iter()
         .any(|l| drawn_em(&l.0) * p.size * bold > width + 1.0)
-}
-
-/// Whether a route goes through a frame that holds neither of its ends.
-fn passes_through(route: &[(f64, f64)], b: [f64; 4]) -> bool {
-    let holds = |p: &(f64, f64)| {
-        p.0 >= b[0] - 2.0 && p.0 <= b[2] + 2.0 && p.1 >= b[1] - 2.0 && p.1 <= b[3] + 2.0
-    };
-    let (Some(first), Some(last)) = (route.first(), route.last()) else {
-        return false;
-    };
-    let r = [b[0] + 4.0, b[1] + 4.0, b[2] - 4.0, b[3] - 4.0];
-    !holds(first) && !holds(last) && route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r))
 }
 
 /// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
@@ -390,7 +342,7 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
         let Some(sh) = it.sh.as_ref() else { continue };
         let id = named(it);
         if let Some(p) = wb_page::shape::label_of(it, &scene, BW, &mut m) {
-            if p.cut {
+            if p.cut || spills(it, sh, &p) {
                 out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
             }
             if p.over || wider_than_shape(it, &p) {
@@ -436,20 +388,39 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                     .collect();
                 out.push(json!({"lint":"label_overlap","id":id,"label":it.st.l,"with":with}));
             }
+        } else if matches!(sh, Shape::Box { .. })
+            && it.st.l.as_deref().is_some_and(|l| !l.trim().is_empty())
+        {
+            out.push(json!({"lint":"text_overflow","id":id,"label":it.st.l}));
         }
         match sh {
             Shape::Line { .. } => {
                 let Some(s) = scene.seg(&it.id) else { continue };
                 let route = s.route(BW);
                 let own = s.attached();
+                let (Some(&a), Some(&b)) = (route.first(), route.last()) else {
+                    continue;
+                };
+                for (r, name) in &outlines {
+                    let holds =
+                        |p: (f64, f64)| p.0 >= r[0] && p.0 <= r[2] && p.1 >= r[1] && p.1 <= r[3];
+                    let filled = || {
+                        scene.nodes.values().any(|nd| {
+                            let c = nd.bb.map(|v| v * BW);
+                            nd.kind != BoxKind::Frame
+                                && holds(((c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0))
+                        })
+                    };
+                    let run: f64 = route.windows(2).map(|w| within(w[0], w[1], r)).sum();
+                    if !holds(a) && !holds(b) && run > THROUGH_MIN && filled() {
+                        out.push(json!({"lint":"arrow_through_frame","id":id,"frame":name}));
+                    }
+                }
                 for (name, nd) in &scene.nodes {
                     if own.contains(&Some(name.as_str())) {
                         continue;
                     }
                     if nd.kind == BoxKind::Frame {
-                        if passes_through(&route, nd.bb.map(|v| v * BW)) {
-                            out.push(json!({"lint":"arrow_crosses_frame","id":id,"frame":name}));
-                        }
                         continue;
                     }
                     // shrunk a hair, so grazing the outline is not crossing the shape
@@ -641,7 +612,7 @@ const MAX_QUALITY_IDS: usize = 50;
 
 const HEADLINE: [&str; 4] = [
     "arrow_crosses_shape",
-    "arrow_crosses_frame",
+    "arrow_through_frame",
     "label_overlap",
     "label_overflow",
 ];
@@ -680,7 +651,7 @@ pub fn quality(items: &[Value], page_lines: bool) -> Value {
     // the one verdict: no fault and no advice
     q["clean"] = json!(total == 0 && advice.is_empty());
     if !advice.is_empty() {
-        q["readability"] = grouped(items, advice);
+        q["readability"] = grouped(items, &all, page_lines, advice);
     }
     q
 }
@@ -710,7 +681,7 @@ fn one_per_fix(all: Vec<Value>) -> Vec<Value> {
 }
 
 /// Readability advice as `{total, counts, faults}`; advice is apart from the fault total.
-fn grouped(items: &[Value], advice: Vec<Value>) -> Value {
+fn grouped(items: &[Value], all: &[Value], page_lines: bool, mut advice: Vec<Value>) -> Value {
     let mut advice = one_per_fix(advice);
     let mut counts = serde_json::Map::new();
     for f in &advice {
@@ -720,8 +691,10 @@ fn grouped(items: &[Value], advice: Vec<Value>) -> Value {
     }
     let total = advice.len();
     advice.truncate(MAX_QUALITY_IDS);
-    let mut advice = crate::readability::checked(items, advice);
-    one_op_per_arrow(&mut advice);
+    // the fault lines' fixes come first: advice fixes are tried on the board they leave
+    let mut trial = Trial::new(items, page_lines);
+    try_ops(&mut all.to_vec(), &mut trial);
+    let advice = checked(&mut trial, advice);
     json!({"total":total,"counts":counts,"faults":advice})
 }
 

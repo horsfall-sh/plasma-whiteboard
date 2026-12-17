@@ -919,12 +919,22 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
             let (a, b) = (c.shape(&from)?, c.shape(&to)?);
             let (va, vb) = (c.es[a].v.clone(), c.es[b].v.clone());
             let (sa, sb) = auto_sides(&va, &vb);
+            // `soft` marks a printed lint fix: what it holds is not the caller's pin
+            let soft = if o.get("soft").and_then(Value::as_bool) == Some(true) {
+                2
+            } else {
+                0
+            };
+            let held = |s, t| match pin_of(s, t) {
+                0 => 0,
+                p => p + soft,
+            };
             let sh = &mut c.edit(i)["sh"];
             if fg {
-                sh["a"] = end_json(node(&va).unwrap_or(""), fs.unwrap_or(sa), ft.unwrap_or(0.5), pin_of(fs, ft));
+                sh["a"] = end_json(node(&va).unwrap_or(""), fs.unwrap_or(sa), ft.unwrap_or(0.5), held(fs, ft));
             }
             if tg {
-                sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), pin_of(ts, tt));
+                sh["b"] = end_json(node(&vb).unwrap_or(""), ts.unwrap_or(sb), tt.unwrap_or(0.5), held(ts, tt));
             }
             c.forced.insert(i);
         }
@@ -1721,6 +1731,7 @@ fn reroute(c: &mut Ctx) {
     }
     // the routes asked for, and every routed line again (anything it keeps off may have moved)
     let mut todo: Vec<(usize, String)> = std::mem::take(&mut c.routes);
+    let asked = todo.len();
     for i in 0..c.es.len() {
         if !c.es[i].dead && kind(&c.es[i].v) == Some("line") && !todo.iter().any(|(j, _)| *j == i) {
             if let Some(h) = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) {
@@ -1730,13 +1741,18 @@ fn reroute(c: &mut Ctx) {
     }
     type Path = (usize, String, Vec<(f64, f64)>);
     let mut paths: Vec<Path> = Vec::new();
-    for (i, how) in todo {
+    // on a dense board a line nobody asked about keeps its route while it still holds, so one
+    // change does not move dozens of arrows
+    let dense = todo.len() > DENSE_ROUTED;
+    for (n, (i, how)) in todo.into_iter().enumerate() {
         if c.es[i].dead {
             continue;
         }
         if how == "straight" {
             rt_route(c, i, Some("straight"));
-        } else if let Some(w) = rt_compute(c, i, &how) {
+        } else if let Some(w) = rt_held(c, i).filter(|_| dense && n >= asked && how == "elbow") {
+            paths.push((i, how, w));
+        } else if let Some(w) = rt_compute(c, i) {
             paths.push((i, how, w));
         }
     }
@@ -1802,7 +1818,7 @@ fn rt_route(c: &mut Ctx, i: usize, how: Option<&str>) {
         }
         return;
     }
-    if let Some(w) = rt_compute(c, i, &how) {
+    if let Some(w) = rt_compute(c, i) {
         rt_write(c, i, &how, w);
     }
 }
@@ -1815,8 +1831,11 @@ fn borders(c: &Ctx) -> Vec<[f64; 4]> {
         .collect()
 }
 
+/// Over this many routed lines a route also minds the others, and holds while it can.
+const DENSE_ROUTED: usize = 40;
+
 /// The bends the route `how` (elbow, curve or lazy) gives line `i` now.
-fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
+fn rt_compute(c: &Ctx, i: usize) -> Option<Vec<(f64, f64)>> {
     let p = pts(&c.es[i].v);
     if p.len() < 6 {
         return None;
@@ -1849,10 +1868,70 @@ fn rt_compute(c: &Ctx, i: usize, how: &str) -> Option<Vec<(f64, f64)>> {
             })
             .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
             .collect();
-    let kind_rt =
-        wb_page::route::RouteKind::from_key(how).unwrap_or(wb_page::route::RouteKind::Elbow);
-    let w = wb_page::route::route_off(kind_rt, a, b, &others, &own, avoid, &borders(c));
-    Some(w)
+    let borders = borders(c);
+    let mut shapes = others.clone();
+    shapes.extend(own.iter().copied());
+    let foreign = wb_page::route::foreign(&borders, &shapes, a.at, b.at);
+    let routed: Vec<usize> = (0..c.es.len())
+        .filter(|&j| !c.es[j].dead && kind(&c.es[j].v) == Some("line"))
+        .filter(|&j| c.es[j].v.pointer("/sh/rt").is_some())
+        .collect();
+    let runs: Vec<[(f64, f64); 2]> = if routed.len() > DENSE_ROUTED {
+        routed
+            .into_iter()
+            .filter(|&j| j != i)
+            .flat_map(|j| {
+                let path = rt_path(&c.es[j].v);
+                path.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let wish = wb_page::route::Wish {
+        frames: &borders,
+        foreign: &foreign,
+        runs: &runs,
+    };
+    Some(wb_page::route::route_wished(
+        a, b, &others, &own, avoid, wish,
+    ))
+}
+
+/// Line `v` as it is drawn: its ends and the bends between them.
+fn rt_path(v: &Value) -> Vec<(f64, f64)> {
+    let p = pts(v);
+    if p.len() < 6 {
+        return Vec::new();
+    }
+    let mut out = vec![(p[0], p[1])];
+    if let Some(w) = v.pointer("/sh/w").and_then(Value::as_array) {
+        out.extend(
+            w.iter()
+                .filter_map(|q| Some((q.get(0)?.as_f64()?, q.get(1)?.as_f64()?))),
+        );
+    }
+    out.push((p[3], p[4]));
+    out
+}
+
+/// The bends line `i` has, when they still make a route: every run level or upright and no
+/// shape in the way.
+fn rt_held(c: &Ctx, i: usize) -> Option<Vec<(f64, f64)>> {
+    let path = rt_path(&c.es[i].v);
+    let square =
+        |w: &[(f64, f64)]| (w[0].0 - w[1].0).abs() < 2e-3 || (w[0].1 - w[1].1).abs() < 2e-3;
+    if path.len() < 3 || !path.windows(2).all(square) {
+        return None;
+    }
+    let shapes: Vec<[f64; 4]> =
+        c.es.iter()
+            .filter(|e| !e.dead && is_shape(&e.v) && kind(&e.v) != Some("frame"))
+            .filter_map(|e| bbox(&e.v).map(|b| [b.0, b.1, b.2, b.3]))
+            .collect();
+    let (a, b) = (path[0], path[path.len() - 1]);
+    let w = path[1..path.len() - 1].to_vec();
+    wb_page::route::clear_of(a, &w, b, &shapes).then_some(w)
 }
 
 /// Store the bends `w` as line `i`'s route `how`, when they differ from what it has.
