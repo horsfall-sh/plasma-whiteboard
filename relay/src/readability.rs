@@ -328,11 +328,12 @@ pub fn side_moves(items: &[Value], names: &[String]) -> Vec<Value> {
         })
         .collect();
     let lines = arrows(&its, &scene, &rf);
-    let mut out = Vec::new();
+    let mut per: Vec<Vec<Value>> = Vec::new();
     for name in names {
         let Some(a) = lines.iter().find(|a| &a.name == name) else {
             continue;
         };
+        let mut out = Vec::new();
         for (k, key) in ["from_side", "to_side"].into_iter().enumerate() {
             let Some(end) = a.ends[k] else {
                 continue;
@@ -346,6 +347,12 @@ pub fn side_moves(items: &[Value], names: &[String]) -> Vec<Value> {
                 }
             }
         }
+        per.push(out);
+    }
+    // one move of each arrow in turn, so a short try budget reaches every worst arrow
+    let mut out = Vec::new();
+    for i in 0..per.iter().map(Vec::len).max().unwrap_or(0) {
+        out.extend(per.iter().filter_map(|v| v.get(i).cloned()));
     }
     out
 }
