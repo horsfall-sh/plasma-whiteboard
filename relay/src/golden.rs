@@ -521,7 +521,7 @@ fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
         let f = l
             .frames
             .iter()
-            .find(|v| v["sh"]["k"] == "frame" && v["sh"]["l"] == g)
+            .find(|v| v["sh"]["k"] == "frame" && v["sh"]["g"][0] == g)
             .unwrap_or_else(|| panic!("frame {g}"));
         let p = f["pts"].as_array().unwrap();
         (p[0].as_f64().unwrap() + p[3].as_f64().unwrap()) / 2.0
@@ -822,6 +822,7 @@ fn dense(placed: bool) -> Value {
 /// (arrows between two frames, of them those whose target frame lies to the right of the source
 /// frame, arrows with a point past the page) of a board drawn by `diagram::layout`.
 fn flow_numbers(items: &[Value]) -> (usize, usize, usize) {
+    use std::io::Write;
     let rect = |v: &Value| {
         let p: Vec<f64> = v["pts"]
             .as_array()
@@ -875,6 +876,7 @@ fn flow_numbers(items: &[Value]) -> (usize, usize, usize) {
             .any(|p| p.0 < px.0 || p.0 > px.1 || p.1 < py.0 || p.1 > py.1)
         {
             out += 1;
+            let _ = writeln!(std::io::stderr(), "DENSE out of bounds: {a}");
         }
     }
     (between, right, out)
