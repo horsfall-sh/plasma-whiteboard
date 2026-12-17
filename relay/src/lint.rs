@@ -498,6 +498,52 @@ pub(crate) fn crosses(p: &[(f64, f64)], q: &[(f64, f64)]) -> bool {
     t > e && t < 1.0 - e && u > e && u < 1.0 - e
 }
 
+/// How many times the arrows cross when each is drawn straight between the centres of its two
+/// shapes, and the (up to 3) shapes whose arrows cross the most that way: the crossings that
+/// where the shapes sit decides, whatever the route.
+fn positional(lines: &[(&Item, Vec<(f64, f64)>)], scene: &Scene) -> (usize, Vec<String>) {
+    let centre = |n: &str| {
+        scene.nodes.get(n).map(|nd| {
+            (
+                (nd.bb[0] + nd.bb[2]) / 2.0 * BW,
+                (nd.bb[1] + nd.bb[3]) / 2.0 * BW,
+            )
+        })
+    };
+    let mut segs: Vec<([(f64, f64); 2], [&str; 2])> = Vec::new();
+    for (i, _) in lines {
+        if let Some(Shape::Line {
+            a: Some(a),
+            b: Some(b),
+            ..
+        }) = &i.sh
+        {
+            if let (Some(p), Some(q)) = (centre(&a.n), centre(&b.n)) {
+                segs.push(([p, q], [a.n.as_str(), b.n.as_str()]));
+            }
+        }
+    }
+    let mut total = 0;
+    let mut load: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (x, (p, pn)) in segs.iter().enumerate() {
+        for (q, qn) in &segs[x + 1..] {
+            if pn.iter().any(|n| qn.contains(n)) || !crosses(p, q) {
+                continue;
+            }
+            total += 1;
+            for n in pn.iter().chain(qn.iter()).copied() {
+                *load.entry(n).or_default() += 1;
+            }
+        }
+    }
+    let mut load: Vec<(&str, usize)> = load.into_iter().collect();
+    load.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(y.0)));
+    (
+        total,
+        load.into_iter().take(3).map(|l| l.0.to_string()).collect(),
+    )
+}
+
 /// The lints that compare arrows with each other.
 fn line_lints(
     its: &[Item],
@@ -562,8 +608,21 @@ fn line_lints(
         let mut worst: Vec<(String, usize)> = per.into_iter().collect();
         worst.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
         let worst: Vec<String> = worst.into_iter().take(6).map(|w| w.0).collect();
-        out.push(json!({"lint":"crossings","count":count,"pairs":pairs,"worst":worst,
-            "fix":format!("a fault: these arrows cross ({}); move a shape or repoint an end", named.join(", "))}));
+        let (straight, movers) = positional(&lines, scene);
+        let mut fix = format!(
+            "a fault: these arrows cross ({}); move a shape or repoint an end",
+            named.join(", ")
+        );
+        if straight * 5 >= count * 4 {
+            fix.push_str(&format!(
+                "; mostly positional: drawn straight between the shape centres the same arrows cross {straight} times, so no routing removes them: move {} (layout by arrows orders the shapes to cut crossings)",
+                movers.join(", ")
+            ));
+        }
+        out.push(
+            json!({"lint":"crossings","count":count,"pairs":pairs,"worst":worst,"straight":straight,
+            "fix":fix}),
+        );
     }
     out
 }

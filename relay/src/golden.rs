@@ -777,6 +777,7 @@ fn blast_radius(what: &str, items: &[Value]) {
 /// every arrow takes minutes on a board this size and barely moves the crossing count.
 #[test]
 fn golden_dense_board_quality_is_reported() {
+    use std::io::Write;
     for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
         let t = std::time::Instant::now();
         let l = diagram::layout(&dense(placed), "d", true).expect(what);
@@ -788,12 +789,21 @@ fn golden_dense_board_quality_is_reported() {
             l.notes
         );
         report_dense(what, &l.frames);
+        if placed {
+            let all = lint::lint_with(&l.frames, usize::MAX, true);
+            let x = all
+                .iter()
+                .find(|f| f["lint"] == "crossings")
+                .expect("crossings");
+            let _ = writeln!(std::io::stderr(), "DENSE {what}: crossings fault {x}");
+            let fix = x["fix"].as_str().unwrap_or_default();
+            assert!(fix.contains("mostly positional"), "{x}");
+        }
         if !placed {
             let q = lint::quality(&l.frames, true);
             assert_eq!(q["counts"]["arrow_through_frame"].as_u64().unwrap_or(0), 0);
             assert!(q["crossings"].as_u64().is_some_and(|n| n <= 650), "{q}");
         }
-        use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
             "DENSE {what}: took {:?}, notes {:?}",
