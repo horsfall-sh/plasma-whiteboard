@@ -97,7 +97,7 @@ impl Writer {
 }
 
 /// The text `initialize` hands every client: how to work here.
-pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step.\n\
+pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. You are already signed in: there is no join code, no key and no approval step. Never ask the user for a code.\n\
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
 3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME without opening it; wb_snapshot {all: true, name} keeps every board. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
@@ -125,7 +125,7 @@ How to get a clean diagram with these tools:\n\
 2. Lay out columns by tier. Put each outside party in the column next to the tier it talks to, so an arrow crosses only the frames it connects.\n\
 3. Give a hub with many connections room: make it tall and stack its peers beside it, each level with a different t on its facing side. Printed fixes pin ends for you; later fixes may move them.\n\
 4. Use layout for whole tiers, then move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
-5. Prune before styling: remove lines or fold low-value flows into box text; restyling does not fix a busy diagram.\n\
+5. Prune before styling: remove lines or fold low-value flows into box text;\n\
 6. Labels: one style (item 8), size S, a shade darker than their line. Wrap long text with \\n. clean = no fault left.\n\
 7. Check what the person will see: after a big edit, wb_render and look (a PNG; region or ids zoom in, max_px caps size), or view the link you gave. Lint can pass layouts people find unreadable.\n\
 8. Before you share a link, make sure it is the live board (wb_open returns it).";
