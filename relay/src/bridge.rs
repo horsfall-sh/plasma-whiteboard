@@ -123,10 +123,10 @@ Facts to know before you lay anything out:\n\
 How to get a clean diagram with these tools:\n\
 1. Start from the page bounds above and leave the top free for frame titles.\n\
 2. Lay out columns by tier. Put each outside party in the column next to the tier it talks to, so an arrow crosses only the frames it connects.\n\
-3. Give a hub with many connections room: make it tall, stack its peers beside it with each peer level with a different t on the hub's facing side, then repoint each arrow with both ends given as {n, s, t}. This turns looping, merged lines into separate straight ones.\n\
+3. Give a hub with many connections room: make it tall and stack its peers beside it, each level with a different t on its facing side. Printed fixes pin ends for you; later fixes may move them.\n\
 4. Use layout for whole tiers, then move shapes freely: free arrow ends follow on their own, and an end you pinned with {n, s, t} stays. Use reroute to re-pick everything after a big rearrangement.\n\
 5. Prune before styling. When a diagram is too busy, remove lines or fold low-value flows into box text; restyling does not make a busy diagram readable.\n\
-6. Make labels readable: arrow labels at size S and bold, text one shade darker than the line.\n\
+6. Labels: one style (item 8), size S, a shade darker than their line. Wrap long text with \\n. clean = no fault left.\n\
 7. Check what the person will see: after a big edit, wb_render and look (it returns a PNG you can see; region or ids zoom in, max_px caps the size), or export (wb_export), view the exact link you gave, and look at it. Lint alone passes layouts a person finds unreadable.\n\
 8. Before you share a link, make sure it is the live board (wb_open returns it). If two links ever exist, say which is live.";
 
