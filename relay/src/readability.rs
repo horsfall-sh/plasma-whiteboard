@@ -1406,7 +1406,7 @@ fn flow_layout(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
             out.push(advice(
                 "flow",
                 &a.name,
-                "it loops out to the page edge and back: move its shapes so the two face each other, or {\"op\":\"repoint\"} an end to the side that faces the other"
+                "it loops out to the page edge and back: move its shapes so the two face each other, or repoint an end to the side that faces the other"
                     .to_string(),
             ));
         }
