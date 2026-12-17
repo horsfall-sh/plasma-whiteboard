@@ -727,6 +727,42 @@ fn report_dense(what: &str, items: &[Value]) {
     }
 }
 
+/// Why a dense board is offered no reroute: what each of the first named arrows' reroutes does
+/// to the crossings, the fault total and the kinds of fault.
+fn why_no_reroute(what: &str, items: &[Value]) {
+    use std::io::Write;
+    // the board itself, so a route can be replayed against its frames from the log
+    for v in items.iter().filter(|_| what == "dense-auto-80") {
+        let _ = writeln!(
+            std::io::stderr(),
+            "BOARD {}",
+            json!({"id":v["id"],"pts":v["pts"],"sh":v["sh"]})
+        );
+    }
+    let (was, crossings) = counted(items);
+    let faults = lint::lint_with(items, usize::MAX, true);
+    let pairs = faults
+        .iter()
+        .filter(|f| f["lint"] == "crossings")
+        .filter_map(|f| f["pairs"].as_array())
+        .flatten();
+    for a in pairs.filter_map(|p| p.get(0)).take(6) {
+        let after = edited(items, &[json!({"op":"reroute","ids":[a]})]);
+        let (now, then) = counted(&after);
+        let new: Vec<_> = now
+            .keys()
+            .filter(|k| !was.contains_key(k))
+            .take(3)
+            .collect();
+        let _ = writeln!(
+            std::io::stderr(),
+            "DENSE {what} why: {a} crossings {crossings}->{then} faults {}->{} new={new:?}",
+            was.values().sum::<usize>(),
+            now.values().sum::<usize>(),
+        );
+    }
+}
+
 /// Fix-list 114: how many arrows each printed repoint re-routes when pasted alone, against how
 /// many touch the two shapes of the arrow it names.
 fn blast_radius(what: &str, items: &[Value]) {
@@ -789,6 +825,7 @@ fn golden_dense_board_quality_is_reported() {
             report_dense(&format!("{what} rerouted"), &items);
             blast_radius(what, &items);
         }
+        why_no_reroute(what, &items);
         for round in 1..=2 {
             let t = std::time::Instant::now();
             items = fix_round(what, items).0;
