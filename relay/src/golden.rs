@@ -731,14 +731,6 @@ fn report_dense(what: &str, items: &[Value]) {
 /// to the crossings, the fault total and the kinds of fault.
 fn why_no_reroute(what: &str, items: &[Value]) {
     use std::io::Write;
-    // the board itself, so a route can be replayed against its frames from the log
-    for v in items.iter().filter(|_| what == "dense-auto-80") {
-        let _ = writeln!(
-            std::io::stderr(),
-            "BOARD {}",
-            json!({"id":v["id"],"pts":v["pts"],"sh":v["sh"]})
-        );
-    }
     let (was, crossings) = counted(items);
     let faults = lint::lint_with(items, usize::MAX, true);
     let pairs = faults

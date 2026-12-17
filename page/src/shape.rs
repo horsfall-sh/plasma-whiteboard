@@ -962,8 +962,17 @@ impl Scene {
             .filter(|nd| nd.kind != BoxKind::Frame)
             .map(|nd| nd.bb)
             .collect();
+        let mut frames: Vec<[f64; 4]> = self
+            .nodes
+            .values()
+            .filter(|nd| nd.kind == BoxKind::Frame)
+            .map(|nd| nd.bb)
+            .collect();
+        // the map's order differs from run to run, and the spreading depends on the order
+        frames.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
         let before = paths.clone();
-        crate::lanes::separate(&mut paths, &gaps, &boxes);
+        // a run is not spread into a frame its arrow neither starts nor ends in
+        crate::lanes::separate_off(&mut paths, &gaps, &boxes, &frames);
         for ((&(i, _), p), q) in lanes.iter().zip(&paths).zip(&before) {
             if p != q {
                 self.segs[i].bends = p[1..p.len() - 1].to_vec();
