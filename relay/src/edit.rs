@@ -1930,6 +1930,25 @@ fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
     if x1 <= x0 && hug_of(&h1) <= hug_of(&h0) {
         return;
     }
+    // a board with no crossings that the reroute leaves with no more findings in all is kept
+    if x0 == 0 && x1 == 0 {
+        let total = |c: &Ctx| crate::lint::lint_with(&lint_board(c), 100_000, false).len();
+        let now = total(c);
+        let then = {
+            let held: Vec<Value> = c.es.iter().map(|e| e.v.clone()).collect();
+            for (e, (v, _)) in c.es.iter_mut().zip(snap) {
+                e.v = v.clone();
+            }
+            let n = total(c);
+            for (e, v) in c.es.iter_mut().zip(held) {
+                e.v = v;
+            }
+            n
+        };
+        if now <= then {
+            return;
+        }
+    }
     let name = |v: &Value| {
         v.pointer("/sh/rf")
             .and_then(Value::as_str)
