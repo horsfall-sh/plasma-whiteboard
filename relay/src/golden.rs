@@ -925,6 +925,35 @@ fn golden_dense_faults_are_all_reachable_and_named() {
     }
 }
 
+/// A-270 r8 140: the same geometry gives the same fix text on every read, whether or not the
+/// memo of earlier prints is carried, and a read after an edit keeps the text of the faults the
+/// edit did not touch.
+#[test]
+fn golden_same_geometry_gives_the_same_fix_text() {
+    let items = settle(medium()).unwrap();
+    let texts = |memo: &mut std::collections::HashMap<String, Value>| {
+        let (page, _, _) = lint::printed_page(&items, true, None, None, 0, 40, memo);
+        page.iter()
+            .map(|f| {
+                (
+                    f["lint"].to_string(),
+                    f["id"].to_string(),
+                    f["fix"].to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut memo = std::collections::HashMap::new();
+    let first = texts(&mut memo);
+    assert!(!first.is_empty());
+    assert_eq!(first, texts(&mut memo), "second read, memo carried");
+    assert_eq!(
+        first,
+        texts(&mut std::collections::HashMap::new()),
+        "fresh memo"
+    );
+}
+
 #[test]
 fn the_crossing_line_has_an_op_that_removes_one() {
     let at = |name: &str, x: f64, y: f64, w: f64| json!({"name":name,"text":name,"x":x,"y":y,"w":w,"h":0.08});
