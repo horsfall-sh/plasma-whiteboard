@@ -1091,9 +1091,6 @@ impl Scene {
         if !square {
             return None;
         }
-        if kind == crate::route::RouteKind::Smooth {
-            return Vec::new();
-        }
         let node = |n: &str| moved(n).or_else(|| self.nodes.get(n).copied());
         for (e, at, next) in [(a, (p[0], p[1]), q[0]), (b, (p[2], p[3]), q[last])] {
             let Some(e) = e else { continue };
@@ -1137,6 +1134,9 @@ impl Scene {
         p: &[f64; 4],
         moved: &impl Fn(&str) -> Option<Node>,
     ) -> Vec<(f64, f64)> {
+        if kind == crate::route::RouteKind::Smooth {
+            return Vec::new();
+        }
         let node = |n: &str| moved(n).or_else(|| self.nodes.get(n).copied());
         let end = |e: &Option<Anchor>, at: (f64, f64)| crate::route::End {
             at,
