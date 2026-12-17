@@ -2574,6 +2574,17 @@ pub fn plan(
         }
     }
     if frames.is_empty() && undo.is_empty() {
+        // a reroute that finds every arrow already placed is an answer, not an error
+        if ops.iter().all(|o| o["op"] == "reroute") {
+            let said = json!({"added":[],"changed":[],"removed":[],
+                "reason":"every arrow is already where a reroute would put it"});
+            return Ok(Plan {
+                undo,
+                frames,
+                last: last.clone(),
+                said,
+            });
+        }
         return Err("nothing changed".into());
     }
     if frames.len() + undo.len() > crate::room::MAX_BATCH {
@@ -3413,11 +3424,9 @@ mod tests {
             p.said
         );
         // asking again moves nothing
-        let e = b
-            .go(json!([{"op":"reroute","all":true}]))
-            .err()
-            .unwrap_or_default();
-        assert!(e.contains("nothing changed"), "{e}");
+        let p = b.go(json!([{"op":"reroute","all":true}])).unwrap();
+        assert_eq!(p.said["changed"], json!([]));
+        assert!(p.said["reason"].is_string() && p.frames.is_empty());
     }
 
     #[test]
@@ -3504,11 +3513,9 @@ mod tests {
         }
         // asking again changes nothing: the lanes are stable
         let line = b.line(0)["id"].clone();
-        let e = b
-            .go(json!([{"op":"reroute","id":line}]))
-            .err()
-            .unwrap_or_default();
-        assert!(e.contains("nothing changed"), "{e}");
+        let p = b.go(json!([{"op":"reroute","id":line}])).unwrap();
+        assert_eq!(p.said["changed"], json!([]));
+        assert!(p.said["reason"].is_string() && p.frames.is_empty());
     }
 
     #[test]
