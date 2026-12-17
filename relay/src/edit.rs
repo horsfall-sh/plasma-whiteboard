@@ -686,13 +686,14 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
         .and_then(Value::as_str)
         .is_some_and(|b| b != "arrows")
     {
-        return Err("split_frame: by is \"arrows\" (the only cut there is)".into());
+        return Err("by is \"arrows\" (the only cut there is)".into());
     }
     let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
     if kind(&c.es[f].v) != Some("frame") {
-        return Err("split_frame: id must be a frame".into());
+        return Err("id must be a frame".into());
     }
-    let fb = bbox(&c.es[f].v).ok_or("split_frame: a frame without a box")?;
+    let who = reported(&c.es[f].v).to_string();
+    let fb = bbox(&c.es[f].v).ok_or(format!("frame {who} has no box"))?;
     let members: Vec<usize> = (0..c.es.len())
         .filter(|&i| {
             i != f
@@ -707,7 +708,7 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
         .collect();
     if members.len() <= SPLIT_MAX {
         return Err(format!(
-            "split_frame: {} shapes in it; {SPLIT_MAX} or fewer is already a frame of its size",
+            "frame {who}: {} shapes in it; {SPLIT_MAX} or fewer is already a frame of its size",
             members.len()
         ));
     }
@@ -782,7 +783,7 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
             }
         }
         let Some((_, _, axis, k, cut)) = best else {
-            return Err("split_frame: no clear line between the shapes gives parts of 7 or fewer: move the shapes apart first".into());
+            return Err(format!("frame {who}: no clear line between the shapes gives parts of 7 or fewer: move the shapes apart first"));
         };
         let top = k[..cut]
             .iter()
