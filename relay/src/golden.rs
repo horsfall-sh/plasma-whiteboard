@@ -715,6 +715,15 @@ fn report_dense(what: &str, items: &[Value]) {
     );
     // the first runs along an outline, with what the router saw of them
     let faults = read_faults(items);
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what} offered ops: {}",
+        faults.iter().filter_map(printed_op).count()
+    );
+    for f in faults.iter().filter(|f| f["lint"] == "crossings") {
+        let fix = f["fix"].as_str().unwrap_or_default();
+        let _ = writeln!(std::io::stderr(), "DENSE {what} crossings fix: {fix}");
+    }
     for kind in ["arrow_through_frame", "border_hug"] {
         for f in faults
             .iter()
