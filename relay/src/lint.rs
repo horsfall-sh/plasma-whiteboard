@@ -208,7 +208,7 @@ fn uncross(f: &mut Value, trial: &mut Trial) {
     for a in arrows.iter().filter(|a| !trial.pinned(a)) {
         for from in SIDES {
             for to in SIDES {
-                ops.push(json!({"op":"repoint","id":a,"from_side":from,"to_side":to}));
+                ops.push(json!({"op":"repoint","id":a,"from_side":from,"to_side":to,"soft":true}));
             }
         }
     }

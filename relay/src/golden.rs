@@ -764,6 +764,30 @@ fn golden_printed_fixes_work_when_applied_once() {
     }
 }
 
+/// A-270 round 9 item 146: a printed repoint carries `soft: true`, so applying it never pins
+/// the arrow as the caller's.
+#[test]
+fn golden_every_printed_repoint_is_soft() {
+    let mut boards = fixtures();
+    boards.push(("medium-18", medium()));
+    for (name, args) in boards {
+        let items = settle(args).unwrap();
+        for f in read_faults(&items) {
+            let mut text = f["fix"].as_str().unwrap_or_default().to_string();
+            if let Some(op) = printed_op(&f) {
+                if op["op"] == "repoint" {
+                    assert_eq!(op["soft"], true, "{name}: {f}");
+                }
+                text.clear();
+            }
+            assert!(
+                !text.contains("\"repoint\"") || text.contains("\"soft\":true"),
+                "{name}: {f}"
+            );
+        }
+    }
+}
+
 /// A seeded generator, so the dense board is the same on every build.
 struct Seeded(u64);
 
