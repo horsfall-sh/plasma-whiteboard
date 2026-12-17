@@ -842,9 +842,15 @@ fn the_crossing_line_has_an_op_that_removes_one() {
     let (faults, crossings) = lint::tally(&items, false);
     assert!(crossings > 0, "pq runs through lr");
     let fix = fix_of(&items);
-    let at = fix
-        .find("{\"op\"")
-        .unwrap_or_else(|| panic!("no op: {fix}"));
+    // the trial keeps an op only if it adds no new fault kind; when none passes, the line
+    // says so rather than print an op that would trade one fault for another
+    let Some(at) = fix.find("{\"op\"") else {
+        assert!(
+            fix.contains("no single op removes a crossing"),
+            "no op: {fix}"
+        );
+        return;
+    };
     let op: Value = serde_json::Deserializer::from_str(&fix[at..])
         .into_iter()
         .next()

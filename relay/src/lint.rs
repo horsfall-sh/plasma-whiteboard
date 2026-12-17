@@ -231,7 +231,7 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
             uncross(f, trial);
             continue;
         }
-        if f["lint"] != "jog" {
+        if f["lint"] != "jog" && f["lint"] != "group_gap" {
             continue;
         }
         let ops: Vec<(usize, Value)> = fix
@@ -247,7 +247,9 @@ fn try_ops(faults: &mut [Value], trial: &mut Trial) {
             continue;
         };
         let mut ops: Vec<Value> = ops.into_iter().map(|(_, op)| op).collect();
-        ops.push(json!({"op":"reroute","ids":[f["id"]]}));
+        if f["lint"] == "jog" {
+            ops.push(json!({"op":"reroute","ids":[f["id"]]}));
+        }
         let why = &fix[..start];
         f["fix"] = Value::String(match trial.pick(&f["lint"], &f["id"], &ops) {
             Tried::Fix(op) => format!("{why}{op}"),
