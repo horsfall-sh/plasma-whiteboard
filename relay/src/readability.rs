@@ -209,7 +209,11 @@ impl Trial {
     pub(crate) fn pinned(&self, name: &str) -> bool {
         self.board.iter().any(|v| {
             (v["id"] == name || v["sh"]["rf"] == name || v["st"]["rf"] == name)
-                && (v["sh"]["a"].get("p").is_some() || v["sh"]["b"].get("p").is_some())
+                && ["a", "b"].iter().any(|k| {
+                    v["sh"][k]["p"]
+                        .as_u64()
+                        .is_some_and(|p| caller_pin(u8::try_from(p).unwrap_or(0)))
+                })
         })
     }
 
