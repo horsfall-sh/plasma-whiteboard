@@ -455,6 +455,118 @@ fn golden_ends_at_partner_centres_with_two_partners_overlapping() {
     }
 }
 
+/// A-270 round 8, item 132: the shared-side fan-out fixture in the order an author is likely to
+/// write it, the lower partner named first and the arrows listed against the far ends' order.
+/// Ends on the shared side are ordered by the far ends' positions, never by the order written:
+/// both overlapping arrows are straight at creation, with no crossing and no jog fault.
+#[test]
+fn golden_shared_side_fan_out_orders_ends_by_far_end_position() {
+    let planned = |name: &str, p: [f64; 4]| {
+        json!({"name":name,"text":name,"shape":"rect",
+            "x":p[0],"y":p[1],"w":p[2],"h":p[3]})
+    };
+    let args = json!({"nodes":[
+        planned("hub",[0.0,0.0,0.2,0.5]),
+        planned("t3",[0.6,0.40,0.2,0.08]),
+        planned("t2",[0.6,0.17,0.2,0.12]),
+        planned("t1",[0.6,0.14,0.2,0.12])],
+        "edges":[
+        {"from":"hub","to":"t3","style":{"route":"elbow"}},
+        {"from":"hub","to":"t2","style":{"route":"elbow"}},
+        {"from":"hub","to":"t1","style":{"route":"elbow"}}]});
+    let drawn = diagram::layout(&args, "g", true).unwrap().frames;
+    for (what, items) in [("drawn", drawn), ("rerouted", settle(args).unwrap())] {
+        let arrows: Vec<&Value> = items.iter().filter(|i| i["sh"]["k"] == "line").collect();
+        assert_eq!(arrows.len(), 3, "{what}");
+        for a in &arrows {
+            let p = a["pts"].as_array().unwrap();
+            let (y0, y1) = (p[1].as_f64().unwrap(), p[4].as_f64().unwrap());
+            if (y0 - y1).abs() >= 0.002 {
+                // only the arrow to the lower partner may bend; the two overlapping are level
+                let end = a["sh"]["b"]["n"].as_str().unwrap_or("");
+                panic!("{what}: {end} not level {y0} vs {y1}: {a}");
+            }
+        }
+        let said = crate::lint::lint_with(&items, 50, false);
+        let n = |k: &str| said.iter().filter(|f| f["lint"] == k).count();
+        assert_eq!(n("crossings"), 0, "{what}: {said:#?}");
+        assert_eq!(n("jog"), 0, "{what}: {said:#?}");
+    }
+}
+
+/// A-270 round 8, item 135: frames follow the arrows between them, sources first, and the flow
+/// lint names a grid packing. Four groups in a chain, written out of order, run left to right;
+/// the same four packed 2 by 2 with the arrows going every way draw the lint.
+#[test]
+fn golden_frames_run_along_the_arrows_and_the_flow_lint_names_a_grid() {
+    let group = |g: &str| -> Vec<Value> {
+        (0..2)
+            .map(|k| json!({"name":format!("{g}{k}"),"text":format!("{g}{k}"),"group":g}))
+            .collect()
+    };
+    let mut nodes = Vec::new();
+    for g in ["d", "b", "a", "c"] {
+        nodes.extend(group(g));
+    }
+    let mut edges: Vec<Value> = Vec::new();
+    for g in ["a", "b", "c", "d"] {
+        edges.push(json!({"from":format!("{g}0"),"to":format!("{g}1")}));
+    }
+    for (x, y) in [("a", "b"), ("b", "c"), ("c", "d")] {
+        edges.push(json!({"from":format!("{x}1"),"to":format!("{y}0")}));
+    }
+    let args = json!({"direction":"right","nodes":nodes,"edges":edges,"group_frames":true});
+    let l = diagram::layout(&args, "f", true).unwrap();
+    let centre = |g: &str| -> f64 {
+        let f = l
+            .frames
+            .iter()
+            .find(|v| v["sh"]["k"] == "frame" && v["sh"]["g"][0] == g)
+            .unwrap_or_else(|| panic!("frame {g}"));
+        let p = f["pts"].as_array().unwrap();
+        (p[0].as_f64().unwrap() + p[3].as_f64().unwrap()) / 2.0
+    };
+    let (a, b, c, d) = (centre("a"), centre("b"), centre("c"), centre("d"));
+    assert!(a < b && b < c && c < d, "{a} {b} {c} {d}");
+    let said = crate::readability::readability(&l.frames);
+    assert!(said.iter().all(|f| f["lint"] != "flow"), "{said:#?}");
+    // the grid: the four frames in two rows and two columns, the arrows going every way
+    let at = |g: &str, x: f64, y: f64| -> Vec<Value> {
+        let mut v = vec![json!({"name":format!("{g}f"),"text":g,"shape":"frame",
+            "x":x,"y":y,"w":0.4,"h":0.2})];
+        for k in 0..2 {
+            v.push(json!({"name":format!("{g}{k}"),"text":format!("{g}{k}"),
+                "x":x + 0.05 + 0.18 * f64::from(k),"y":y + 0.08,"w":0.14,"h":0.07}));
+        }
+        v
+    };
+    let mut nodes = Vec::new();
+    nodes.extend(at("a", 0.0, 0.0));
+    nodes.extend(at("b", 0.5, 0.0));
+    nodes.extend(at("c", 0.0, 0.3));
+    nodes.extend(at("d", 0.5, 0.3));
+    let edges: Vec<Value> = [
+        ("a0", "b0"),
+        ("b1", "c0"),
+        ("c1", "d0"),
+        ("d1", "a1"),
+        ("a1", "c1"),
+        ("d0", "b1"),
+    ]
+    .iter()
+    .map(|(x, y)| json!({"from":x,"to":y}))
+    .collect();
+    let items = settle(json!({"nodes":nodes,"edges":edges})).unwrap();
+    let said = crate::readability::readability(&items);
+    assert!(
+        said.iter().any(|f| f["lint"] == "flow"
+            && f["fix"]
+                .as_str()
+                .is_some_and(|s| s.contains("packed in a grid"))),
+        "{said:#?}"
+    );
+}
+
 /// A-281: the golden boards draw no advice about their looks or grouping.
 #[test]
 fn golden_boards_get_no_advice_on_looks_or_grouping() {
@@ -707,6 +819,69 @@ fn dense(placed: bool) -> Value {
     json!({"nodes":nodes,"edges":edges,"group_frames":true})
 }
 
+/// (arrows between two frames, of them those whose target frame lies to the right of the source
+/// frame, arrows with a point past the page) of a board drawn by `diagram::layout`.
+fn flow_numbers(items: &[Value]) -> (usize, usize, usize) {
+    use std::io::Write;
+    let rect = |v: &Value| {
+        let p: Vec<f64> = v["pts"]
+            .as_array()
+            .map_or(Vec::new(), |a| a.iter().filter_map(Value::as_f64).collect());
+        (p.len() == 6).then(|| {
+            [
+                p[0].min(p[3]),
+                p[1].min(p[4]),
+                p[0].max(p[3]),
+                p[1].max(p[4]),
+            ]
+        })
+    };
+    let frames: Vec<[f64; 4]> = items
+        .iter()
+        .filter(|v| v["sh"]["k"] == "frame")
+        .filter_map(rect)
+        .collect();
+    let frame_of = |name: &Value| {
+        let r = items
+            .iter()
+            .find(|v| v["sh"]["n"] == *name && v["sh"]["k"] != "frame")
+            .and_then(rect)?;
+        let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        frames
+            .iter()
+            .position(|f| cx >= f[0] && cx <= f[2] && cy >= f[1] && cy <= f[3])
+    };
+    let (mut between, mut right, mut out) = (0, 0, 0);
+    for a in items.iter().filter(|v| v["sh"]["k"] == "line") {
+        if let (Some(x), Some(y)) = (frame_of(&a["sh"]["a"]["n"]), frame_of(&a["sh"]["b"]["n"])) {
+            if x != y {
+                between += 1;
+                let mid = |f: usize| (frames[f][0] + frames[f][2]) / 2.0;
+                if mid(y) > mid(x) {
+                    right += 1;
+                }
+            }
+        }
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        if let Some(p) = a["pts"].as_array() {
+            pts.push((p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)));
+            pts.push((p[3].as_f64().unwrap_or(0.0), p[4].as_f64().unwrap_or(0.0)));
+        }
+        for w in a["sh"]["w"].as_array().into_iter().flatten() {
+            pts.push((w[0].as_f64().unwrap_or(0.0), w[1].as_f64().unwrap_or(0.0)));
+        }
+        let (px, py) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
+        if pts
+            .iter()
+            .any(|p| p.0 < px.0 || p.0 > px.1 || p.1 < py.0 || p.1 > py.1)
+        {
+            out += 1;
+            let _ = writeln!(std::io::stderr(), "DENSE out of bounds: {a}");
+        }
+    }
+    (between, right, out)
+}
+
 /// Written past the test harness's capture, so a passing build's log carries the numbers.
 fn report_dense(what: &str, items: &[Value]) {
     use std::io::Write;
@@ -722,6 +897,11 @@ fn report_dense(what: &str, items: &[Value]) {
     );
     // the first runs along an outline, with what the router saw of them
     let faults = read_faults(items);
+    let (between, right, out) = flow_numbers(items);
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what} flow: between_frames={between} to_the_right={right} out_of_bounds={out}"
+    );
     let _ = writeln!(
         std::io::stderr(),
         "DENSE {what} offered ops: {}",
@@ -821,7 +1001,8 @@ fn golden_dense_board_quality_is_reported() {
         if !placed {
             let q = lint::quality(&l.frames, true);
             assert_eq!(q["counts"]["arrow_through_frame"].as_u64().unwrap_or(0), 0);
-            assert!(q["crossings"].as_u64().is_some_and(|n| n <= 650), "{q}");
+            assert!(q["crossings"].as_u64().is_some_and(|n| n <= 483), "{q}");
+            assert_eq!(flow_numbers(&l.frames).2, 0, "arrows leave the board");
         }
         let _ = writeln!(
             std::io::stderr(),
@@ -835,7 +1016,7 @@ fn golden_dense_board_quality_is_reported() {
             report_dense(&format!("{what} rerouted"), &items);
             blast_radius(what, &items);
         }
-        for round in 1..=2 {
+        for round in 1..=1 {
             let t = std::time::Instant::now();
             items = fix_round(what, items).0;
             report_dense(&format!("{what} fix round {round}"), &items);
@@ -1054,13 +1235,12 @@ fn an_overfull_frame_has_ops_that_split_it() {
     let fix = before[0]["fix"].as_str().unwrap();
     let ops: Value =
         serde_json::from_str(&fix[fix.find('[').unwrap()..=fix.rfind(']').unwrap()]).expect(fix);
-    let lists = ops
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|o| o["op"] == "fit_frame")
-        .count();
-    assert_eq!(lists, 2, "{fix}");
+    // the one op that splits the frame by its arrows
+    assert_eq!(
+        ops,
+        json!([{"op":"split_frame","id":ops[0]["id"],"by":"arrows"}]),
+        "{fix}"
+    );
     let after = crate::readability::applied(&items, &ops).unwrap();
     assert!(said(&after).is_empty(), "{:?}", said(&after));
     assert!(
@@ -1068,4 +1248,71 @@ fn an_overfull_frame_has_ops_that_split_it() {
         "{:?}",
         lint::lint(&after, 50)
     );
+}
+
+/// Item 137: the frame_size fix is an op that applies, and cuts the frame where the fewest
+/// arrows cross.
+#[test]
+fn split_frame_cuts_an_overfull_frame_along_its_fewest_arrows() {
+    // two clusters of 6 side by side (columns 0-2 and 3-5), one arrow between them
+    let nodes: Vec<Value> = (0..12)
+        .map(|i| {
+            let (col, row) = (i % 6, i / 6);
+            json!({"name":format!("n{i}"),"text":format!("Step {i}"),
+                "x":0.05 + 0.13 * f64::from(col),"y":0.1 + 0.11 * f64::from(row),
+                "w":0.1,"h":0.08,"group":"work"})
+        })
+        .collect();
+    let mut edges: Vec<Value> = Vec::new();
+    for i in [0, 1, 3, 4, 6, 7, 9, 10] {
+        edges.push(json!({"from":format!("n{i}"),"to":format!("n{}", i + 1)}));
+    }
+    edges.push(json!({"from":"n2","to":"n3"}));
+    let items = settle(json!({"nodes":nodes,"edges":edges,"group_frames":true})).unwrap();
+    let frame = items
+        .iter()
+        .find(|i| i["sh"]["k"] == "frame")
+        .map(|i| {
+            i["sh"]["rf"]
+                .as_str()
+                .unwrap_or(i["id"].as_str().unwrap())
+                .to_string()
+        })
+        .unwrap();
+    let after = edited(
+        &items,
+        &[json!({"op":"split_frame","id":frame,"by":"arrows"})],
+    );
+    let frames: Vec<&Value> = after.iter().filter(|i| i["sh"]["k"] == "frame").collect();
+    assert_eq!(frames.len(), 2, "two frames of 6");
+    let held = |f: &Value| {
+        let p = f["pts"].as_array().unwrap();
+        let (x0, y0, x1, y1) = (
+            p[0].as_f64().unwrap(),
+            p[1].as_f64().unwrap(),
+            p[3].as_f64().unwrap(),
+            p[4].as_f64().unwrap(),
+        );
+        after
+            .iter()
+            .filter(|i| i["sh"]["k"] == "rect")
+            .filter(|i| {
+                let q = i["pts"].as_array().unwrap();
+                let (cx, cy) = (
+                    (q[0].as_f64().unwrap() + q[3].as_f64().unwrap()) / 2.0,
+                    (q[1].as_f64().unwrap() + q[4].as_f64().unwrap()) / 2.0,
+                );
+                x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1
+            })
+            .count()
+    };
+    assert!(
+        frames.iter().all(|f| held(f) <= 7 && held(f) >= 4),
+        "{frames:?}"
+    );
+    let said: Vec<Value> = crate::readability::readability(&after)
+        .into_iter()
+        .filter(|f| f["lint"] == "frame_size")
+        .collect();
+    assert!(said.is_empty(), "{said:?}");
 }

@@ -21,6 +21,8 @@
 //! - `pair_lints_capped`: more than 500 arrows, so the three lints above looked at the first 500. Crossings are not always faults; this is for counting.
 //! - `frame_title_covered`: a shape or an arrow's stroke lies over a frame's title text (`with`
 //!   names it).
+//! - `shape_over_free`: a shape's outline crosses a free line or free text (`with` names them,
+//!   `count` how many), as when a wrapped box grows onto a key's sample lines.
 //! - `crosses_page_line`: a shape straddles a line between two pages of the board (only when
 //!   the board has `set_board {lint_page_lines: true}`).
 
@@ -584,6 +586,59 @@ pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
                         }
                     }
                 }
+                // a shape's outline over a free line or free text (a wrapped box grown onto them)
+                if *kind != BoxKind::Frame {
+                    let r = b.map(|v| v * BW);
+                    let inner = [r[0] + 2.0, r[1] + 2.0, r[2] - 2.0, r[3] - 2.0];
+                    let mut over: Vec<String> = Vec::new();
+                    for o in &its {
+                        match &o.sh {
+                            Some(Shape::Line {
+                                a: None, b: None, ..
+                            }) => {
+                                let Some(s) = scene.seg(&o.id) else {
+                                    continue;
+                                };
+                                let route = s.route(BW);
+                                let held = route.iter().all(|p| {
+                                    p.0 >= inner[0]
+                                        && p.0 <= inner[2]
+                                        && p.1 >= inner[1]
+                                        && p.1 <= inner[3]
+                                });
+                                if !held && route.windows(2).any(|w| seg_meets_rect(w[0], w[1], &r))
+                                {
+                                    over.push(named(o));
+                                }
+                            }
+                            None => {
+                                let Some(t) = &o.txt else { continue };
+                                let tb = wb_page::geom::bbox(
+                                    &o.pts,
+                                    o.w,
+                                    Some(t),
+                                    wb_page::label::approx_width,
+                                )
+                                .map(|v| v * BW);
+                                let meets =
+                                    tb[0] < r[2] && r[0] < tb[2] && tb[1] < r[3] && r[1] < tb[3];
+                                let held = tb[0] >= inner[0]
+                                    && tb[2] <= inner[2]
+                                    && tb[1] >= inner[1]
+                                    && tb[3] <= inner[3];
+                                if meets && !held {
+                                    over.push(named(o));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !over.is_empty() {
+                        out.push(json!({"lint":"shape_over_free","id":id,"count":over.len(),
+                            "with":over,
+                            "fix":"the outline crosses a free line or free text: move or resize the shape, or the line or text"}));
+                    }
+                }
                 let cuts = |lo: f64, hi: f64, at: f64| lo < at - 1e-3 && hi > at + 1e-3;
                 let (vx, hy) = (
                     [0.0, 1.0].iter().any(|&x| cuts(b[0], b[2], x)),
@@ -1058,6 +1113,26 @@ mod tests {
             arrow("l", "a", "b", [0.25, 0.14, 0.5, 0.14], "go"),
         ];
         assert!(lint(&items, 50).is_empty(), "{:?}", lint(&items, 50));
+    }
+
+    #[test]
+    fn a_shape_outline_over_a_free_line_or_free_text_is_shape_over_free() {
+        let key = shape("key", "key", "rect", [0.1, 0.1, 0.4, 0.2], Some("Key"));
+        let line = |y: f64| {
+            json!({"id":"s1","l":1,"q":2,"c":"#1f2937","w":0.003,
+                "pts":[0.12,y,0.5,0.35,y,0.5],"sh":{"k":"line","h":"none"}})
+        };
+        let count = |items: &[Value]| {
+            lint(items, 50)
+                .iter()
+                .find(|x| x["lint"] == "shape_over_free")
+                .map(|x| x["count"].as_u64().unwrap())
+        };
+        // the line sits on the bottom outline: flagged; below the box: clean
+        assert_eq!(count(&[key.clone(), line(0.2)]), Some(1));
+        assert_eq!(count(&[key.clone(), line(0.25)]), None);
+        // inside the box it is the box's own business
+        assert_eq!(count(&[key, line(0.15)]), None);
     }
 
     #[test]

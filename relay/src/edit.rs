@@ -552,6 +552,7 @@ fn own_keys(op: &str) -> Option<&'static [&'static str]> {
     Some(match op {
         "set_group" => &["id", "ids", "group"],
         "fit_frame" => &["id", "members", "pad", "title_pad"],
+        "split_frame" => &["id", "by"],
         "add_shape" => &[
             "name",
             "kind",
@@ -670,6 +671,247 @@ fn title_clear(c: &Ctx, f: usize, members: &[&str], fitted: [f64; 4]) -> [f64; 4
     })
 }
 
+/// The most shapes a frame made by `split_frame` holds.
+const SPLIT_MAX: usize = 7;
+
+/// `split_frame {id, by: "arrows"}`: the shapes inside a frame are cut into frames of at most
+/// `SPLIT_MAX`, along the clear line (between columns or between rows) that the fewest arrows
+/// cross. The shapes from each line on move along to leave room, each later part gets a frame
+/// of its own, and every frame is fitted to its members.
+fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
+    const PAD: f64 = 0.02;
+    const TITLE: f64 = 0.04;
+    only_keys(o, "split_frame")?;
+    if o.get("by")
+        .and_then(Value::as_str)
+        .is_some_and(|b| b != "arrows")
+    {
+        return Err("split_frame: by is \"arrows\" (the only cut there is)".into());
+    }
+    let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
+    if kind(&c.es[f].v) != Some("frame") {
+        return Err("split_frame: id must be a frame".into());
+    }
+    let fb = bbox(&c.es[f].v).ok_or("split_frame: a frame without a box")?;
+    let members: Vec<usize> = (0..c.es.len())
+        .filter(|&i| {
+            i != f
+                && !c.es[i].dead
+                && is_shape(&c.es[i].v)
+                && kind(&c.es[i].v) != Some("frame")
+                && bbox(&c.es[i].v).is_some_and(|b| {
+                    let (cx, cy) = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+                    fb.0 <= cx && cx <= fb.2 && fb.1 <= cy && cy <= fb.3
+                })
+        })
+        .collect();
+    if members.len() <= SPLIT_MAX {
+        return Err(format!(
+            "split_frame: {} shapes in it; {SPLIT_MAX} or fewer is already a frame of its size",
+            members.len()
+        ));
+    }
+    let names: Vec<(usize, String)> = members
+        .iter()
+        .filter_map(|&i| node(&c.es[i].v).map(|n| (i, n.to_string())))
+        .collect();
+    let arrows: Vec<(String, String)> =
+        c.es.iter()
+            .filter(|e| !e.dead && kind(&e.v) == Some("line"))
+            .filter_map(|e| {
+                Some((
+                    e.v.pointer("/sh/a/n")?.as_str()?.to_string(),
+                    e.v.pointer("/sh/b/n")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+    let edge = |c: &Ctx, i: usize, axis: usize, high: bool| {
+        let b = bbox(&c.es[i].v).unwrap_or_default();
+        match (axis, high) {
+            (0, false) => b.0,
+            (0, true) => b.2,
+            (_, false) => b.1,
+            (_, true) => b.3,
+        }
+    };
+    let mut leaves: Vec<Vec<usize>> = Vec::new();
+    let mut work: Vec<(Vec<usize>, usize)> =
+        vec![(members.clone(), members.len().div_ceil(SPLIT_MAX))];
+    while let Some((set, parts)) = work.pop() {
+        if parts <= 1 {
+            leaves.push(set);
+            continue;
+        }
+        let (left_parts, right_parts) = (parts / 2, parts - parts / 2);
+        let n = set.len();
+        // (arrows cut, imbalance, axis, order, cut index)
+        let mut best: Option<(usize, usize, usize, Vec<usize>, usize)> = None;
+        for axis in [0usize, 1] {
+            let mut k = set.clone();
+            k.sort_by(|&a, &b| {
+                (edge(c, a, axis, false) + edge(c, a, axis, true))
+                    .total_cmp(&(edge(c, b, axis, false) + edge(c, b, axis, true)))
+            });
+            for cut in 1..n {
+                if cut > left_parts * SPLIT_MAX || n - cut > right_parts * SPLIT_MAX {
+                    continue;
+                }
+                let top = k[..cut]
+                    .iter()
+                    .map(|&i| edge(c, i, axis, true))
+                    .fold(f64::MIN, f64::max);
+                let bottom = k[cut..]
+                    .iter()
+                    .map(|&i| edge(c, i, axis, false))
+                    .fold(f64::MAX, f64::min);
+                if top > bottom {
+                    continue;
+                }
+                let side = |name: &str| -> Option<bool> {
+                    let i = names.iter().find(|(_, m)| m == name)?.0;
+                    set.contains(&i).then(|| k[..cut].contains(&i))
+                };
+                let across = arrows
+                    .iter()
+                    .filter(|(a, b)| matches!((side(a), side(b)), (Some(x), Some(y)) if x != y))
+                    .count();
+                let skew = (cut * right_parts).abs_diff((n - cut) * left_parts);
+                if best.as_ref().is_none_or(|b| (across, skew) < (b.0, b.1)) {
+                    best = Some((across, skew, axis, k.clone(), cut));
+                }
+            }
+        }
+        let Some((_, _, axis, k, cut)) = best else {
+            return Err("split_frame: no clear line between the shapes gives parts of 7 or fewer: move the shapes apart first".into());
+        };
+        let top = k[..cut]
+            .iter()
+            .map(|&i| edge(c, i, axis, true))
+            .fold(f64::MIN, f64::max);
+        let line = k[cut..]
+            .iter()
+            .map(|&i| edge(c, i, axis, false))
+            .fold(f64::MAX, f64::min);
+        let need = 2.0 * PAD + if axis == 1 { TITLE } else { 0.0 } + 0.05;
+        let more = ((need - (line - top)).max(0.0) * 1000.0).ceil() / 1000.0;
+        if more > 0.0 {
+            let ids: Vec<String> = (0..c.es.len())
+                .filter(|&i| {
+                    i != f
+                        && !c.es[i].dead
+                        && is_shape(&c.es[i].v)
+                        && edge(c, i, axis, false) >= line
+                })
+                .map(|i| reported(&c.es[i].v).to_string())
+                .collect();
+            let dim = ["dx", "dy"][axis];
+            for chunk in ids.chunks(50) {
+                one(c, &json!({"op":"move","ids":chunk,dim:more}))?;
+            }
+        }
+        work.push((k[cut..].to_vec(), right_parts));
+        work.push((k[..cut].to_vec(), left_parts));
+    }
+    // reading order: the frame keeps the first part
+    let corner = |c: &Ctx, s: &[usize]| {
+        s.iter()
+            .filter_map(|&i| bbox(&c.es[i].v))
+            .fold((f64::MAX, f64::MAX), |m, b| (m.0.min(b.0), m.1.min(b.1)))
+    };
+    leaves.sort_by(|a, b| {
+        let (x, y) = (corner(c, a), corner(c, b));
+        (x.1, x.0)
+            .partial_cmp(&(y.1, y.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let base = reported(&c.es[f].v).to_string();
+    let title = c.es[f]
+        .v
+        .pointer("/sh/l")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut number = 2;
+    let mut fits: Vec<Value> = Vec::new();
+    for (j, leaf) in leaves.iter().enumerate() {
+        let members: Vec<String> = leaf
+            .iter()
+            .map(|&i| reported(&c.es[i].v).to_string())
+            .collect();
+        if j == 0 {
+            fits.push(json!({"op":"fit_frame","id":base,"members":members}));
+            continue;
+        }
+        while c.name_free(&format!("{base}-{number}")).is_err() {
+            number += 1;
+        }
+        let name = format!("{base}-{number}");
+        let at = corner(c, leaf);
+        let mut add = json!({"op":"add_shape","name":name,"kind":"frame","x":r(at.0),"y":r(at.1)});
+        if !title.is_empty() {
+            add["text"] = json!(format!("{title} {number}"));
+        }
+        one(c, &add)?;
+        fits.push(json!({"op":"fit_frame","id":name,"members":members}));
+        number += 1;
+    }
+    for op in &fits {
+        one(c, op)?;
+    }
+    Ok(())
+}
+
+/// Make entry `i`'s wrapped text fit its box. A box that would grow over a neighbour (another
+/// shape, a free line or free text it did not touch before) grows upward instead when that
+/// clears them; otherwise it grows down, and the `shape_over_free` lint counts what it covers.
+fn grow_clear(c: &mut Ctx, i: usize) {
+    let old = c.es[i].v.clone();
+    look::grow_wrapped(&mut c.es[i].v);
+    let (Some(was), Some(now)) = (bbox(&old), bbox(&c.es[i].v)) else {
+        return;
+    };
+    if now.3 <= was.3 + 1e-9 {
+        return;
+    }
+    let hits = |c: &Ctx, b: (f64, f64, f64, f64)| {
+        (0..c.es.len())
+            .filter(|&j| j != i && !c.es[j].dead)
+            .filter(|&j| {
+                let v = &c.es[j].v;
+                let near =
+                    |o: (f64, f64, f64, f64)| b.0 < o.2 && o.0 < b.2 && b.1 < o.3 && o.1 < b.3;
+                match kind(v) {
+                    Some("frame") => false,
+                    Some("line") => {
+                        let free = v.pointer("/sh/a").is_none() && v.pointer("/sh/b").is_none();
+                        free && bbox(v).is_some_and(|o| {
+                            near((o.0, o.1 - 1e-4, o.2.max(o.0 + 1e-4), o.3.max(o.1) + 1e-4))
+                        })
+                    }
+                    Some(k) if crate::room::is_box_kind(k) => bbox(v).is_some_and(near),
+                    _ => {
+                        let p = pts(v);
+                        v.get("txt").is_some()
+                            && p.len() >= 2
+                            && b.0 <= p[0]
+                            && p[0] <= b.2
+                            && b.1 <= p[1]
+                            && p[1] <= b.3
+                    }
+                }
+            })
+            .count()
+    };
+    let before = hits(c, was);
+    if hits(c, now) <= before {
+        return;
+    }
+    let up = (now.0, was.1 - (now.3 - was.3), now.2, was.3);
+    if up.1 >= -0.5625 && hits(c, up) <= before {
+        set_pts(c.edit(i), &[up.0, up.1, 0.5, up.2, up.3, 0.5]);
+    }
+}
+
 fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
     let op = o.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
@@ -688,6 +930,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 }
             }
         }
+        "split_frame" => split_frame(c, o)?,
         "fit_frame" => {
             only_keys(o, op)?;
             let f = c.find(o.get("id").and_then(Value::as_str).unwrap_or(""))?;
@@ -1051,7 +1294,7 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         "undo" => return Err("undo: only as the FIRST op of a call".into()),
         _ => {
             return Err(format!(
-                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize repoint reroute layout copy delete order set_board undo (undo only as the first op)"
+                "unknown op {op:?}; the ops are add_shape add_text add_line set_style set_text move move_by resize fit_frame split_frame repoint reroute layout copy delete order set_board undo (undo only as the first op)"
             ))
         }
     }
@@ -1605,6 +1848,117 @@ fn layered(c: &Ctx, sel: &[usize], columns: bool) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The board as the lints read it.
+fn lint_board(c: &Ctx) -> Vec<Value> {
+    c.es.iter()
+        .filter(|e| !e.dead)
+        .map(|e| {
+            let v = &e.v;
+            let mut f = json!({"t":"s","id":v["id"],"c":v["c"],"w":v["w"],"pts":v["pts"]});
+            if let Some(t) = v.get("txt") {
+                f["txt"] = t.clone();
+            }
+            if let Some(sh) = v.get("sh") {
+                f["sh"] = sh.clone();
+            }
+            f
+        })
+        .collect()
+}
+
+/// Crossings, and the border_hug runs per arrow, of `items`.
+fn reroute_score(items: &[Value]) -> (u64, std::collections::HashMap<String, u64>) {
+    let said = crate::lint::lint_with(items, 100_000, false);
+    let mut crossings = 0;
+    let mut hug: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for f in &said {
+        match f["lint"].as_str() {
+            Some("crossings") => crossings = f["count"].as_u64().unwrap_or(0),
+            Some("border_hug") => {
+                *hug.entry(f["id"].as_str().unwrap_or_default().to_string())
+                    .or_default() += 1;
+            }
+            _ => {}
+        }
+    }
+    (crossings, hug)
+}
+
+/// A reroute is scored (item 134): an arrow it redrew whose route now runs along an outline it
+/// did not run along before goes back to the route it had, and when the board still has more
+/// crossings than before, every arrow whose shapes did not move in this call goes back. Arrows
+/// whose shapes moved must follow them and are never put back.
+fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
+    if snap.len() != c.es.len() {
+        return;
+    }
+    let board = |c: &Ctx| lint_board(c);
+    let before: Vec<Value> = {
+        // the board as it was before the reroute: swap the snapshot in, read, swap back
+        let now: Vec<Value> = c.es.iter().map(|e| e.v.clone()).collect();
+        for (e, (v, _)) in c.es.iter_mut().zip(snap) {
+            e.v = v.clone();
+        }
+        let b = board(c);
+        for (e, v) in c.es.iter_mut().zip(now) {
+            e.v = v;
+        }
+        b
+    };
+    let moved: Vec<usize> = (0..c.es.len())
+        .filter(|&i| {
+            c.es[i].v != snap[i].0 && kind(&c.es[i].v) == Some("line") && c.es[i].orig.is_some()
+        })
+        .collect();
+    let free = |c: &Ctx, i: usize| {
+        ["a", "b"].iter().all(|k| {
+            c.es[i]
+                .v
+                .pointer(&format!("/sh/{k}/n"))
+                .and_then(Value::as_str)
+                .and_then(|n| c.shape(n).ok())
+                .is_none_or(|j| !c.es[j].dirty)
+        })
+    };
+    let back: Vec<usize> = moved.into_iter().filter(|&i| free(c, i)).collect();
+    if back.is_empty() {
+        return;
+    }
+    let (x0, h0) = reroute_score(&before);
+    let (x1, h1) = reroute_score(&board(c));
+    let hug_of = |h: &std::collections::HashMap<String, u64>| h.values().sum::<u64>();
+    if x1 <= x0 && hug_of(&h1) <= hug_of(&h0) {
+        return;
+    }
+    // only a crowded board is guarded: a small one is left to the reroute as it always was
+    if x0 < 50 {
+        return;
+    }
+    let name = |v: &Value| {
+        v.pointer("/sh/rf")
+            .and_then(Value::as_str)
+            .or_else(|| v["id"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let restore = |c: &mut Ctx, i: usize| {
+        c.es[i].v = snap[i].0.clone();
+        c.es[i].dirty = snap[i].1;
+    };
+    for &i in &back {
+        let n = name(&c.es[i].v);
+        if h1.get(&n).copied().unwrap_or(0) > h0.get(&n).copied().unwrap_or(0) {
+            restore(c, i);
+        }
+    }
+    let (x2, h2) = reroute_score(&board(c));
+    if x2 > x0 || hug_of(&h2) > hug_of(&h0) {
+        for &i in &back {
+            restore(c, i);
+        }
+    }
+}
+
 /// Keep arrows joined. Each arrow of yours whose two ends name shapes of yours is redrawn
 /// between the sides it names. An arrow whose shape moved or was resized (or that a `reroute`
 /// or a new end names) picks the sides of its free ends again, and arrows that share a side of
@@ -1956,6 +2310,16 @@ fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
         }
         _ => w,
     };
+    // a detour never leaves the page; a clamp keeps the runs orthogonal (they share a coordinate)
+    let w: Vec<(f64, f64)> = w
+        .into_iter()
+        .map(|(x, y)| {
+            (
+                x.clamp(PAGE_X.0 + 0.002, PAGE_X.1 - 0.002),
+                y.clamp(PAGE_Y.0 + 0.002, PAGE_Y.1 - 0.002),
+            )
+        })
+        .collect();
     let old: Vec<(f64, f64)> = c.es[i].v["sh"]["w"]
         .as_array()
         .map(|w| {
@@ -2114,10 +2478,11 @@ pub fn plan(
         let mut here = faults(asked);
         let done = one(&mut c, asked);
         // now, so a later op of the call (a layout) places the shape at its grown height
-        for e in c.es.iter_mut().filter(|e| !e.dead) {
-            if e.orig.is_none() || e.dirty {
-                look::grow_wrapped(&mut e.v);
-            }
+        let todo: Vec<usize> = (0..c.es.len())
+            .filter(|&i| !c.es[i].dead && (c.es[i].orig.is_none() || c.es[i].dirty))
+            .collect();
+        for i in todo {
+            grow_clear(&mut c, i);
         }
         if let Err(e) = done {
             if !here.contains(&e) {
@@ -2142,7 +2507,13 @@ pub fn plan(
         return Err(all_faults(errs));
     }
     if ops.len() > usize::from(undoing) {
+        let snap: Vec<(Value, bool)> = if c.forced.is_empty() {
+            Vec::new()
+        } else {
+            c.es.iter().map(|e| (e.v.clone(), e.dirty)).collect()
+        };
         reroute(&mut c);
+        keep_reroute_honest(&mut c, &snap);
         apply_orders(&mut c);
     }
     let mut undo = Vec::new();
@@ -2324,6 +2695,30 @@ mod tests {
         assert_eq!(p.frames[0]["sh"]["wr"], json!(true));
         assert!((pts[3].as_f64().unwrap() - 0.3).abs() < 1e-6, "{pts}");
         assert!(pts[4].as_f64().unwrap() > 0.14, "{pts}");
+    }
+
+    #[test]
+    fn wrap_grows_a_box_away_from_a_free_line_below_it() {
+        let text = "one two three four five six seven eight nine ten eleven twelve";
+        let b = json!({"id":"a1","c":INK,"w":LINE_W,"pts":[0.1,0.2,0.5,0.3,0.23,0.5],
+            "sh":{"k":"rect","n":"mine","f":false,"l":text}});
+        let l = json!({"id":"a2","c":INK,"w":LINE_W,"pts":[0.12,0.25,0.5,0.28,0.25,0.5],
+            "sh":{"k":"line","h":"none"}});
+        let have: Vec<Item> = [b, l]
+            .iter()
+            .map(|v| Item {
+                id: v["id"].as_str().unwrap().into(),
+                json: v.to_string(),
+            })
+            .collect();
+        let ops = json!([{"op":"set_style","id":"mine","style":{"wrap":true}}]);
+        let p = plan(&have, &ops, "n", &Last::default(), true).expect("planned");
+        let pts = &p.frames[0]["pts"];
+        assert!(pts[1].as_f64().unwrap() < 0.2, "grew up: {pts}");
+        assert!(
+            (pts[4].as_f64().unwrap() - 0.23).abs() < 1e-6,
+            "bottom kept: {pts}"
+        );
     }
 
     #[test]

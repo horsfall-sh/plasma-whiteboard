@@ -484,6 +484,7 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     alignment(&boxes, &mut out);
     edge_style(&lines, &mut out);
     flow(&boxes, &lines, &mut out);
+    flow_layout(&boxes, &lines, &mut out);
     lines.truncate(MAX_PAIRS);
     crossing_angle(&lines, &mut out);
     paths(&boxes, &lines, &mut out);
@@ -746,102 +747,6 @@ fn parent(boxes: &[Bx], i: usize) -> Option<usize> {
         .min_by(|&x, &y| area(&boxes[x].r).total_cmp(&area(&boxes[y].r)))
 }
 
-/// The ops that make frame `f` into frames of at most `MAX_IN_FRAME`, cut across `axis`
-/// (0: columns, 1: rows): each later part moves along to leave room between the frames, is
-/// given a frame of its own, and frame `f` is fitted to the first. None when no clear line
-/// through the members gives parts of that size.
-fn split(boxes: &[Bx], f: usize, kids: &[usize], axis: usize) -> Option<Value> {
-    const PAD: f64 = 0.02 * BW;
-    const TITLE: f64 = 0.04 * BW;
-    let mut k = kids.to_vec();
-    k.sort_by(|&a, &b| centre_on(&boxes[a].r, axis).total_cmp(&centre_on(&boxes[b].r, axis)));
-    let n = k.len();
-    let parts = n.div_ceil(MAX_IN_FRAME);
-    let hi = |s: &[usize]| {
-        s.iter()
-            .map(|&i| boxes[i].r[axis + 2])
-            .fold(f64::MIN, f64::max)
-    };
-    let lo = |s: &[usize]| s.iter().map(|&i| boxes[i].r[axis]).fold(f64::MAX, f64::min);
-    let mut cuts = vec![0];
-    for part in 1..parts {
-        let want = part * n / parts;
-        let from = *cuts.last()?;
-        let at = (from + 1..n)
-            .filter(|&c| c - from <= MAX_IN_FRAME && n - c <= (parts - part) * MAX_IN_FRAME)
-            .filter(|&c| hi(&k[..c]) <= lo(&k[c..]))
-            .min_by_key(|&c| c.abs_diff(want))?;
-        cuts.push(at);
-    }
-    cuts.push(n);
-    let mut near: Vec<f64> = k
-        .iter()
-        .filter_map(|&i| {
-            k.iter()
-                .filter(|&&j| j != i)
-                .map(|&j| gap(&boxes[i].r, &boxes[j].r))
-                .min_by(f64::total_cmp)
-        })
-        .collect();
-    near.sort_by(f64::total_cmp);
-    let usual = near.get(near.len() / 2).copied()?;
-    let band = if axis == 1 { TITLE } else { 0.0 };
-    let dim = ["dx", "dy"][axis];
-    let quoted = |i: usize| boxes[i].id.clone();
-    let mut ops: Vec<Value> = Vec::new();
-    let mut shift = vec![0.0; parts];
-    for part in 1..parts {
-        let c = cuts[part];
-        let room = lo(&k[c..]) - hi(&k[..c]);
-        let more = ((usual + 2.0 * PAD + band + 2.0 - room).max(0.0) / BW * 1000.0).ceil() / 1000.0;
-        shift[part] = shift[part - 1] + more;
-        if more == 0.0 {
-            continue;
-        }
-        // everything from this line on moves along, so nothing is passed over
-        let line = lo(&k[c..]);
-        let ids: Vec<String> = (0..boxes.len())
-            .filter(|&i| i != f && boxes[i].r[axis] >= line)
-            .map(quoted)
-            .collect();
-        if ids.len() > 50 {
-            return None;
-        }
-        ops.push(json!({"op":"move","ids":ids,dim:more}));
-    }
-    let title = boxes[f].item.st.l.as_deref().unwrap_or_default();
-    let taken = |name: &str| boxes.iter().any(|b| b.id == name || b.node == name);
-    let mut number = 2;
-    for part in 1..parts {
-        let members: Vec<String> = k[cuts[part]..cuts[part + 1]]
-            .iter()
-            .map(|&i| quoted(i))
-            .collect();
-        while taken(&format!("{}-{number}", boxes[f].id)) {
-            number += 1;
-        }
-        let name = format!("{}-{number}", boxes[f].id);
-        let mut at = [boxes[k[cuts[part]]].r[0], boxes[k[cuts[part]]].r[1]];
-        at[axis] += shift[part] * BW;
-        let mut add = json!({"op":"add_shape","name":name,"kind":"frame",
-            "x":(at[0] / BW * 1000.0).round() / 1000.0,
-            "y":(at[1] / BW * 1000.0).round() / 1000.0});
-        if !title.is_empty() {
-            add["text"] = json!(format!("{title} {number}"));
-        }
-        ops.push(add);
-        ops.push(json!({"op":"fit_frame","id":name,"members":members}));
-        number += 1;
-    }
-    let first: Vec<String> = k[..cuts[1]].iter().map(|&i| quoted(i)).collect();
-    ops.push(json!({"op":"fit_frame","id":boxes[f].id,"members":first}));
-    Some(Value::Array(ops))
-}
-
-fn centre_on(r: &Rect, axis: usize) -> f64 {
-    (r[axis] + r[axis + 2]) / 2.0
-}
-
 /// `frame_size` and `group_gap`.
 fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
     let up: Vec<Option<usize>> = (0..boxes.len()).map(|i| parent(boxes, i)).collect();
@@ -857,17 +762,10 @@ fn frames(boxes: &[Bx], out: &mut Vec<Value>) {
                 "{} shapes in one frame: split it into frames of about 4 to {MAX_IN_FRAME}",
                 k.len()
             );
-            // one list of ops for wb_edit each: cut into columns, or into rows
-            let ops: Vec<Value> = [0, 1]
-                .iter()
-                .filter_map(|&axis| split(boxes, *f, k, axis))
-                .collect();
-            let by_hand = if ops.is_empty() {
-                ": add_shape a second frame, then fit_frame each to its own members"
-            } else {
-                ""
-            };
-            out.push(op_advice("frame_size", &boxes[*f].id, why, ops, by_hand));
+            // one op: it cuts the frame along its fewest arrows
+            let ops: Vec<Value> =
+                vec![json!([{"op":"split_frame","id":boxes[*f].id,"by":"arrows"}])];
+            out.push(op_advice("frame_size", &boxes[*f].id, why, ops, ""));
         }
     }
     // a frame far bigger than what it holds reads as empty space
@@ -1315,6 +1213,126 @@ fn inbound<'a>(nodes: &HashMap<&str, &Bx>, lines: &'a [Arrow], main: usize) -> H
         })
         .map(|a| a.name.as_str())
         .collect()
+}
+
+/// `flow` again, on the layout (A-270 r8 135): frames packed in a grid that the arrows between
+/// them do not follow, and a route that runs out to the page edge and back.
+fn flow_layout(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
+    let nodes = by_node(boxes);
+    let up: Vec<Option<usize>> = (0..boxes.len()).map(|i| parent(boxes, i)).collect();
+    let mut frame_of: HashMap<&str, usize> = HashMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        if let (Some(f), false) = (up[i], b.node.is_empty()) {
+            frame_of.insert(b.node, f);
+        }
+    }
+    let mut frames: Vec<usize> = up.iter().flatten().copied().collect();
+    frames.sort_unstable();
+    frames.dedup();
+    if frames.len() >= 4 {
+        let mid: Vec<P> = frames.iter().map(|&f| centre(&boxes[f].r)).collect();
+        // rows and columns: centres more than half a frame apart are in different ones
+        let lanes = |axis: usize| {
+            let mut v: Vec<(f64, f64)> = frames
+                .iter()
+                .map(|&f| {
+                    let r = &boxes[f].r;
+                    ((r[axis] + r[axis + 2]) / 2.0, r[axis + 2] - r[axis])
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut n = 1;
+            for w in v.windows(2) {
+                if w[1].0 - w[0].0 > w[0].1.min(w[1].1) / 2.0 {
+                    n += 1;
+                }
+            }
+            n
+        };
+        let mut count = [0usize; 4];
+        for a in lines {
+            let (Some(x), Some(y)) = (a.ends[0], a.ends[1]) else {
+                continue;
+            };
+            let (Some(&fa), Some(&fb)) = (frame_of.get(x.n.as_str()), frame_of.get(y.n.as_str()))
+            else {
+                continue;
+            };
+            if fa == fb {
+                continue;
+            }
+            let (from, to) = (centre(&boxes[fa].r), centre(&boxes[fb].r));
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let way = if dx.abs() >= dy.abs() {
+                usize::from(dx < 0.0)
+            } else {
+                2 + usize::from(dy < 0.0)
+            };
+            count[way] += 1;
+        }
+        let between: usize = count.iter().sum();
+        let main = count.iter().copied().max().unwrap_or(0);
+        if mid.len() == frames.len()
+            && lanes(0) >= 2
+            && lanes(1) >= 2
+            && between >= 4
+            && main * 10 < between * 6
+        {
+            out.push(advice(
+                "flow",
+                &boxes[frames[0]].id,
+                format!(
+                    "{} frames are packed in a grid and only {main} of {between} arrows between them run one way: lay the frames in one direction by arrow rank, sources first (wb_diagram direction, group_frames true), so the arrows between them run along it",
+                    frames.len()
+                ),
+            ));
+        }
+    }
+    // a route that goes out to the page edge and back, while neither of its shapes is near it
+    let edge = 0.02 * BW;
+    let page = [
+        crate::edit::PAGE_X.0 * BW,
+        crate::edit::PAGE_Y.0 * BW,
+        crate::edit::PAGE_X.1 * BW,
+        crate::edit::PAGE_Y.1 * BW,
+    ];
+    for a in lines {
+        let near = |r: &Rect| {
+            [
+                r[0] - page[0] < 5.0 * edge,
+                r[1] - page[1] < 5.0 * edge,
+                page[2] - r[2] < 5.0 * edge,
+                page[3] - r[3] < 5.0 * edge,
+            ]
+        };
+        let ends: Vec<Rect> = a
+            .ends
+            .iter()
+            .flatten()
+            .filter_map(|e| nodes.get(e.n.as_str()).map(|b| b.r))
+            .collect();
+        if ends.len() != 2 || a.route.len() < 3 {
+            continue;
+        }
+        let (n0, n1) = (near(&ends[0]), near(&ends[1]));
+        let hit = a.route.iter().any(|p| {
+            [
+                p.0 - page[0] < edge && !n0[0] && !n1[0],
+                p.1 - page[1] < edge && !n0[1] && !n1[1],
+                page[2] - p.0 < edge && !n0[2] && !n1[2],
+                page[3] - p.1 < edge && !n0[3] && !n1[3],
+            ]
+            .contains(&true)
+        });
+        if hit {
+            out.push(advice(
+                "flow",
+                &a.name,
+                "it loops out to the page edge and back: move its shapes so the two face each other, or repoint an end to the side that faces the other"
+                    .to_string(),
+            ));
+        }
+    }
 }
 
 /// `flow`: arrows that point against the way most of them point.
