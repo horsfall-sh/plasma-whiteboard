@@ -1751,7 +1751,14 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
         let w: Vec<Value> = kept[1..]
             .iter()
-            .map(|&(x, y)| json!([r(x), r(y)]))
+            .map(|&(x, y)| {
+                // a detour never leaves the page: both ends of a run share the coordinate, so a
+                // clamped run stays straight (A-270 r8 135)
+                let (px, py) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
+                let x = x.clamp(px.0 + 0.002, px.1 - 0.002);
+                let y = y.clamp(py.0 + 0.002, py.1 - 0.002);
+                json!([r(x), r(y)])
+            })
             .collect();
         if w.is_empty() {
             if let Some(sh) = frames[*i]["sh"].as_object_mut() {
