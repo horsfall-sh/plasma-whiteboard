@@ -69,6 +69,9 @@ struct Narrow<'a> {
     lint_only: bool,
     kinds: Option<Vec<&'a str>>,
     ids: Option<Vec<&'a str>>,
+    /// where in the fault list to start, and how many to give (A-270 r8 131)
+    lint_from: usize,
+    lint_max: usize,
 }
 
 impl<'a> Narrow<'a> {
@@ -85,11 +88,31 @@ impl<'a> Narrow<'a> {
             None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or("lint_only: true or false")?,
         };
+        let num = |key: &str, default: usize| match args.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => v
+                .as_u64()
+                .map(|n| n as usize)
+                .ok_or("lint_from and lint_max: whole numbers"),
+        };
         Ok(Narrow {
             lint_only,
             kinds: list("kinds")?,
             ids: list("ids")?,
+            lint_from: num("lint_from", 0)?,
+            lint_max: num("lint_max", 50)?.clamp(1, 500),
         })
+    }
+
+    /// The fault list the read carries: with `kinds` or `ids` it is the faults of those kinds or
+    /// items only, and `lint_from` pages through it.
+    fn lint(&self, room: &crate::room::Room) -> Value {
+        room.lint_paged(
+            self.kinds.as_deref(),
+            self.ids.as_deref(),
+            self.lint_from,
+            self.lint_max,
+        )
     }
 
     fn apply(&self, mut read: Value) -> Value {
@@ -115,9 +138,9 @@ impl<'a> Narrow<'a> {
 fn tools() -> Value {
     json!({"tools":[{
         "name":"wb_read",
-        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow (a label cut or out of its box), label_overflow (one word is wider than its room: kept whole, so it runs over; shorten it or widen the shape), label_overlap (an arrow label still on a shape, frame border, line or another label), arrow_crosses_shape, arrow_through_frame, collinear_overlap (two arrows' strokes lie on each other for `shared` px), jog (an elbow that could be straight), facing_heads (two arrowheads point at each other across a gap smaller than both heads), junction (two arrows' runs read as one path), parallel_segments (arrows side by side, too close), short_final_run and end_at_corner (an arrowhead has less straight run behind it than its own length, or lands within a head length of a corner), border_hug (a route runs along a shape's outline, its own end shapes included), shallow_entry (last run meets the border under 30 degrees), near_level (a straight run, or a 2-6 px elbow step, off level or plumb; line the ends up), text_invisible (a label or free text under 1.5:1 contrast), label_detached (a label is over a label height from its own line, or nearer another arrow), frame_title_covered (a shape or arrow over a frame's title), label_clip (a label box is over a shape outline or an arrow's stroke), label_ambiguous (another arrow runs within a label's height of it), shared_anchor (two arrows on one attachment point), crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless the board has set_board lint_page_lines true), and pair_lints_capped (a note: only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice: bends (needless turns), detour (route far longer than straight), frame_size (too many shapes in a frame), flow (arrow against the main direction), crossing_angle (shallow crossing). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items). LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
+        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow (a label cut or out of its box), label_overflow (one word is wider than its room: kept whole, so it runs over; shorten it or widen the shape), label_overlap (an arrow label still on a shape, frame border, line or another label), arrow_crosses_shape, arrow_through_frame, collinear_overlap (two arrows' strokes lie on each other for `shared` px), jog (an elbow that could be straight), facing_heads (two arrowheads point at each other across a gap smaller than both heads), junction (two arrows' runs read as one path), parallel_segments (arrows side by side, too close), short_final_run and end_at_corner (an arrowhead has less straight run behind it than its own length, or lands within a head length of a corner), border_hug (a route runs along a shape's outline, its own end shapes included), shallow_entry (last run meets the border under 30 degrees), near_level (a straight run, or a 2-6 px elbow step, off level or plumb; line the ends up), text_invisible (a label or free text under 1.5:1 contrast), label_detached (a label is over a label height from its own line, or nearer another arrow), frame_title_covered (a shape or arrow over a frame's title), label_clip (a label box is over a shape outline or an arrow's stroke), label_ambiguous (another arrow runs within a label's height of it), shared_anchor (two arrows on one attachment point), crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless the board has set_board lint_page_lines true), and pair_lints_capped (a note: only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice: bends (needless turns), detour (route far longer than straight), frame_size (too many shapes in a frame), flow (arrow against the main direction), crossing_angle (shallow crossing). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items and faults). `lint` holds 50 faults, those with an op first; lint_total counts them, lint_truncated is true when some are left out, lint_from (lint_max, 1 to 500) pages on from lint_next. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
         "inputSchema":{"type":"object","properties":{
-            "lint_only":{"type":"boolean"},
+            "lint_only":{"type":"boolean"},"lint_from":{"type":"integer"},"lint_max":{"type":"integer"},
             "kinds":{"type":"array","items":{"type":"string"}},
             "ids":{"type":"array","items":{"type":"string"}}
         }}
@@ -219,7 +242,22 @@ pub async fn answer(
                     Err(why) => return Some(text(id, why, true)),
                 };
                 return Some(match room.agent_read(secret) {
-                    Some(v) => text(id, &narrow.apply(v).to_string(), false),
+                    Some(v) => {
+                        let mut v = narrow.apply(v);
+                        // the fault list is its own filter when it is the whole read
+                        let wide = narrow.lint_only
+                            || narrow.kinds.is_some()
+                            || narrow.ids.is_some()
+                            || narrow.lint_from > 0;
+                        if wide {
+                            if let (Some(o), Some(l)) =
+                                (v.as_object_mut(), narrow.lint(&room).as_object())
+                            {
+                                o.extend(l.clone());
+                            }
+                        }
+                        text(id, &v.to_string(), false)
+                    }
                     None => text(id, NOPE, true),
                 });
             }

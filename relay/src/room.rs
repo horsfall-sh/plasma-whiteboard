@@ -1319,6 +1319,38 @@ impl Room {
         crate::lint::printed(&items, 50, self.lint_page_lines.load(Ordering::Relaxed))
     }
 
+    /// The fault list with its page marks, `{lint, lint_total, lint_truncated, lint_next}`: the
+    /// first 50 (entries with a printed op first), or the page `from`/`max` of the faults that
+    /// match `kinds` and `ids`. `lint_truncated` is true whenever faults are left out.
+    pub fn lint_paged(
+        &self,
+        kinds: Option<&[&str]>,
+        ids: Option<&[&str]>,
+        from: usize,
+        max: usize,
+    ) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = {
+            let st = self.st.lock().unwrap();
+            st.strokes
+                .iter()
+                .filter(|s| s.state == LIVE)
+                .filter_map(|s| serde_json::from_str(&s.json).ok())
+                .take(AGENT_READ_MAX)
+                .collect()
+        };
+        let lp = self.lint_page_lines.load(Ordering::Relaxed);
+        let (page, total, next) = crate::lint::printed_page(&items, lp, kinds, ids, from, max);
+        let mut out = serde_json::json!({
+            "lint": page,
+            "lint_total": total,
+            "lint_truncated": next.is_some(),
+        });
+        if let Some(n) = next {
+            out["lint_next"] = serde_json::json!(n);
+        }
+        out
+    }
+
     /// Why new diagram names cannot be used: an edge name that a shape or item already has, or
     /// a node name that an arrow already goes by. A name must point at one thing.
     pub fn name_clash(
@@ -1430,7 +1462,7 @@ impl Room {
                 v["label_box"] = json!(b);
             }
         }
-        Some(json!({
+        let mut read = json!({
             "items": items.into_iter().take(AGENT_READ_MAX).map(|(_, _, v)| v).collect::<Vec<_>>(),
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
@@ -1441,8 +1473,14 @@ impl Room {
                 "page": {"x": [crate::edit::PAGE_X.0, crate::edit::PAGE_X.1],
                          "y": [crate::edit::PAGE_Y.0, crate::edit::PAGE_Y.1]},
             },
-            "lint": self.lint_board(),
-        }))
+        });
+        if let (Some(o), Some(l)) = (
+            read.as_object_mut(),
+            self.lint_paged(None, None, 0, 50).as_object(),
+        ) {
+            o.extend(l.clone());
+        }
+        Some(read)
     }
 
     /// A-248: draw `frames` (`s` items) as this agent's own layer, in one atomic batch. The agent
@@ -1571,8 +1609,14 @@ impl Room {
             .flat_map(|k| said[*k].as_array().cloned().unwrap_or_default())
             .filter_map(|v| v.as_str().map(String::from))
             .collect();
-        let board_lint = self.lint_board();
-        said["lint"] = serde_json::Value::Array(board_lint.clone());
+        let paged = self.lint_paged(None, None, 0, 50);
+        let board_lint: Vec<serde_json::Value> =
+            paged["lint"].as_array().cloned().unwrap_or_default();
+        for k in ["lint", "lint_total", "lint_truncated", "lint_next"] {
+            if let Some(v) = paged.get(k) {
+                said[k] = v.clone();
+            }
+        }
         // how many arrows cross each other now (not always a fault, but worth knowing)
         if let Some(n) = board_lint
             .iter()

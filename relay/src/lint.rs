@@ -239,6 +239,42 @@ pub fn printed(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     out
 }
 
+/// One page of the fault list (A-270 r8 131): every fault is reachable. `kinds` and `ids` keep
+/// only those faults; entries that carry a printed op come first; `from` and `max` cut the page.
+/// Gives `(entries, total, next)`: `total` counts the faults after the filter, `next` is the
+/// `from` of the next page, or `None` when the page reaches the end.
+pub fn printed_page(
+    items: &[Value],
+    page_lines: bool,
+    kinds: Option<&[&str]>,
+    ids: Option<&[&str]>,
+    from: usize,
+    max: usize,
+) -> (Vec<Value>, usize, Option<usize>) {
+    let mut all = lint_with(items, usize::MAX, page_lines);
+    all.retain(|f| {
+        kinds.is_none_or(|k| f["lint"].as_str().is_some_and(|l| k.contains(&l)))
+            && ids.is_none_or(|want| {
+                let has = |v: &Value| v.as_str().is_some_and(|s| want.contains(&s));
+                has(&f["id"]) || f["ids"].as_array().is_some_and(|a| a.iter().any(has))
+            })
+    });
+    let with_op = |f: &Value| f["fix"].as_str().is_some_and(|x| x.contains("{\"op\""));
+    // the crossings summary first, then the faults with an op, then the rest
+    all.sort_by_key(|f| match (f["lint"] == "crossings", with_op(f)) {
+        (true, _) => 0,
+        (_, true) => 1,
+        _ => 2,
+    });
+    let first = all;
+    let total = first.len();
+    let start = from.min(total);
+    let end = start.saturating_add(max).min(total);
+    let mut page: Vec<Value> = first[start..end].to_vec();
+    try_ops(&mut page, &mut Trial::new(items, page_lines));
+    (page, total, (end < total).then_some(end))
+}
+
 /// The fault lines that carry an op, in the order printed: each op is tried on the board the
 /// ones before it leave. A `jog` prints its own ops; `crossings` gets one end of one of its worst
 /// arrows moved to another side, or says why each try was refused.
