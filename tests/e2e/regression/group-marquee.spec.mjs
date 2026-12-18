@@ -29,6 +29,7 @@ try {
   await p.click('#undo'); await sleep(400);
   const back = await ink(250, 200, 850, 400);
   ok('undo puts the group back', back > n0 / 2, `ink=${back}`);
+  await drag([260, 210], [820, 390]);   // undo drops the selection: marquee both again
   await p.keyboard.press('Delete'); await sleep(450);
   const gone = await ink(250, 200, 850, 650);
   ok('Delete removes the whole selection', gone === 0, `ink=${gone}`);
