@@ -706,13 +706,13 @@ fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
         .collect();
     let mut arrows = std::collections::HashSet::new();
     let start = counted(&items);
+    let (mut was, mut was_crossings) = start.clone();
     let mut done: Vec<String> = Vec::new();
     for (f, op) in &offered {
         if op["op"] == "repoint" {
             let id = op["id"].to_string();
             assert!(arrows.insert(id), "{name}: {f}: a second fix for one arrow");
         }
-        let (was, was_crossings) = counted(&items);
         items = edited(&items, std::slice::from_ref(op));
         let (now, crossings) = counted(&items);
         done.push(format!("{}:{}", f["lint"], f["id"]));
@@ -725,19 +725,20 @@ fn fix_round(name: &str, mut items: Vec<Value>) -> (Vec<Value>, usize) {
         }
         let (all, before): (usize, usize) = (now.values().sum(), was.values().sum());
         assert!(all <= before, "{name}: {f} raises the faults");
+        was = now;
+        was_crossings = crossings;
     }
     let left = read_faults(&items);
     for (f, _) in &offered {
         assert!(!left.contains(f), "{name}: {f} came back");
     }
-    let end = counted(&items);
     let _ = writeln!(
         std::io::stderr(),
         "FIXES {name}: faults {} -> {}, crossings {} -> {}, pasted {}",
         start.0.values().sum::<usize>(),
-        end.0.values().sum::<usize>(),
+        was.values().sum::<usize>(),
         start.1,
-        end.1,
+        was_crossings,
         offered.len()
     );
     (items, offered.len())
@@ -830,31 +831,37 @@ fn golden_every_printed_repoint_is_soft() {
 
 /// A-270 round 9 item 151: on the dense boards every printed entry has a fix line, and none
 /// says "above" unless an op is printed above it on its page.
-#[test]
-fn golden_dense_entries_have_a_fix_and_no_empty_gate() {
-    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
-        let l = diagram::layout(&dense(placed), "d", true).expect(what);
-        let mut memo = std::collections::HashMap::new();
-        let mut from = 0;
-        loop {
-            let (page, _, next) =
-                lint::printed_page(&l.frames, true, None, None, from, 60, &mut memo);
-            let mut seen_op = false;
-            for f in &page {
-                let fix = f["fix"].as_str().unwrap_or_default();
-                assert!(!fix.trim().is_empty(), "{what}: no fix line: {f}");
-                assert!(
-                    seen_op || !fix.contains("above"),
-                    "{what}: gate with no op above: {f}"
-                );
-                seen_op |= fix.contains("{\"op\"");
-            }
-            match next {
-                Some(n) => from = n,
-                None => break,
-            }
+fn check_dense_entries(what: &str, placed: bool) {
+    let l = dense_laid(placed);
+    let mut memo = std::collections::HashMap::new();
+    let mut from = 0;
+    loop {
+        let (page, _, next) = lint::printed_page(&l.frames, true, None, None, from, 60, &mut memo);
+        let mut seen_op = false;
+        for f in &page {
+            let fix = f["fix"].as_str().unwrap_or_default();
+            assert!(!fix.trim().is_empty(), "{what}: no fix line: {f}");
+            assert!(
+                seen_op || !fix.contains("above"),
+                "{what}: gate with no op above: {f}"
+            );
+            seen_op |= fix.contains("{\"op\"");
+        }
+        match next {
+            Some(n) => from = n,
+            None => break,
         }
     }
+}
+
+#[test]
+fn golden_dense_auto_entries_have_a_fix_and_no_empty_gate() {
+    check_dense_entries("dense-auto-80", false);
+}
+
+#[test]
+fn golden_dense_placed_entries_have_a_fix_and_no_empty_gate() {
+    check_dense_entries("dense-placed-80", true);
 }
 
 /// A seeded generator, so the dense board is the same on every build.
@@ -910,6 +917,18 @@ fn dense(placed: bool) -> Value {
         }
     }
     json!({"nodes":nodes,"edges":edges,"group_frames":true})
+}
+
+/// Cached dense layouts so the split dense tests run `diagram::layout` once per board.
+fn dense_laid(placed: bool) -> &'static diagram::Laid {
+    static AUTO: std::sync::OnceLock<diagram::Laid> = std::sync::OnceLock::new();
+    static PLACED: std::sync::OnceLock<diagram::Laid> = std::sync::OnceLock::new();
+    let (cell, what) = if placed {
+        (&PLACED, "dense-placed-80")
+    } else {
+        (&AUTO, "dense-auto-80")
+    };
+    cell.get_or_init(|| diagram::layout(&dense(placed), "d", true).expect(what))
 }
 
 /// (arrows between two frames, of them those whose target frame lies to the right of the source
@@ -976,9 +995,8 @@ fn flow_numbers(items: &[Value]) -> (usize, usize, usize) {
 }
 
 /// Written past the test harness's capture, so a passing build's log carries the numbers.
-fn report_dense(what: &str, items: &[Value]) {
+fn report_dense(what: &str, items: &[Value], q: &Value) {
     use std::io::Write;
-    let q = lint::quality(items, true);
     let n = |k: &str| q["counts"][k].as_u64().unwrap_or(0);
     let _ = writeln!(
         std::io::stderr(),
@@ -989,7 +1007,7 @@ fn report_dense(what: &str, items: &[Value]) {
         n("collinear_overlap")
     );
     // the first runs along an outline, with what the router saw of them
-    let faults = read_faults(items);
+    let faults = lint::lint_with(items, 2000, true);
     let (between, right, out) = flow_numbers(items);
     let _ = writeln!(
         std::io::stderr(),
@@ -1002,11 +1020,6 @@ fn report_dense(what: &str, items: &[Value]) {
             along * 100 / total.max(1)
         );
     }
-    let _ = writeln!(
-        std::io::stderr(),
-        "DENSE {what} offered ops: {}",
-        faults.iter().filter_map(printed_op).count()
-    );
     for f in faults.iter().filter(|f| f["lint"] == "crossings") {
         let fix = f["fix"].as_str().unwrap_or_default();
         let _ = writeln!(std::io::stderr(), "DENSE {what} crossings fix: {fix}");
@@ -1037,181 +1050,167 @@ fn report_dense(what: &str, items: &[Value]) {
     }
 }
 
-/// Fix-list 114: how many arrows each printed repoint re-routes when pasted alone, against how
-/// many touch the two shapes of the arrow it names.
-fn blast_radius(what: &str, items: &[Value]) {
+/// A-270 fix-list 15 and 16: how good a dense board comes out, measured on every build. The
+/// auto layout holds A-270 115 and 112's ceilings; the other numbers are only reported. Each
+/// layout is measured as drawn: a reroute of every arrow takes minutes on a board this size
+/// and barely moves the crossing count.
+fn check_dense_quality(what: &str, placed: bool) {
     use std::io::Write;
-    let lines: Vec<&Value> = items.iter().filter(|v| v["sh"]["k"] == "line").collect();
-    for op in read_faults(items).iter().filter_map(printed_op) {
-        let Some(l) = lines
+    let t = std::time::Instant::now();
+    let l = dense_laid(placed);
+    let count = |k: &str| l.frames.iter().filter(|f| f["sh"]["k"] == k).count();
+    assert_eq!(
+        (count("rect"), count("frame"), count("line")),
+        (DENSE_SHAPES, DENSE_GROUPS, DENSE_ARROWS),
+        "{what}: {:?}",
+        l.notes
+    );
+    let q = lint::quality(&l.frames, true);
+    report_dense(what, &l.frames, &q);
+    // A-270 r9 ratchet, at the measured forward-right share (dense-auto-80 11 of 33, dense-placed-80
+    // 13 of 33 as drawn); raise it when the layout follows the arrow rank
+    let (total, along, way) = crate::readability::flow_forward_of(&l.frames).expect(what);
+    let floor = if placed { 39 } else { 33 };
+    assert!(
+        way == 0 && along * 100 >= total * floor,
+        "{what}: forward {along} of {total} way {way}, floor {floor}%"
+    );
+    if placed {
+        let all = lint::lint_with(&l.frames, usize::MAX, true);
+        let x = all
             .iter()
-            .find(|l| op["op"] == "repoint" && (l["sh"]["rf"] == op["id"] || l["id"] == op["id"]))
-        else {
-            continue;
-        };
-        let ends = [&l["sh"]["a"]["n"], &l["sh"]["b"]["n"]];
-        let touching = lines
-            .iter()
-            .filter(|o| ends.contains(&&o["sh"]["a"]["n"]) || ends.contains(&&o["sh"]["b"]["n"]))
-            .count();
-        let after = edited(items, std::slice::from_ref(&op));
-        let changed = lines
-            .iter()
-            .filter(|o| {
-                !after
-                    .iter()
-                    .any(|v| v["id"] == o["id"] && v["pts"] == o["pts"])
-            })
-            .count();
-        let _ = writeln!(
-            std::io::stderr(),
-            "DENSE {what} repoint: changed={changed} touching={touching}"
-        );
+            .find(|f| f["lint"] == "crossings")
+            .expect("crossings");
+        let _ = writeln!(std::io::stderr(), "DENSE {what}: crossings fault {x}");
+        let fix = x["fix"].as_str().unwrap_or_default();
+        assert!(fix.contains("mostly positional"), "{x}");
+    } else {
+        assert_eq!(q["counts"]["arrow_through_frame"].as_u64().unwrap_or(0), 0);
+        assert!(q["crossings"].as_u64().is_some_and(|n| n <= 483), "{q}");
+        assert_eq!(flow_numbers(&l.frames).2, 0, "arrows leave the board");
     }
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what}: took {:?}, notes {:?}",
+        t.elapsed(),
+        l.notes
+    );
 }
 
-/// A-270 fix-list 15 and 16: how good a dense board comes out, measured on every build. The
-/// auto layout holds A-270 115 and 112's ceilings;
-/// the other numbers are only reported. Each layout is measured as drawn: a reroute of
-/// every arrow takes minutes on a board this size and barely moves the crossing count.
-#[test]
-fn golden_dense_board_quality_is_reported() {
+fn check_dense_fix_round(what: &str, placed: bool) {
     use std::io::Write;
-    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
-        let t = std::time::Instant::now();
-        let l = diagram::layout(&dense(placed), "d", true).expect(what);
-        let count = |k: &str| l.frames.iter().filter(|f| f["sh"]["k"] == k).count();
-        assert_eq!(
-            (count("rect"), count("frame"), count("line")),
-            (DENSE_SHAPES, DENSE_GROUPS, DENSE_ARROWS),
-            "{what}: {:?}",
-            l.notes
-        );
-        report_dense(what, &l.frames);
-        // A-270 r9 ratchet, at the measured forward-right share (dense-auto-80 11 of 33, dense-placed-80
-        // 13 of 33 as drawn); raise it when the layout follows the arrow rank
-        let (total, along, way) = crate::readability::flow_forward_of(&l.frames).expect(what);
-        let floor = if placed { 39 } else { 33 };
-        assert!(
-            way == 0 && along * 100 >= total * floor,
-            "{what}: forward {along} of {total} way {way}, floor {floor}%"
-        );
-        if placed {
-            let all = lint::lint_with(&l.frames, usize::MAX, true);
-            let x = all
-                .iter()
-                .find(|f| f["lint"] == "crossings")
-                .expect("crossings");
-            let _ = writeln!(std::io::stderr(), "DENSE {what}: crossings fault {x}");
-            let fix = x["fix"].as_str().unwrap_or_default();
-            assert!(fix.contains("mostly positional"), "{x}");
-        }
-        if !placed {
-            let q = lint::quality(&l.frames, true);
-            assert_eq!(q["counts"]["arrow_through_frame"].as_u64().unwrap_or(0), 0);
-            assert!(q["crossings"].as_u64().is_some_and(|n| n <= 483), "{q}");
-            assert_eq!(flow_numbers(&l.frames).2, 0, "arrows leave the board");
-        }
-        let _ = writeln!(
-            std::io::stderr(),
-            "DENSE {what}: took {:?}, notes {:?}",
-            t.elapsed(),
-            l.notes
-        );
-        let mut items = l.frames.clone();
-        if placed {
-            items = edited(&items, &[json!({"op":"reroute","all":true})]);
-            report_dense(&format!("{what} rerouted"), &items);
-            blast_radius(what, &items);
-        }
-        for round in 1..=1 {
-            let t = std::time::Instant::now();
-            items = fix_round(what, items).0;
-            report_dense(&format!("{what} fix round {round}"), &items);
-            let _ = writeln!(
-                std::io::stderr(),
-                "DENSE {what}: round took {:?}",
-                t.elapsed()
-            );
-        }
-    }
+    let l = dense_laid(placed);
+    let t = std::time::Instant::now();
+    let _ = fix_round(what, l.frames.clone());
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what}: round took {:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn golden_dense_auto_quality_is_reported() {
+    check_dense_quality("dense-auto-80", false);
+}
+
+#[test]
+fn golden_dense_placed_quality_is_reported() {
+    check_dense_quality("dense-placed-80", true);
+}
+
+#[test]
+fn golden_dense_auto_fix_round() {
+    check_dense_fix_round("dense-auto-80", false);
+}
+
+#[test]
+fn golden_dense_placed_fix_round() {
+    check_dense_fix_round("dense-placed-80", true);
 }
 
 /// A-270 r8 131, 136, 139: on both dense boards every counted fault can be paged to with its
 /// fix, `kinds` filters the list, a cut page says it is cut, no frame is named by a one-letter
 /// word, and a label fault always carries an op or says why it has none.
-#[test]
-fn golden_dense_faults_are_all_reachable_and_named() {
-    for (what, placed) in [("dense-auto-80", false), ("dense-placed-80", true)] {
-        let l = diagram::layout(&dense(placed), "d", true).expect(what);
-        for f in l.frames.iter().filter(|f| f["sh"]["k"] == "frame") {
-            let t = f["text"].as_str().unwrap_or_default();
-            let first = t.split_whitespace().next().unwrap_or_default();
-            assert!(
-                first.chars().count() > 1 || t.is_empty(),
-                "{what}: title {t:?}"
-            );
+fn check_dense_faults_reachable(what: &str, placed: bool) {
+    let l = dense_laid(placed);
+    for f in l.frames.iter().filter(|f| f["sh"]["k"] == "frame") {
+        let t = f["text"].as_str().unwrap_or_default();
+        let first = t.split_whitespace().next().unwrap_or_default();
+        assert!(
+            first.chars().count() > 1 || t.is_empty(),
+            "{what}: title {t:?}"
+        );
+    }
+    let q = lint::quality(&l.frames, true);
+    let mut memo = std::collections::HashMap::new();
+    for (kind, n) in q["counts"].as_object().into_iter().flatten() {
+        let n = n.as_u64().unwrap_or(0) as usize;
+        if n == 0 || kind == "crossings" {
+            continue;
         }
-        let q = lint::quality(&l.frames, true);
-        let mut memo = std::collections::HashMap::new();
-        for (kind, n) in q["counts"].as_object().into_iter().flatten() {
-            let n = n.as_u64().unwrap_or(0) as usize;
-            if n == 0 || kind == "crossings" {
-                continue;
-            }
-            let (page, total, next) = lint::printed_page(
+        let (page, total, next) = lint::printed_page(
+            &l.frames,
+            true,
+            Some(&[kind.as_str()]),
+            None,
+            0,
+            3,
+            &mut memo,
+        );
+        assert_eq!(total, n, "{what}: kinds:[{kind}] total vs quality count");
+        assert!(
+            page.iter().all(|f| f["lint"] == kind.as_str()),
+            "{what} {kind}"
+        );
+        assert_eq!(
+            next.is_some(),
+            total > 3,
+            "{what} {kind}: cut page must have a cursor"
+        );
+        // page to the end: every fault is read
+        let mut seen = page.len();
+        let mut at = next;
+        while let Some(from) = at {
+            let (pg, _, nx) = lint::printed_page(
                 &l.frames,
                 true,
                 Some(&[kind.as_str()]),
                 None,
-                0,
-                3,
+                from,
+                25,
                 &mut memo,
             );
-            assert_eq!(total, n, "{what}: kinds:[{kind}] total vs quality count");
-            assert!(
-                page.iter().all(|f| f["lint"] == kind.as_str()),
-                "{what} {kind}"
-            );
-            assert_eq!(
-                next.is_some(),
-                total > 3,
-                "{what} {kind}: cut page must have a cursor"
-            );
-            // page to the end: every fault is read
-            let mut seen = page.len();
-            let mut at = next;
-            while let Some(from) = at {
-                let (pg, _, nx) = lint::printed_page(
-                    &l.frames,
-                    true,
-                    Some(&[kind.as_str()]),
-                    None,
-                    from,
-                    25,
-                    &mut memo,
-                );
-                seen += pg.len();
-                for f in &pg {
-                    let fix = f["fix"].as_str().unwrap_or_default();
-                    if kind.starts_with("label_") {
-                        assert!(
-                            fix.contains("{\"op\"") || fix.contains("no clear spot"),
-                            "{what}: {f}"
-                        );
-                    }
+            seen += pg.len();
+            for f in &pg {
+                let fix = f["fix"].as_str().unwrap_or_default();
+                if kind.starts_with("label_") {
+                    assert!(
+                        fix.contains("{\"op\"") || fix.contains("no clear spot"),
+                        "{what}: {f}"
+                    );
                 }
-                at = nx;
             }
-            assert_eq!(seen, n, "{what} {kind}: paging reaches every fault");
+            at = nx;
         }
-        for f in lint::lint_with(&l.frames, usize::MAX, true) {
-            if f["lint"] == "arrow_through_frame" {
-                let fr = f["frame"].as_str().unwrap_or_default();
-                assert!(fr.contains('"') || !fr.is_empty(), "{what}: {f}");
-            }
+        assert_eq!(seen, n, "{what} {kind}: paging reaches every fault");
+    }
+    for f in lint::lint_with(&l.frames, usize::MAX, true) {
+        if f["lint"] == "arrow_through_frame" {
+            let fr = f["frame"].as_str().unwrap_or_default();
+            assert!(fr.contains('"') || !fr.is_empty(), "{what}: {f}");
         }
     }
+}
+
+#[test]
+fn golden_dense_auto_faults_are_all_reachable_and_named() {
+    check_dense_faults_reachable("dense-auto-80", false);
+}
+
+#[test]
+fn golden_dense_placed_faults_are_all_reachable_and_named() {
+    check_dense_faults_reachable("dense-placed-80", true);
 }
 
 /// A-270 r8 140: the same geometry gives the same fix text on every read, whether or not the
