@@ -1356,6 +1356,31 @@ impl Input {
     }
 
     /// A window `keydown`, after [`key`] read it.
+    /// A-292: an arrow key with a selection moves it a little (a bigger step with Shift), as one
+    /// edit with the arrows on its boxes. `false`: nothing is selected, so the key is not taken.
+    pub fn nudge(&mut self, h: &mut impl Host, dx: f64, dy: f64, big: bool) -> bool {
+        let old = self.sel_items(h);
+        if old.is_empty() || viewer(&h.pen()) {
+            return false;
+        }
+        if self.gest.is_some() || self.editor.is_some() {
+            return true;
+        }
+        let step = if big { 40.0 } else { 5.0 } * Self::per_px(h);
+        let new: Vec<Item> = old
+            .iter()
+            .map(|s| Item {
+                id: h.new_id(),
+                q: None,
+                ..shifted_item(s, dx * step, dy * step)
+            })
+            .collect();
+        self.node_pick = None;
+        self.replace_sel(h, old, new);
+        self.show_sel(h, Overlay::default());
+        true
+    }
+
     pub fn key(&mut self, h: &mut impl Host, k: Key) {
         match k {
             Key::Undo => self.undo(h),
@@ -3538,6 +3563,32 @@ impl Input {
             return;
         }
         let Some(hit) = Self::pick(h, x, y) else {
+            // A-292: a press on blank paper inside a many-item selection takes the whole
+            // selection along, so a group can be moved by the gap between its items
+            let inside = self.sel.len() > 1
+                && !e.shift
+                && self
+                    .sel_rect(h)
+                    .is_some_and(|[a, b, c, d]| x >= a && x <= c && y >= b && y <= d);
+            if inside {
+                let corner = self.sel_corner(h);
+                let slop = if e.kind == Kind::Mouse {
+                    0.0
+                } else {
+                    TAP_SLOP_PX * Self::per_px(h)
+                };
+                self.last_click = None;
+                self.gest = Some(Gest::MoveSel {
+                    pointer,
+                    sx: x,
+                    sy: y,
+                    dx: 0.0,
+                    dy: 0.0,
+                    corner,
+                    slop,
+                });
+                return self.show_sel(h, Overlay::default());
+            }
             let base = if e.shift { self.sel.clone() } else { vec![] };
             if !e.shift {
                 self.sel.clear();
@@ -4385,7 +4436,9 @@ pub enum Key {
     ClosePanel,
     ZoomStep(f64),
     ZoomHome,
-    PageStep(f64, f64),
+    /// An arrow key: `(dx, dy)` is the direction; the bool is Shift. It nudges a selection, and
+    /// with none it steps the page.
+    Arrow(f64, f64, bool),
     Space,
     /// Delete or Backspace: remove the selection.
     Delete,
@@ -4449,10 +4502,10 @@ pub fn key(key: &str, ctrl: bool, meta: bool, shift: bool, alt: bool, in_input: 
         "+" | "=" => Key::ZoomStep(1.5),
         "-" => Key::ZoomStep(1.0 / 1.5),
         "0" => Key::ZoomHome,
-        "ArrowLeft" => Key::PageStep(-1.0, 0.0),
-        "ArrowRight" => Key::PageStep(1.0, 0.0),
-        "ArrowUp" => Key::PageStep(0.0, -1.0),
-        "ArrowDown" => Key::PageStep(0.0, 1.0),
+        "ArrowLeft" => Key::Arrow(-1.0, 0.0, shift),
+        "ArrowRight" => Key::Arrow(1.0, 0.0, shift),
+        "ArrowUp" => Key::Arrow(0.0, -1.0, shift),
+        "ArrowDown" => Key::Arrow(0.0, 1.0, shift),
         " " => Key::Space,
         "Delete" | "Backspace" if !shift => Key::Delete,
         _ => Key::None,
@@ -5515,7 +5568,7 @@ mod tests {
         assert_eq!(key("0", false, false, false, false, false), Key::ZoomHome);
         assert_eq!(
             key("ArrowUp", false, false, false, false, false),
-            Key::PageStep(0.0, -1.0)
+            Key::Arrow(0.0, -1.0, false)
         );
         assert_eq!(key("0", true, false, false, false, false), Key::None);
         assert_eq!(key("0", false, false, false, false, true), Key::None);
@@ -5856,6 +5909,121 @@ mod tests {
         assert!(line_bends(&h).is_empty());
         let l = h.board.strokes.last().unwrap();
         assert!((l.pts[1] - (y + 0.1)).abs() < 1e-3, "{:?}", l.pts);
+    }
+
+    /// A-292: the three boxes and the line, all selected by a marquee.
+    fn a_selected_group(h: &mut Rec, i: &mut Input) -> (f64, f64) {
+        let (x, y) = three_boxes_and_a_line(h, i);
+        drag(h, i, (x - 0.05, y - 0.05), (x + 0.55, y + 0.2));
+        assert_eq!(i.sel.len(), 4);
+        h.now += 1000.0;
+        (x, y)
+    }
+
+    fn left_of(h: &Rec) -> f64 {
+        h.board
+            .strokes
+            .iter()
+            .filter(|s| s.sh.as_ref().is_some_and(|sh| sh.node().is_some()))
+            .map(|s| s.pts[0])
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// A-292: a mouse drag by one item moves every selected item (connector too), one undo.
+    #[test]
+    fn a_mouse_drag_by_one_item_moves_the_whole_selection_in_one_edit() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_group(&mut h, &mut i);
+        let l0 = left_of(&h);
+        let sent = h.sent.len();
+        drag(&mut h, &mut i, (x + 0.02, y + 0.02), (x + 0.12, y + 0.02));
+        assert_eq!(h.sent.len(), sent + 1, "one batch");
+        assert!((left_of(&h) - l0 - 0.1).abs() < 1e-3);
+        assert_eq!(i.sel.len(), 4);
+        i.undo(&mut h);
+        assert!((left_of(&h) - l0).abs() < 1e-3, "one undo puts it back");
+    }
+
+    /// A-292: a press on the blank paper between the items of a selection moves it too.
+    #[test]
+    fn a_drag_from_the_gap_inside_a_selection_moves_it_and_keeps_it() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_group(&mut h, &mut i);
+        let l0 = left_of(&h);
+        let (gx, gy) = (x + 0.35, y + 0.02);
+        assert!(
+            Input::pick(&mut h, gx, gy).is_none(),
+            "blank: {gx} {gy} {x} {y}"
+        );
+        drag(&mut h, &mut i, (gx, gy), (gx + 0.1, gy));
+        assert!((left_of(&h) - l0 - 0.1).abs() < 1e-3);
+        assert_eq!(i.sel.len(), 4, "still selected");
+    }
+
+    /// A-292: a finger drags the selection too, once it has travelled past the tap slop.
+    #[test]
+    fn a_touch_drag_moves_the_whole_selection() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = a_selected_group(&mut h, &mut i);
+        let l0 = left_of(&h);
+        let t = |h: &Rec, bx: f64, by: f64| Ptr {
+            kind: Kind::Touch,
+            ..at(h, bx, by)
+        };
+        let p = t(&h, x + 0.02, y + 0.02);
+        assert!(i.down(&mut h, &p));
+        for k in 1..=5 {
+            let p = t(&h, x + 0.02 + 0.02 * f64::from(k), y + 0.02);
+            i.moved(&mut h, &p, &[]);
+        }
+        let p = t(&h, x + 0.12, y + 0.02);
+        i.end(&mut h, &p, true);
+        assert!(
+            (left_of(&h) - l0 - 0.1).abs() < 1e-3,
+            "{}",
+            left_of(&h) - l0
+        );
+        assert_eq!(i.sel.len(), 4);
+    }
+
+    /// A-292: arrows nudge a selection (Shift further), as one edit and one undo, and never
+    /// change the zoom; with nothing selected they are not taken (page navigation).
+    #[test]
+    fn arrow_keys_nudge_a_selection_and_never_zoom() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        assert!(
+            !i.nudge(&mut h, 1.0, 0.0, false),
+            "nothing selected: not taken"
+        );
+        let (_x, y) = a_selected_group(&mut h, &mut i);
+        let zoom = h.view.zoom;
+        let (l0, px) = (left_of(&h), 1.0 / (h.view.bw * h.view.zoom));
+        let sent = h.sent.len();
+        assert!(i.nudge(&mut h, 1.0, 0.0, false));
+        assert_eq!(h.sent.len(), sent + 1, "one batch");
+        assert!(
+            (left_of(&h) - l0 - 5.0 * px).abs() < 2e-5,
+            "5 px, to the wire's rounding"
+        );
+        assert!(i.nudge(&mut h, 0.0, 1.0, true));
+        let line = h
+            .board
+            .strokes
+            .iter()
+            .find(|s| s.sh.as_ref().is_some_and(Shape::is_line));
+        assert!(
+            line.is_some_and(|l| l.pts[1] > y),
+            "the connector went with it"
+        );
+        assert_eq!(i.sel.len(), 4);
+        assert_eq!(h.view.zoom, zoom, "zoom untouched");
+        i.undo(&mut h);
+        i.undo(&mut h);
+        assert!((left_of(&h) - l0).abs() < 2e-5);
+        assert_eq!(
+            key("ArrowLeft", false, false, true, false, false),
+            Key::Arrow(-1.0, 0.0, true)
+        );
     }
 
     #[test]
