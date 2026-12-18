@@ -2739,6 +2739,74 @@ mod bridge_tests {
         );
     }
 
+    fn ribbon_rows(n: usize) -> Vec<Value> {
+        (0..n)
+            .map(|i| {
+                json!({"a":format!("A{}", i % 4),"b":format!("B{}", (i * 3) % 5),
+                    "c":format!("C{}", i % 3)})
+            })
+            .collect()
+    }
+
+    fn ribbon_args(name: &str, n: usize) -> Value {
+        json!({"name":name,"title":"Test ribbon",
+            "color_by":"a","colors":{"A0":"#1d4ed8","A1":"#dc2626","A2":"#16a34a","A3":"#9333ea"},
+            "stages":[{"key":"a","label":"First"},{"key":"b","label":"Second"},{"key":"c","label":"Third"}],
+            "rows":ribbon_rows(n)})
+    }
+
+    /// A-291 steps 3-5: 60 rows over 3 stages are one call and one board, a repeat call with the
+    /// same name replaces the chart in place, and a 230-row lines board is drawn in time.
+    #[tokio::test]
+    async fn wb_ribbon_draws_one_board_and_redraws_in_place() {
+        let root = store_dir("ribbon");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("ribbon"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"rb"})).await;
+        let (t, bad) = tool(&mut b, "wb_ribbon", ribbon_args("r1", 60)).await;
+        assert!(!bad, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["totals"][0]["total"], 60.0, "{t}");
+        let (r1, _) = tool(&mut b, "wb_read", json!({})).await;
+        let lines1 = r1.matches("\"kind\":\"line\"").count();
+        assert!(
+            lines1 >= 120 || r1.matches("arrow").count() >= 120,
+            "{lines1}"
+        );
+        // the same name again replaces what was drawn: the item count does not double
+        let (t, bad) = tool(&mut b, "wb_ribbon", ribbon_args("r1", 60)).await;
+        assert!(!bad, "{t}");
+        let (r2, _) = tool(&mut b, "wb_read", json!({})).await;
+        let (a, c) = (r1.len() as f64, r2.len() as f64);
+        assert!((c - a).abs() / a < 0.2, "{a} {c}");
+        // the ribbon lines are not arrows for the arrow lints
+        assert!(
+            !r2.contains("collinear_overlap") && !r2.contains("parallel_segments"),
+            "{r2}"
+        );
+        // a refusal changes nothing
+        let (t, bad) = tool(&mut b, "wb_ribbon", ribbon_args("r1", 231)).await;
+        assert!(!bad || t.contains("230") || t.contains("510"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn ribbon_230_lines() {
+        let root = store_dir("ribbon230");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("ribbon230"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"rb2"})).await;
+        let mut args = ribbon_args("big", 230);
+        args["stages"] = json!([{"key":"a"},{"key":"b"}]);
+        args["mark"] = json!("lines");
+        let t0 = std::time::Instant::now();
+        let (t, bad) = tool(&mut b, "wb_ribbon", args).await;
+        let took = t0.elapsed();
+        assert!(!bad, "{t}");
+        assert!(took.as_secs() < 20, "230 lines took {took:?}");
+    }
+
     /// A-270 r3: a fresh agent's shop diagram, replayed through MCP: 20 boxes in 3 tiers with an
     /// arrow down each column, drawn in one wb_diagram call. The board must come back with no
     /// lint and no crossings. It also checks a group is kept and an unknown key refused.

@@ -138,7 +138,7 @@ impl<'a> Narrow<'a> {
 fn tools() -> Value {
     json!({"tools":[{
         "name":"wb_read",
-        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow (a label cut or out of its box), label_overflow (a word wider than its room runs over: shorten it or widen the shape), label_overlap (an arrow label still on a shape, frame border, line or another label), arrow_crosses_shape, arrow_through_frame (an arrow crosses a frame it neither starts nor ends in), contrast (text under 4.5:1 or a line under 3:1), collinear_overlap (two arrows' strokes lie on each other for `shared` px), jog (an elbow that could be straight), facing_heads (two arrowheads point at each other across a gap smaller than both heads), junction (two arrows' runs read as one path), parallel_segments (arrows side by side, too close), short_final_run and end_at_corner (an arrowhead has less straight run behind it than its own length, or lands within a head length of a corner), border_hug (a route runs along a shape's outline, its own end shapes included), shallow_entry (last run meets the border under 30 degrees), near_level (a straight run, or a 2-6 px elbow step, off level or plumb; line the ends up), text_invisible (a label or free text under 1.5:1 contrast), label_detached (a label is over a label height from its own line, or nearer another arrow), frame_title_covered (a shape or arrow over a frame's title), label_clip (a label box is over a shape outline or an arrow's stroke), label_ambiguous (another arrow runs within a label's height of it), shared_anchor (two arrows on one attachment point), crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless the board has set_board lint_page_lines true), and pair_lints_capped (a note: only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice: bends (needless turns), detour (route far longer than straight), frame_size (too many shapes in a frame), flow (arrow against the main direction), crossing_angle (shallow crossing). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items and faults). `lint` holds 50 faults, those with an op first; lint_total counts them, lint_truncated is true when some are left out, lint_from (lint_max, 1 to 500) pages on from lint_next. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
+        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow, label_overflow (shorten the text or widen the shape), label_overlap, label_clip, label_detached, label_ambiguous, arrow_crosses_shape, arrow_through_frame, contrast (text under 4.5:1, a line under 3:1), text_invisible, collinear_overlap, jog, facing_heads, junction, parallel_segments, short_final_run, end_at_corner, border_hug, shallow_entry, near_level (line the ends up), frame_title_covered, shared_anchor, crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless set_board lint_page_lines true) and pair_lints_capped (only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice: bends (needless turns), detour (route far longer than straight), frame_size (too many shapes in a frame), flow (arrow against the main direction), crossing_angle (shallow crossing). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items and faults). `lint` holds 50 faults, those with an op first; lint_total counts them, lint_truncated is true when some are left out, lint_from (lint_max, 1 to 500) pages on from lint_next. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
         "inputSchema":{"type":"object","properties":{
             "lint_only":{"type":"boolean"},"lint_from":{"type":"integer"},"lint_max":{"type":"integer"},
             "kinds":{"type":"array","items":{"type":"string"}},
@@ -189,6 +189,16 @@ fn tools() -> Value {
             "handle":{"type":"string"},
             "label":{"type":"string"}
         },"required":["handle","label"]}
+    },{
+        "name":"wb_ribbon",
+        "description":"Draw a ribbon chart (rows flowing through 2-6 ordered stages) in one call, as one undo step. name (1-24 letters, digits, - or _) is the chart: a repeat call with the same name redraws it in place. stages: [{key, label?, note?, order?: auto|[values]}]; rows: [{<stage key>: value, ..}] up to 600; mark: lines (one per row, up to 230, default to 150 rows) | bands (flows merged, sized by the weight field; default above 150); color_by: a stage key with colors {value: #rrggbb}; weight: row field for bands; direction: down|right; title?, footer?. Boxes sort by weight and are ordered to cut crossings unless the stage gives order; one text size per stage; labels hold a value and its count. Returns boxes, totals, crossings, items_added, quality and `checks` (ribbon_total, ribbon_merge, ribbon_order, row_text_size, print_text) found at draw time.",
+        "inputSchema":{"type":"object","properties":{
+            "name":{"type":"string"},"title":{"type":"string"},"footer":{"type":"string"},
+            "color_by":{"type":"string"},"colors":{"type":"object"},"weight":{"type":"string"},
+            "mark":{"type":"string"},"direction":{"type":"string"},
+            "stages":{"type":"array","minItems":2,"maxItems":6,"items":{"type":"object"}},
+            "rows":{"type":"array","maxItems":600,"items":{"type":"object"}}
+        },"required":["name","stages","rows"]}
     }]})
 }
 
@@ -363,6 +373,24 @@ pub async fn answer(
                 let ops = args.get("ops").unwrap_or(&Value::Null);
                 return Some(
                     match room.agent_edit(secret, conn, ops, &nonce, db, budget) {
+                        Ok(v) => text(id, &v.to_string(), false),
+                        Err(why) => text(id, &why, true),
+                    },
+                );
+            }
+            if name == Some("wb_ribbon") {
+                let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
+                let mut nonce = [0u8; 6];
+                if getrandom::fill(&mut nonce).is_err() {
+                    return Some(text(id, NOPE, true));
+                }
+                let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                let nonce = format!("r{nonce}");
+                let Some((room, secret)) = session(rooms, secret).await else {
+                    return Some(text(id, NOPE, true));
+                };
+                return Some(
+                    match room.agent_ribbon(secret, conn, args, &nonce, db, budget) {
                         Ok(v) => text(id, &v.to_string(), false),
                         Err(why) => text(id, &why, true),
                     },

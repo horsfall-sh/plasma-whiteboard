@@ -1119,6 +1119,12 @@ impl Bridge {
                 };
                 format!("wb_diagram: {} nodes, {} edges", n("nodes"), n("edges"))
             }
+            "wb_ribbon" => format!(
+                "wb_ribbon: {} rows",
+                a.and_then(|a| a.get("rows"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            ),
             t => t.to_string(),
         }
     }
@@ -1531,9 +1537,10 @@ impl Bridge {
                     }
                 }
             }
-            Some(t @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export")) => {
-                self.forward(id, req, t).await
-            }
+            Some(
+                t
+                @ ("wb_read" | "wb_diagram" | "wb_import" | "wb_edit" | "wb_export" | "wb_ribbon"),
+            ) => self.forward(id, req, t).await,
             _ => rpc_err(id, -32602, "unknown tool"),
         }
     }
@@ -1699,7 +1706,7 @@ impl Bridge {
             );
         };
         let (name, edit, secret) = (c.name.clone(), c.edit.clone(), c.secret.clone());
-        let mutating = matches!(tool, "wb_diagram" | "wb_import" | "wb_edit");
+        let mutating = matches!(tool, "wb_diagram" | "wb_import" | "wb_edit" | "wb_ribbon");
         let mut skipped = None;
         if mutating {
             skipped = self.snapshot_before(&name, &edit, tool, req).await;
@@ -1723,7 +1730,7 @@ impl Bridge {
             c.push(json!({"type":"text","text":note}));
         }
         match tool {
-            "wb_diagram" | "wb_import" | "wb_edit" => {
+            "wb_diagram" | "wb_import" | "wb_edit" | "wb_ribbon" => {
                 self.changed = Some(Instant::now());
                 if let Ok(doc) = self.local("/local/dump", &json!({"edit":edit})).await {
                     self.claude_hash = Some(crate::history::content_hash(&doc));

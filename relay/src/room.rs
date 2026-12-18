@@ -1547,6 +1547,56 @@ impl Room {
         db: &Db,
         budget: &mut Budget,
     ) -> Result<serde_json::Value, String> {
+        self.agent_edit_in(secret, conn, ops, nonce, db, budget, 50, None)
+    }
+
+    /// `wb_ribbon`: draw a ribbon chart as one undo step; a repeat call with the same name
+    /// removes what the earlier call drew first.
+    pub fn agent_ribbon(
+        &self,
+        secret: &str,
+        conn: u64,
+        args: &serde_json::Value,
+        nonce: &str,
+        db: &Db,
+        budget: &mut Budget,
+    ) -> Result<serde_json::Value, String> {
+        let built = crate::ribbon::build(args)?;
+        let said = self.agent_edit_in(
+            secret,
+            conn,
+            &serde_json::Value::Array(built.ops.clone()),
+            nonce,
+            db,
+            budget,
+            crate::ribbon::OPS_CAP,
+            Some(&built.group),
+        )?;
+        let mut out = built.out;
+        out["items_added"] = said
+            .get("added")
+            .and_then(|a| a.as_array())
+            .map_or(built.ops.len().into(), |a| a.len().into());
+        for k in ["quality", "lint_total"] {
+            if let Some(v) = said.get(k) {
+                out[k] = v.clone();
+            }
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn agent_edit_in(
+        &self,
+        secret: &str,
+        conn: u64,
+        ops: &serde_json::Value,
+        nonce: &str,
+        db: &Db,
+        budget: &mut Budget,
+        cap: usize,
+        group: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         // Board settings first: `{"op":"set_board","auto_contrast":bool,"lint_page_lines":bool}`
         // changes the settings for the rest of the batch and is not an item edit.
         let mut ops = ops.clone();
@@ -1611,7 +1661,16 @@ impl Room {
                     json: s.json.clone(),
                 })
                 .collect();
-            let p = crate::edit::plan(&items, ops, nonce, &last, auto)?;
+            let mut all;
+            let ops = match group {
+                Some(g) => {
+                    all = crate::ribbon::redraw_ops(&items, g);
+                    all.extend(ops.as_array().cloned().unwrap_or_default());
+                    serde_json::Value::Array(all)
+                }
+                None => ops.clone(),
+            };
+            let p = crate::edit::plan_cap(&items, &ops, nonce, &last, auto, cap)?;
             let out = (p.undo.clone(), p.frames.clone());
             plan = Some(p);
             Ok(out)

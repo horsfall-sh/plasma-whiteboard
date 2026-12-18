@@ -359,7 +359,11 @@ fn rerouted(before: &[Value], after: &[Value]) -> usize {
 /// For each of the arrows named, a `repoint` that puts one end on each other side of its shape.
 /// An end the caller pinned stays where it is.
 pub fn side_moves(items: &[Value], names: &[String]) -> Vec<Value> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let rf: HashMap<String, String> = its
         .iter()
@@ -462,7 +466,11 @@ fn boxes_of<'a>(its: &'a [Item], names: &HashMap<String, String>) -> Vec<Bx<'a>>
 
 /// The `contrast` entries. They are faults, not advice: `lint` lists and counts them.
 pub(crate) fn contrast_faults(items: &[Value]) -> Vec<Value> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let names = names_of(&its);
     let mut out = Vec::new();
     contrast(&its, &boxes_of(&its, &names), &names, &mut out);
@@ -471,7 +479,11 @@ pub(crate) fn contrast_faults(items: &[Value]) -> Vec<Value> {
 
 /// Every readability entry for `items` (stored item JSON).
 pub fn readability(items: &[Value]) -> Vec<Value> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let names = names_of(&its);
     let boxes = boxes_of(&its, &names);
@@ -1389,7 +1401,11 @@ fn flow_backward(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
 /// 2 down 3 up) of stored items, for the golden report.
 #[cfg(test)]
 pub(crate) fn flow_forward_of(items: &[Value]) -> Option<(usize, usize, usize)> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let names = names_of(&its);
     let boxes = boxes_of(&its, &names);

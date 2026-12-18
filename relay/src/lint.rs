@@ -64,7 +64,11 @@ const MIN_TEXT: f64 = 10.0;
 /// Where each arrow's label sits, as the scene places it, in page units (three decimals) as
 /// `[x0, y0, x1, y1]`, keyed by the id an agent knows the arrow by.
 pub fn label_boxes(items: &[Value]) -> std::collections::HashMap<String, [f64; 4]> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let r = |x: f64| (x / BW * 1000.0).round() / 1000.0;
     its.iter()
@@ -86,7 +90,11 @@ pub(crate) type TitleRun = ([f64; 4], (f64, f64), (f64, f64));
 
 /// The run of an arrow through frame `id`'s title, in page units.
 pub(crate) fn title_run(items: &[Value], id: &str) -> Option<TitleRun> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let mut m = wb_page::label::approx_width;
     let frame = its.iter().find(|i| i.id == id)?;
@@ -454,7 +462,11 @@ fn wider_than_shape(it: &Item, p: &wb_page::label::Placed) -> bool {
 /// As [`lint`]; `page_lines` says whether to report `crosses_page_line` (a board that is never
 /// printed has no use for it, so a board reports it only when asked).
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
-    let its: Vec<Item> = items.iter().filter_map(Item::from_value).collect();
+    let its: Vec<Item> = items
+        .iter()
+        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter_map(Item::from_value)
+        .collect();
     let scene = Scene::build(its.iter(), |_| false);
     let mut m = wb_page::label::approx_width;
     let mut out = Vec::new();

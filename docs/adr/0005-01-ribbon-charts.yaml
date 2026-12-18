@@ -56,7 +56,12 @@ steps:
       changed rows and the same name updates the same board and link (uses step 1).
   - n: 4
     name: shared text size and multi-line labels
-    what: a row of boxes shares the smallest text size that fits every box; a label may carry two or three lines of different size and weight.
+    what: |
+      a row of boxes shares the smallest text size that fits every box (clamped to 0.012..0.017); a label is one box of up to three
+      lines (a value of at most two lines, then the count).
+      Gap fix: the item format carries one font size and one weight per shape, so lines of different size and weight in one label are
+      not possible. The count is in the same size as the name; the large count text of the feedback is dropped. Rich labels would
+      be a page format change, left to a later decision.
     accept: boxes of one row report one text size; the three-line label is one box, not three stacked ones.
   - n: 5
     name: bands, automatic box order, remaining checks
@@ -66,6 +71,7 @@ steps:
     accept: a 230-row board in bands is readable; swapping two named boxes is suggested when it removes many crossings.
 wb_ribbon:
   input:
+    name: ribbon id, 1 to 24 letters, digits, - or _ (gap fix, step 3); a repeat call with the same name deletes that ribbon's items and redraws them as one undo step on the same board and link, so step 1's wb_load replace is not needed for this
     title: string, the finding rather than the topic
     color_by: a stage key; its distinct values take colours, three or four hues at most
     colors: |
@@ -74,11 +80,20 @@ wb_ribbon:
     rows: list of objects; each stage key must be present and a string or number
     mark: lines | bands (default lines up to about 150 rows, then bands)
     direction: down | right (default down)
-    weight: a numeric field for bands (default each row counts 1)
+    weight: a numeric field for bands (default each row counts 1); a band is a bundle of abutting parallel smooth strands because the page has no polygon or fill item and a stroke is capped at 0.05 wide (gap fix, step 5)
     footer: string
   output: |
-    {boxes: [{stage, name, count}], totals: [{stage, total}], items_added, board_link}
+    {boxes: [{stage, name, count}], totals: [{stage, total}], items_added, crossings, checks, quality}; the board link is unchanged by a redraw and already known to the caller, so the relay output does not carry it
   limits: 2 to 6 stages; rows capped at 600 and mark "lines" at 230 rows until tablet speed is measured (step 3 adds a Forge row timing a 230-line board; above the cap the tool picks bands or refuses, naming the cap); text 200 characters per label; beyond a limit the call is refused whole, naming it.
+  units_and_internals: |
+    gap fixes found when step 3 was built. 1 unit is 0.001 page width, so a 3.3 line is stroke 0.0033 (the page is x -1..2, y -0.5625..1.125).
+    Down: row spacing 0.17, box depth 0.09. Right: column pitch 0.28. Box minimum along-size 0.104, box gap 0.03. A stage wider than
+    about 2.9 page widths is refused, naming the number. Lines up to 60 rows: line 0.0046, gap 0.009; above that 0.0033 and 0.0046.
+    A ribbon is about 3 internal operations per row, so it exceeds the 100-operation edit cap: the relay plans with a ribbon cap of 1500
+    internally (one wb_ribbon call counts as one operation) and refuses, naming 1024, when the frames exceed one batch. Ribbon lines
+    carry the group "ribbon-<name>" (add_line gained a group key) and the arrow lints (crossings, over-shape, pairs) skip them.
+    Marks: lines is refused above 230 rows (naming it); stages 2 to 6; unknown keys refused.
+    Order: auto in step 3 is descending weight, ties by first appearance; step 5 auto is barycenter sweeps keeping the fewest crossings.
   geometry_start_values:
     curve: control points as in step 2, 33 samples when a stroke is used; a bound smooth line once step 2 lands
     line_and_gap: 114 items line 3.3 gap 4.6; 59 items line 4.6 gap up to 9; the gap must stay visible
@@ -88,9 +103,10 @@ wb_ribbon:
     text: title 25, count 34 to 46, name 14 to 17, note 13 to 14; never below 12
 checks:
   ribbon_total: warn when the stages do not add to the same total
+  when_run: the checks run when the tool draws and come back in the output as checks; they are not board lint, so a hand edit is not covered
   ribbon_merge: warn when neighbouring lines touch over a long stretch
   ribbon_order: warn when swapping two named boxes would remove many crossings
-  row_text_size: warn when boxes of one row use different text sizes
+  row_text_size: warn when the shared size had to shrink below the target, naming the narrowest box and its stage (different sizes in one row cannot happen by construction)
   print_text: warn when text falls below about 8 pt at the chosen page width
 mermaid_sankey_beta:
   source: A-290 reads Mermaid sankey-beta text, which is "source,target,value" lines under a "sankey-beta" header.
@@ -115,4 +131,4 @@ acceptance_overall:
 implementation:
   status: partial
   evidence:
-    - "plasma-whiteboard@c34c8872ed09741c987c6f40892fab36ab563629 steps 1-2 built on a291-build (order a31ae203e533); Forge 7 default rows ALL PASS; peer review PASS at fffa8202; relay-test row (relay/tests/relay.rs, wb_load replace test) not yet run: times out in golden.rs on base too; steps 3-5 not built"
+    - "plasma-whiteboard@c34c8872ed09741c987c6f40892fab36ab563629 steps 1-2 built on a291-build (order a31ae203e533); Forge 7 default rows ALL PASS; peer review PASS at fffa8202; relay-test row (relay/tests/relay.rs, wb_load replace test) not yet run: times out in golden.rs on base too; steps 3-5 built on ravens/a291-steps-3-5 (order 48fc365f4053): wb_ribbon, shared text size, bands, auto order, checks; sha and Forge rows in the hand-off message. Budget note: the wb_ribbon description (about 1000 chars) was paid for by shortening the wb_read lint list, older descriptions go first when the 20690 tool-text limit is next reached. A 230-line board is timed by the relay test ribbon_230_lines"

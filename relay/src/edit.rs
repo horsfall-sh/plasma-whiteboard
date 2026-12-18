@@ -600,7 +600,7 @@ fn own_keys(op: &str) -> Option<&'static [&'static str]> {
             "style",
             "level_with",
         ],
-        "add_line" => &["from", "to", "heads", "label", "text", "style"],
+        "add_line" => &["from", "to", "heads", "label", "text", "style", "group"],
         "add_stroke" => &["points", "style"],
         _ => return None,
     })
@@ -1064,7 +1064,11 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
         "add_text" => {
             let (x, y) = (need(o, "x")?, need(o, "y")?);
             let t = text_of(o, "text")?.ok_or("text: needed")?;
-            let i = c.add(json!({"c":INK,"w":FONT,"txt":t,"sh":{"k":"text"},
+            let mut sh = json!({"k":"text"});
+            if let Some(Some(g)) = group_of(o)? {
+                sh["g"] = json!([g]);
+            }
+            let i = c.add(json!({"c":INK,"w":FONT,"txt":t,"sh":sh,
                 "pts":[r(x), r(y), 0.5]}));
             style_item(c, i, o)?;
         }
@@ -1119,6 +1123,9 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                 "b":end_json(node(&b).unwrap_or(""), ta.1.unwrap_or(sb), ta.2.unwrap_or(0.5), pin_of(ta.1, ta.2))});
             if let Some(t) = label_of(o)? {
                 sh["l"] = json!(t);
+            }
+            if let Some(Some(g)) = group_of(o)? {
+                sh["g"] = json!([g]);
             }
             let i = c.add(json!({"c":INK,"w":LINE_W,"pts":[0,0,0.5,0,0,0.5],"sh":sh}));
             c.forced.insert(i);
@@ -2454,10 +2461,22 @@ pub fn plan(
     last: &Last,
     auto: bool,
 ) -> Result<Plan, String> {
+    plan_cap(items, ops, nonce, last, auto, MAX_OPS)
+}
+
+/// `plan` with a larger operation cap, for a call the relay builds itself (a ribbon).
+pub fn plan_cap(
+    items: &[Item],
+    ops: &Value,
+    nonce: &str,
+    last: &Last,
+    auto: bool,
+    cap: usize,
+) -> Result<Plan, String> {
     let ops = ops
         .as_array()
-        .filter(|a| !a.is_empty() && a.len() <= MAX_OPS)
-        .ok_or_else(|| format!("ops: give 1 to {MAX_OPS} operations"))?;
+        .filter(|a| !a.is_empty() && a.len() <= cap)
+        .ok_or_else(|| format!("ops: give 1 to {cap} operations"))?;
     let mut c = Ctx {
         es: items
             .iter()
