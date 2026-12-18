@@ -16,7 +16,8 @@ try {
   const drag = async (a, b) => { await p.mouse.move(a[0], a[1]); await p.mouse.down(); await p.mouse.move(b[0], b[1], { steps: 8 }); await p.mouse.up(); await sleep(450); };
   const AREA = [200, 200, 1000, 600];
   for (const s of SHAPES) {
-    const KNOWN = null;
+    // a clean board for each shape, so the ink measured is only this shape's
+    await p.evaluate(() => { localStorage.clear(); }); await boot(p);
     await p.click('#shapeBtn'); await sleep(200);
     const item = await p.$(`#shapeMenu [data-shape="${s}"]`);
     if (!item) { ok(`${s}: is in the shape menu`, false, '', null); continue; }
@@ -45,8 +46,6 @@ try {
     await p.click('#undo'); await sleep(450);
     const b3 = await box(...AREA);
     ok(`${s}: undo brings it back`, !!b3, JSON.stringify(b3));
-    await p.keyboard.press('Delete'); await sleep(450);   // clear for the next shape
-    await p.click('#selectBtn'); await sleep(100);
   }
   await ctx.close();
 } catch (e) { ok('harness: ' + e.message.split('\n')[0], false); }
