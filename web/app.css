@@ -235,8 +235,7 @@ body.edit.bucket #live { cursor: cell; }
   #bar { flex-wrap: wrap; }
   #moreBtn { display: inline-block; }
   #bar .more { display: none !important; }
-  #bar.open .more:not(.tools):not([hidden]),
-  body.edit #bar.open .more.tools:not([hidden]) { display: inline-block !important; }
+  #bar.open .more:not([hidden]) { display: inline-block !important; }
   body.local #bar.open #pingBtn { display: none !important; }
   #bar button, #bar .sep { flex: none; }
 }

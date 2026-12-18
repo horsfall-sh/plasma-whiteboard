@@ -3645,6 +3645,11 @@ impl App {
     }
 
     fn bar(&mut self, b: &Element) {
+        // a viewer's tools are dimmed and inert; this is the second lock, for any path that
+        // still reaches a click (a script, an old cached page)
+        if !self.page.edit && !self.page.is_local && b.closest(".tools").ok().flatten().is_some() {
+            return;
+        }
         if b.id() == "groupBtn" {
             let App { inp, page, .. } = self;
             if page.can_group {
@@ -4710,7 +4715,7 @@ fn wire(page: &Page) {
         };
         with(|a| {
             let App { inp, page, .. } = a;
-            if page.not_connected() {
+            if page.not_connected() || (!page.edit && !page.is_local) {
                 return;
             }
             if inp.editor.is_some() {
