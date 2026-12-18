@@ -29,3 +29,4 @@ They are not part of `make test`: they need node, playwright-core and the browse
 
 - `a297.mjs`: the text colour menu colours new and selected text; on a 375x667 and 390x844 touch phone every toolbar tool slides into reach; a sweep presses every control on desktop and phone.
 - `a297b.mjs`: the colour picker header shows line, fill and gradient second colour as three labelled indicators that match the shape's real stroke and fill; no fill is a checkerboard; gradient off returns to a plain fill.
+- `a297c.mjs`: redo (Ctrl/Cmd+Shift+Z, Ctrl+Y), Escape keeps typed text, every shape-menu item has a name, and the Arrow entry draws an arrow.
