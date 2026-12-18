@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.19.2 (A-297 text colour, redo, phone bar)
+
+- Text takes any colour from the text menu, new or already placed; Escape while typing keeps the text.
+- Redo (Ctrl+Shift+Z, Ctrl+Y). The Arrow tool draws an arrowhead. Shape-menu items carry labels.
+- The header shows line, fill and gradient second colour as three labelled indicators; no fill shows as a
+  checkerboard and gradient off returns to a solid fill.
+- On a phone held upright the toolbar is one row that slides sideways so every tool can be reached.
+
 ## v0.5.19.1 (A-291 ribbons, A-142 toolbar, A-270 round 7; marker)
 
 - Routes keep out of frames they have no end in and, on dense boards, off other lines. A written route is
