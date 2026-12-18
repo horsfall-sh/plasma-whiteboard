@@ -26,3 +26,5 @@ They are not part of `make test`: they need node, playwright-core and the browse
 - `instant`: a pen's ink shows within 100 ms of its first moves with the pen still down; the toolbar dims while it writes and does not move or change size, and comes back as it was; the board refuses browser touch gestures and selection; after a pen has been seen one finger writes and pans nothing and two fingers pan.
   Replace `opacity: .12;` in the `body.drawing #bar` rule of `web/app.css` with `display: none;` and it fails.
 - `toolbar`: the bar is drawn before the board answers; an editor sees every tool live; a viewer sees the tools dimmed and out of reach with "view only" in the status; with no socket answer the bar is still drawn and says it is connecting. Remove the `#bar .tools` rules in `web/app.css` (or put back `body:not(.ready) #bar { visibility: hidden }`) and it fails.
+
+- `a297.mjs`: the text colour menu colours new and selected text; on a 375x667 and 390x844 touch phone every toolbar tool slides into reach; a sweep presses every control on desktop and phone.
