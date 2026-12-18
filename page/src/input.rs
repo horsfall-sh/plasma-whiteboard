@@ -1506,7 +1506,13 @@ impl Input {
                         })
                     });
                     n.st.gr = match (key, base) {
-                        ("gradient", _) if val == "off" => None,
+                        ("gradient", _) if val == "off" => {
+                            // solid again, in the first colour: the second does not linger
+                            if let Some(g) = n.st.gr {
+                                n.st.fc = Some(format!("#{:06x}", g.from));
+                            }
+                            None
+                        }
                         ("gradient", b) => b,
                         ("gfrom", Some(g)) => shape::rgb(val).map(|c| shape::Grad { from: c, ..g }),
                         ("gto", Some(g)) => shape::rgb(val).map(|c| shape::Grad { to: c, ..g }),

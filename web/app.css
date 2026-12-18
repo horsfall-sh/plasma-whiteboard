@@ -93,11 +93,15 @@ body:not(.edit) #bar .tools { opacity: .35; pointer-events: none; }
 }
 #loading[hidden], body.ready #loading,
 #msg:not([hidden]) ~ #loading, .needs:not([hidden]) ~ #loading { display: none; }
-#colorPair { position: relative; display: block; width: 28px; height: 28px; }
-#colorDot, #fillDot { position: absolute; display: block; width: 18px; height: 18px; border-radius: 50%; background: #888; }
-#colorDot { left: 0; top: 0; z-index: 1; }
-#fillDot { right: 0; bottom: 0; }
-#fillDot.none { background: linear-gradient(135deg, #3a3f47 45%, #dc2626 45%, #dc2626 55%, #3a3f47 55%); }
+#colorPair { position: relative; display: block; width: 30px; height: 28px; }
+#colorDot, #fillDot, #gradDot { position: absolute; display: block; width: 14px; height: 14px; border-radius: 50%; background: #888; box-sizing: border-box; border: 1px solid #0006; }
+#colorDot { left: 0; top: 0; z-index: 3; }
+#fillDot { left: 8px; top: 12px; z-index: 2; }
+#gradDot { right: 0; bottom: 0; z-index: 1; }
+#gradDot[hidden] { display: none; }
+/* no fill is the checkerboard, as in every picture editor (A-297) */
+#fillDot.none { background: conic-gradient(#fff 25%, #b8bec6 0 50%, #fff 0 75%, #b8bec6 0) 0 0 / 8px 8px; }
+#colorDot.act, #fillDot.act, #gradDot.act { border: 2px solid #fff; box-shadow: 0 0 0 1px #0008; }
 #colorSlot { display: flex; gap: 4px; padding: 2px 0 6px; }
 #colorSlot button { flex: 1; min-height: 28px; padding: 0 6px; justify-content: center; }
 #colorSlot button[aria-pressed="true"] { outline: 2px solid #fff; }

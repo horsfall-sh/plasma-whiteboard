@@ -2424,35 +2424,34 @@ impl Page {
         }
         self.sync_grad();
         if let Some(d) = html("fillDot") {
-            // a selection shows its own fill (and gradient); with none, the tool's
+            // a selection shows its own fill (and gradient); with none, the tool's. The fill
+            // circle is the fill colour (a gradient's first colour); no fill is the checkerboard,
+            // and a gradient's second colour has its own circle.
             let (fc, gr) = match &self.sel_look {
                 Some(l) => (l.fill.clone(), l.grad),
                 None => (self.style.fc.clone(), self.style.gr),
             };
-            match (&fc, gr) {
-                (Some(_), Some(g)) => {
-                    toggle(&d, "none", false);
-                    css(
-                        &d,
-                        "background",
-                        &format!(
-                            "linear-gradient({}deg, #{:06x} {}%, #{:06x} {}%)",
-                            g.angle.round(),
-                            g.from,
-                            (50.0 * g.hard).round(),
-                            g.to,
-                            (100.0 - 50.0 * g.hard).round()
-                        ),
-                    );
-                }
-                (Some(c), None) => {
+            let from = gr.map(|g| format!("#{:06x}", g.from)).or_else(|| fc.clone());
+            match &from {
+                Some(c) => {
                     toggle(&d, "none", false);
                     css(&d, "background", c);
                 }
-                (None, _) => {
+                None => {
                     toggle(&d, "none", true);
                     let _ = d.style().remove_property("background");
                 }
+            }
+            if let Some(t) = html("gradDot") {
+                set_hidden("gradDot", gr.is_none());
+                if let Some(g) = gr {
+                    css(&t, "background", &format!("#{:06x}", g.to));
+                }
+                toggle(&t, "act", gr.is_some() && self.fill_slot && self.grad_to);
+            }
+            toggle(&d, "act", self.fill_slot && !(gr.is_some() && self.grad_to));
+            if let Some(l) = html("colorDot") {
+                toggle(&l, "act", !self.fill_slot);
             }
         }
         self.build_palette();
@@ -3692,7 +3691,12 @@ impl App {
                 return;
             }
             "gradFlat" => {
+                // back to a solid fill in the gradient's first colour: no second colour is kept
+                if let Some(g) = self.page.style.gr {
+                    self.page.style.fc = Some(format!("#{:06x}", g.from));
+                }
                 self.page.style.gr = None;
+                self.page.grad_to = false;
                 self.page.fill_slot = true;
                 self.colour_selection();
                 self.page.mark_tools();
