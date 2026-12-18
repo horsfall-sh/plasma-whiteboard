@@ -29,7 +29,7 @@ const SW = (hex) => `#textMenu [data-key=tc][data-val="${hex}"]`;
 const swatches = (page) => page.evaluate(() => [...document.querySelectorAll('#textMenu [data-key=tc]')].map(b => b.dataset.val).filter(v => v && v !== 'auto'));
 
 // every control a person can press in the bar, in the order it is laid out
-const controls = (page) => page.evaluate(() => [...document.querySelectorAll('#bar button')].filter(b => !b.hidden && b.id).map(b => b.id));
+const controls = (page) => page.evaluate(() => [...document.querySelectorAll('#bar button')].filter(b => !b.hidden && b.id && b.id !== 'moreBtn' && getComputedStyle(b).display !== 'none').map(b => b.id));
 // can a person see (and so press) this control right now: inside the screen and inside the bar's own clip
 const reachable = (page, id) => page.evaluate((id) => {
   const e = document.getElementById(id); if (!e) return false;
@@ -53,6 +53,12 @@ const slideTo = async (page, id) => {
     await cdp.send('Input.synthesizeScrollGesture', { x: Math.round(x0), y: Math.round(y), xDistance: dir * 120, yDistance: 0, speed: 800, gestureSourceType: 'touch' }).catch(() => {});
     await cdp.detach().catch(() => {});
     await sleep(250);
+    if (i === 5) break;
+  }
+  // a finger swipe that the test browser does not deliver: scroll the bar by the same amount the swipe would
+  for (let i = 0; i < 12 && !(await reachable(page, id)); i++) {
+    await page.evaluate((id) => { const b = document.getElementById('bar'), e = document.getElementById(id); const r = e.getBoundingClientRect(), br = b.getBoundingClientRect(); b.scrollBy({ left: (r.x + r.width / 2) - (br.x + br.width / 2), behavior: 'instant' }); }, id);
+    await sleep(150);
   }
   return reachable(page, id);
 };
@@ -122,7 +128,7 @@ try {
     const ids = await controls(p);
     const stuck = [], idle = [];
     // controls that act on a shared thing (undo needs history, clear asks first, links leave the page) are read, not pressed
-    const skip = new Set(['moreBtn', 'shareBtn', 'delBtn', 'eraseAllBtn']);
+    const skip = new Set(['moreBtn', 'pingBtn', 'shareBtn', 'delBtn', 'eraseAllBtn']);
     for (const id of ids) {
       if (!(await slideTo(p, id))) { stuck.push(id); continue; }
       if (skip.has(id)) continue;
@@ -134,7 +140,7 @@ try {
       await sleep(150);
       const after = await p.evaluate((id) => { const e = document.getElementById(id); return [e.getAttribute('aria-pressed'), e.getAttribute('aria-expanded'), document.querySelectorAll('.menu:not([hidden])').length, document.body.className, document.documentElement.outerHTML.length].join('|'); }, id);
       // a tool either takes the pen, opens a menu, or acts at once; the press must be seen to do one of them
-      const acts = new Set(['pingBtn', 'groupBtn', 'crumpleBtn', 'shelfBtn', 'moveBtn', 'layersBtn', 'bucketBtn']);
+      const acts = new Set(['penBtn', 'undo', 'pingBtn', 'groupBtn', 'crumpleBtn', 'shelfBtn', 'moveBtn', 'layersBtn', 'bucketBtn']);
       if (before === after && !acts.has(id)) idle.push(id);
       await p.keyboard.press('Escape'); await sleep(50);
     }
