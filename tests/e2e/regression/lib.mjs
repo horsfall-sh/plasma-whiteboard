@@ -51,3 +51,9 @@ export const finish = async (browser) => {
   console.log(res.join('\n'));
   process.exit(res.some((r) => r.startsWith('FAIL')) ? 1 : 0);
 };
+
+// press and hold a toolbar button (the text, pen and shape menus open on a hold of 400 ms)
+export const hold = async (page, sel, ms = 700) => {
+  const r = await page.evaluate((s) => { const q = document.querySelector(s).getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; }, sel);
+  await page.mouse.move(r[0], r[1]); await page.mouse.down(); await sleep(ms); await page.mouse.up(); await sleep(250);
+};

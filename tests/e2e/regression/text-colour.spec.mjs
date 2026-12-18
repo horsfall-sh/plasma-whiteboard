@@ -1,13 +1,13 @@
 // A-297: the text colour. New text takes the colour picked in the text menu; existing text changes
 // colour when selected and another is picked; undo restores it. Read back from the pixels.
-import { pw, ok, boot, watch, finish, dominant, sleep } from './lib.mjs';
+import { pw, ok, boot, watch, finish, dominant, sleep, hold } from './lib.mjs';
 const browser = await pw.chromium.launch();
 const KNOWN = 'A-297-text-colour';
 try {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage(); watch(p, 'text'); await boot(p);
   const near = (c, hex) => !!c && [1, 3, 5].every((i, k) => Math.abs(c.rgb[k] - parseInt(hex.slice(i, i + 2), 16)) <= 40);
-  await p.click('#textBtn'); await sleep(200);
+  await hold(p, '#textBtn'); await sleep(200);
   await p.click('#textMenu [data-key="tc"][aria-label="red"]'); await sleep(200);
   await p.keyboard.press('Escape');
   await p.click('#textBtn'); await p.mouse.click(500, 400); await sleep(200);

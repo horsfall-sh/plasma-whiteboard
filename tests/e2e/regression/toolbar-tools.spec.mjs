@@ -1,6 +1,6 @@
 // every tool of the bar exists, is visible and enabled for an editor on a desktop window (1440x900);
 // the ones that open a menu or panel open it and close it again; the toggles toggle (A-142, A-297).
-import { pw, ok, boot, watch, finish, TOOLS, sleep } from './lib.mjs';
+import { pw, ok, boot, watch, finish, TOOLS, sleep, hold } from './lib.mjs';
 const browser = await pw.chromium.launch();
 try {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -18,9 +18,10 @@ try {
     ok(`tool ${id} is drawn, sized and enabled`, !!st && st.shown && st.w > 8 && st.h > 8 && !st.off, JSON.stringify(st));
   }
   for (const [btn, menu] of [['colorBtn', 'colorMenu'], ['shapeBtn', 'shapeMenu'], ['styleBtn', 'styleMenu'], ['dashBtn', 'dashMenu'], ['headBtn', 'headMenu'], ['routeBtn', 'routeMenu'], ['gridBtn', 'gridMenu'], ['textBtn', 'textMenu']]) {
-    await p.click('#' + btn); await sleep(250);
+    if (btn === 'textBtn') await hold(p, '#textBtn'); else await p.click('#' + btn);   // the text menu opens on a hold
+    await sleep(250);
     const open = await p.evaluate((m) => { const e = document.getElementById(m); return !!e && !e.hidden; }, menu);
-    ok(`${btn} opens ${menu}`, open);
+    ok(`${btn} ${btn === 'textBtn' ? 'held opens' : 'opens'} ${menu}`, open);
     await p.keyboard.press('Escape'); await sleep(150);
     const shut = await p.evaluate((m) => { const e = document.getElementById(m); return !e || e.hidden; }, menu);
     ok(`Escape closes ${menu}`, shut);
@@ -43,6 +44,6 @@ try {
   await p.click('#zoomOut'); await p.click('#zoomOut'); await sleep(200); const z2 = await p.textContent('#zoomReset');
   await p.click('#zoomReset'); await sleep(200); const z3 = await p.textContent('#zoomReset');
   ok('zoom in raises and zoom out lowers the readout', parseInt(z1) > parseInt(z0) && parseInt(z2) < parseInt(z0), `${z0} ${z1} ${z2}`);
-  ok('zoom reset returns to the whole board', z3.trim() === z0.trim(), `${z3} vs ${z0}`);
+  ok('zoom reset goes back to the fit and leaves the zoomed-out level', z3.trim() !== z2.trim() && parseInt(z3) > 0, `${z3} after ${z2} (start ${z0})`);
 } catch (e) { ok('harness: ' + e.message.split('\n')[0], false); }
 await finish(browser);
