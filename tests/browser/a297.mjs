@@ -15,6 +15,8 @@ const boot = async (page) => {
 const texts = (page) => page.evaluate(() => {
   try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.filter(s => typeof s.txt === 'string').map(s => ({ txt: s.txt, c: String(s.c || '').toLowerCase() })); } catch (_) { return []; }
 });
+// the board is written once the tab holds its lock, so wait for the words to show up in storage
+const waitText = (page, w) => page.waitForFunction((w) => { try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.some(s => s.txt === w); } catch (_) { return false; } }, w, { timeout: 4000 }).catch(() => {});
 const opens = (page) => page.evaluate(() => [...document.querySelectorAll('.menu')].filter(m => !m.hidden).map(m => m.id).join(','));
 // hold the text button until its menu shows
 const openTextMenu = async (page) => {
@@ -70,19 +72,19 @@ try {
     // new text: pick a colour before typing
     await p.click(SW(second)); await sleep(150);
     await p.mouse.click(300, 250); await sleep(300);
-    await p.keyboard.type('newtext'); await p.keyboard.press('Enter'); await sleep(300);
+    await p.keyboard.type('newtext'); await p.keyboard.press('Enter'); await waitText(p, 'newtext');
     let t = await texts(p);
     ok('new text takes the colour picked in the text menu', t.some(x => x.txt === 'newtext' && x.c === second.toLowerCase()), JSON.stringify(t));
     // text already there: select it, pick another colour
     await p.keyboard.press('Escape'); await sleep(100);
     await p.click('#textBtn'); await sleep(100);
     await p.mouse.click(300, 500); await sleep(300);
-    await p.keyboard.type('oldtext'); await p.keyboard.press('Enter'); await sleep(300);
+    await p.keyboard.type('oldtext'); await p.keyboard.press('Enter'); await waitText(p, 'oldtext');
     await p.keyboard.press('Escape'); await sleep(100);
     await p.click('#selectBtn').catch(() => {}); await sleep(100);
     await p.mouse.click(310, 505); await sleep(250);
     await openTextMenu(p);
-    await p.click(SW(first)); await sleep(250);
+    await p.click(SW(first)); await sleep(600);
     t = await texts(p);
     const old = t.find(x => x.txt === 'oldtext');
     ok('selected text changes to any colour picked in the text menu', !!old && old.c === first.toLowerCase(), JSON.stringify(t));

@@ -44,7 +44,8 @@ try {
   // Escape keeps the text
   await p.click('#textBtn'); await sleep(100);
   await p.mouse.click(300, 600); await sleep(300);
-  await p.keyboard.type('keepme'); await p.keyboard.press('Escape'); await sleep(400);
+  await p.keyboard.type('keepme'); await p.keyboard.press('Escape');
+  await p.waitForFunction(() => { try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.some(s => s.txt === 'keepme'); } catch (_) { return false; } }, null, { timeout: 4000 }).catch(() => {});
   const t = (await items(p)).filter(s => s.txt === 'keepme');
   ok('Escape while typing keeps the text', t.length === 1, JSON.stringify(t.map(x => x.txt)));
 
