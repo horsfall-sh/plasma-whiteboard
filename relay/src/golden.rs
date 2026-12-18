@@ -1007,7 +1007,7 @@ fn report_dense(what: &str, items: &[Value], q: &Value) {
         n("collinear_overlap")
     );
     // the first runs along an outline, with what the router saw of them
-    let faults = lint::lint_with(items, 2000, true);
+    let faults = read_faults(items);
     let (between, right, out) = flow_numbers(items);
     let _ = writeln!(
         std::io::stderr(),
@@ -1020,6 +1020,11 @@ fn report_dense(what: &str, items: &[Value], q: &Value) {
             along * 100 / total.max(1)
         );
     }
+    let _ = writeln!(
+        std::io::stderr(),
+        "DENSE {what} offered ops: {}",
+        faults.iter().filter_map(printed_op).count()
+    );
     for f in faults.iter().filter(|f| f["lint"] == "crossings") {
         let fix = f["fix"].as_str().unwrap_or_default();
         let _ = writeln!(std::io::stderr(), "DENSE {what} crossings fix: {fix}");
@@ -1101,7 +1106,11 @@ fn check_dense_fix_round(what: &str, placed: bool) {
     use std::io::Write;
     let l = dense_laid(placed);
     let t = std::time::Instant::now();
-    let _ = fix_round(what, l.frames.clone());
+    let mut items = l.frames.clone();
+    if placed {
+        items = edited(&items, &[json!({"op":"reroute","all":true})]);
+    }
+    let _ = fix_round(what, items);
     let _ = writeln!(
         std::io::stderr(),
         "DENSE {what}: round took {:?}",
