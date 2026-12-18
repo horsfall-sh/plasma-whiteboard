@@ -226,7 +226,14 @@ impl Conn {
         }
         let mut parts = vec![
             self.net.clone(),
-            (if self.edit { "edit" } else { "view" }).into(),
+            (if self.edit {
+                "edit"
+            } else if self.online {
+                "view only"
+            } else {
+                "view"
+            })
+            .into(),
             self.engine.clone(),
         ];
         if self.people > 0 {
@@ -1737,6 +1744,11 @@ mod tests {
         c.edit = true;
         c.people = 2;
         assert_eq!(c.status_text(), "connecting · edit · wasm · 2 online");
+        c.edit = false;
+        c.online = true;
+        assert_eq!(c.status_text(), "connecting · view only · wasm · 2 online");
+        c.edit = true;
+        c.online = false;
         let (mut h, mut inp) = (Rec::default(), Input::default());
         c.frame(&mut h, &mut inp, 0, r#"{"t":"n","n":3.9,"on":[1,"x",2]}"#);
         assert_eq!((c.people, c.on.clone()), (3, vec![1, 2]));

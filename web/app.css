@@ -80,17 +80,19 @@ body.drawing #bar, body.drawing .pg, body.drawing #nav { opacity: .12; pointer-e
 #bar button.on { border-color: #fff; }
 #bar .sw { border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); }
 #bar .sep { width: 1px; height: 24px; background: #555; margin: 0 2px; }
-/* the bar stays out of reach until the board says whether it can be edited, so the tools
-   appearing cannot shift the buttons under a pointer that is already aimed at them */
-body:not(.ready) #bar { visibility: hidden; pointer-events: none; }
+/* the bar is always drawn, so a visitor never meets a blank page; until the board says whether
+   it can be edited, and for a viewer, the tools are shown dimmed and out of reach (never hidden),
+   so nothing shifts under a pointer when the hello arrives */
+body:not(.ready) #bar { pointer-events: none; }
+#bar .tools { display: inline-block; }
+#bar .tools[hidden] { display: none; }
+body:not(.edit) #bar .tools { opacity: .35; pointer-events: none; }
 #loading {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
   color: #9aa3ad; font-size: 16px; pointer-events: none;
 }
 #loading[hidden], body.ready #loading,
 #msg:not([hidden]) ~ #loading, .needs:not([hidden]) ~ #loading { display: none; }
-#bar .tools { display: none; }
-body.edit #bar .tools { display: inline-block; }
 #colorPair { position: relative; display: block; width: 28px; height: 28px; }
 #colorDot, #fillDot { position: absolute; display: block; width: 18px; height: 18px; border-radius: 50%; background: #888; }
 #colorDot { left: 0; top: 0; z-index: 1; }
