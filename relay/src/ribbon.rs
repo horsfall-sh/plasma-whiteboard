@@ -6,6 +6,8 @@
 //! flow as a bundle of abutting strands (the page has no polygon, and a stroke stops at 0.05).
 //! Everything drawn carries the group `ribbon-<name>`, so a repeat call replaces it in one step.
 
+#![allow(clippy::needless_range_loop)]
+
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -42,6 +44,7 @@ const KEYS: [&str; 10] = [
     "footer",
 ];
 
+#[derive(Debug)]
 pub struct Built {
     pub group: String,
     pub ops: Vec<Value>,
