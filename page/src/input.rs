@@ -507,6 +507,8 @@ pub struct Input {
     /// Edits that replace or remove items, by the id `mine` holds for them: what undo puts
     /// back. A plain new item has none; undo just takes it away.
     pub steps: HashMap<String, Step>,
+    /// A-297: what undo took away, newest last, so redo can put it back.
+    pub redo: Vec<Redo>,
     /// My selected items (every member of a selected group).
     pub sel: Vec<String>,
     /// The groups entered by double-click, outermost first: clicks pick inside the last.
@@ -538,6 +540,16 @@ pub struct Input {
 pub struct Step {
     pub gone: Vec<Item>,
     pub new: Vec<String>,
+}
+
+/// A-297: one undone change. `items` are what undo took off the board; `now` the ids of what it
+/// put back (none for a plain new item); `mine` is how many entries `mine` held right after, so a
+/// new drawing since then drops the redo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Redo {
+    pub now: Vec<String>,
+    pub items: Vec<Item>,
+    pub mine: usize,
 }
 
 impl Default for Input {
@@ -572,6 +584,7 @@ impl Default for Input {
             add_at: None,
             clip: vec![],
             pastes: 0,
+            redo: Vec::new(),
         }
     }
 }
@@ -1343,6 +1356,14 @@ impl Input {
             if !h.board().has(&id) {
                 continue; // already gone (layer deleted, refused)
             }
+            if let Some(it) = h.board().get(&id).cloned() {
+                let mine = h.mine().len();
+                self.redo.push(Redo {
+                    now: Vec::new(),
+                    items: vec![it],
+                    mine,
+                });
+            }
             h.remove_stroke(&id);
             h.board().pending.shift_remove(&id);
             if online_ready(h) {
@@ -1384,6 +1405,7 @@ impl Input {
     pub fn key(&mut self, h: &mut impl Host, k: Key) {
         match k {
             Key::Undo => self.undo(h),
+            Key::Redo => self.redo(h),
             Key::Space => self.space_down = true,
             Key::Delete => self.delete_sel(h),
             Key::Group => self.group_sel(h),
@@ -2729,6 +2751,10 @@ impl Input {
         if refused {
             return false;
         }
+        let snap: Vec<Item> = live
+            .iter()
+            .filter_map(|id| h.board().get(id).cloned())
+            .collect();
         let mut back = Vec::new();
         for g in step.gone {
             let g_q = g.q;
@@ -2738,8 +2764,50 @@ impl Input {
             back_it.st.z = back_it.st.z.or(g_q);
             back.push(back_it);
         }
+        let now: Vec<String> = back.iter().map(|b| b.id.clone()).collect();
+        let mine = h.mine().len();
         self.change(h, &live, back);
+        if !snap.is_empty() {
+            self.redo.push(Redo {
+                now,
+                items: snap,
+                mine,
+            });
+        }
         true
+    }
+
+    /// A-297 `redo`: put back what the last undo took away, under new ids, as one step. A new
+    /// drawing since that undo drops the whole redo list.
+    pub fn redo(&mut self, h: &mut impl Host) {
+        if !h.pen().edit || self.editor.is_some() {
+            return;
+        }
+        let n = h.mine().len();
+        let Some(r) = self.redo.pop() else { return };
+        if r.mine != n {
+            self.redo.clear();
+            return;
+        }
+        let old: Vec<Item> = r
+            .now
+            .iter()
+            .filter_map(|id| h.board().get(id).cloned())
+            .collect();
+        let new: Vec<Item> = r
+            .items
+            .into_iter()
+            .map(|i| Item {
+                id: h.new_id(),
+                q: None,
+                ..i
+            })
+            .collect();
+        if !self.sel.is_empty() {
+            self.sel.clear();
+            self.show_sel(h, Overlay::default());
+        }
+        self.edit(h, old, new);
     }
 
     /// An item came back under a new id: older undo entries for it now mean the new one.
@@ -4445,6 +4513,8 @@ pub struct Wheel {
 pub enum Key {
     None,
     Undo,
+    /// A-297: Cmd/Ctrl+Shift+Z, or Ctrl+Y.
+    Redo,
     /// Escape: close the open panel.
     ClosePanel,
     ZoomStep(f64),
@@ -4473,6 +4543,7 @@ impl Key {
         matches!(
             self,
             Key::Undo
+                | Key::Redo
                 | Key::Space
                 | Key::Group
                 | Key::Ungroup
@@ -4486,8 +4557,15 @@ impl Key {
 
 /// The window `keydown` handler's choice. `in_input`: the target is an `<input>`.
 pub fn key(key: &str, ctrl: bool, meta: bool, shift: bool, alt: bool, in_input: bool) -> Key {
-    if (ctrl || meta) && !shift && !alt && key.to_lowercase() == "z" {
-        return if in_input { Key::None } else { Key::Undo };
+    if (ctrl || meta) && !alt && key.to_lowercase() == "z" {
+        return match (in_input, shift) {
+            (true, _) => Key::None,
+            (false, false) => Key::Undo,
+            (false, true) => Key::Redo,
+        };
+    }
+    if ctrl && !meta && !shift && !alt && key.to_lowercase() == "y" {
+        return if in_input { Key::None } else { Key::Redo };
     }
     if (ctrl || meta) && !alt && key.to_lowercase() == "g" {
         return match (in_input, shift) {
@@ -4530,7 +4608,8 @@ pub fn key(key: &str, ctrl: bool, meta: bool, shift: bool, alt: bool, in_input: 
 pub fn editor_key(key: &str, shift: bool, composing: bool) -> Option<bool> {
     match key {
         "Enter" if !shift && !composing => Some(true),
-        "Escape" => Some(false),
+        // A-297: Escape keeps what was typed, as a click away does; undo cancels the box
+        "Escape" => Some(true),
         _ => None,
     }
 }
@@ -5560,6 +5639,10 @@ mod tests {
     fn keys() {
         assert_eq!(key("z", true, false, false, false, false), Key::Undo);
         assert_eq!(key("Z", false, true, false, false, false), Key::Undo);
+        assert_eq!(key("z", true, false, true, false, false), Key::Redo);
+        assert_eq!(key("Z", false, true, true, false, false), Key::Redo);
+        assert_eq!(key("y", true, false, false, false, false), Key::Redo);
+        assert_eq!(key("y", true, false, false, false, true), Key::None);
         assert_eq!(key("z", true, false, true, false, false), Key::None);
         assert_eq!(key("z", true, false, false, false, true), Key::None);
         assert_eq!(
@@ -5606,7 +5689,7 @@ mod tests {
         assert_eq!(editor_key("Enter", false, false), Some(true));
         assert_eq!(editor_key("Enter", true, false), None);
         assert_eq!(editor_key("Enter", false, true), None);
-        assert_eq!(editor_key("Escape", false, false), Some(false));
+        assert_eq!(editor_key("Escape", false, false), Some(true));
         let mut i = Input::default();
         let mut h = Rec::new();
         i.key(&mut h, Key::Space);

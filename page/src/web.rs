@@ -4402,6 +4402,7 @@ fn wire(page: &Page) {
         with(|a| match key {
             Key::None => {}
             Key::Undo
+            | Key::Redo
             | Key::Space
             | Key::Delete
             | Key::Group
@@ -4875,7 +4876,13 @@ fn wire(page: &Page) {
                 Some("para") => Tool::Shape(BoxKind::Para),
                 Some("doc") => Tool::Shape(BoxKind::Doc),
                 Some("frame") => Tool::Shape(BoxKind::Frame),
-                Some("line") => Tool::Line,
+                Some("line") => {
+                    // A-297: the Arrow entry draws an arrow: no head switched off earlier keeps it plain
+                    if page.heads == Heads::None {
+                        page.heads = Heads::End;
+                    }
+                    Tool::Line
+                }
                 _ => return,
             };
             page.tool = t;
