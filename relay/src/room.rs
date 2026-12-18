@@ -1547,7 +1547,16 @@ impl Room {
         db: &Db,
         budget: &mut Budget,
     ) -> Result<serde_json::Value, String> {
-        self.agent_edit_in(secret, conn, ops, nonce, db, budget, 50, None)
+        self.agent_edit_in(
+            secret,
+            conn,
+            ops,
+            nonce,
+            db,
+            budget,
+            crate::edit::MAX_OPS,
+            None,
+        )
     }
 
     /// `wb_ribbon`: draw a ribbon chart as one undo step; a repeat call with the same name
