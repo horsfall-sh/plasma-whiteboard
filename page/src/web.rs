@@ -201,6 +201,22 @@ fn toggle_more_tools() {
     }
 }
 
+/// A-142: the tools are drawn dimmed for a viewer and before the hello. `pointer-events: none`
+/// does not stop Tab or Enter, so they are also `inert` (no focus, no activation) until edit.
+fn lock_tools(edit: bool) {
+    if let Ok(all) = doc().query_selector_all("#bar .tools") {
+        for i in 0..all.length() {
+            if let Some(e) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                if edit {
+                    let _ = e.remove_attribute("inert");
+                } else {
+                    attr(&e, "inert", "");
+                }
+            }
+        }
+    }
+}
+
 fn attr(e: &Element, name: &str, value: &str) {
     let _ = e.set_attribute(name, value);
 }
@@ -581,6 +597,7 @@ impl Page {
         let ink: HtmlCanvasElement = by_id("ink")?;
         let live: HtmlCanvasElement = by_id("live")?;
         let (spare, spare_ink) = (canvas(), canvas());
+        lock_tools(false);
         let d = Dom {
             body: doc().body()?,
             bctx: ctx2d(&base)?,
@@ -2756,6 +2773,7 @@ impl net::Host for Page {
         self.edit = on;
         toggle(&self.d.body, "edit", on);
         toggle(&self.d.body, "ready", true);
+        lock_tools(on);
     }
 
     fn my_color(&mut self, c: Option<String>) {
@@ -3359,6 +3377,7 @@ impl App {
         let App { conn, page, .. } = self;
         toggle(&page.d.body, "edit", true);
         toggle(&page.d.body, "ready", true);
+        lock_tools(true);
         toggle(&page.d.body, "local", true);
         toggle(&page.d.status, "priv", true);
         page.build_swatches();

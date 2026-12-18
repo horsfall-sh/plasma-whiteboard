@@ -36,6 +36,11 @@ try {
   const bv = await bar(v);
   ok('viewer sees the bar with the tools dimmed, not a blank bar', bv.shown && bv.tools > 5 && bv.opacity < 1 && bv.reach === 'none' && !bv.edit, JSON.stringify(bv));
   ok('viewer is told it is view only', /view only/.test(bv.status), bv.status);
+  // pointer-events does not stop the keyboard: the viewer's tools must also be inert (no Tab, no Enter)
+  const inertV = await v.evaluate(() => [...document.querySelectorAll('#bar .tools')].every((t) => t.inert));
+  ok('viewer tools are inert, so Tab and Enter cannot reach them', inertV, String(inertV));
+  const inertE = await e.evaluate(() => [...document.querySelectorAll('#bar .tools')].every((t) => !t.inert));
+  ok('editor tools are not inert', inertE, String(inertE));
 
   // the socket never opens: the bar is still drawn, the tools are out of reach, and it says it is connecting
   const d = await ctx.newPage();
