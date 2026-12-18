@@ -2431,7 +2431,9 @@ impl Page {
                 Some(l) => (l.fill.clone(), l.grad),
                 None => (self.style.fc.clone(), self.style.gr),
             };
-            let from = gr.map(|g| format!("#{:06x}", g.from)).or_else(|| fc.clone());
+            let from = gr
+                .map(|g| format!("#{:06x}", g.from))
+                .or_else(|| fc.clone());
             match &from {
                 Some(c) => {
                     toggle(&d, "none", false);
