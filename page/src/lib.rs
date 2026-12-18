@@ -39,34 +39,12 @@ mod markup_tests {
     const HTML: &str = include_str!("../../web/index.html");
     const CSS: &str = include_str!("../../web/app.css");
 
-    /// The toolbar never clips on a phone: past a width the core tools stay, the rest sit
-    /// behind "More", and the bar wraps instead of scrolling.
+    /// The toolbar never clips on a phone: every tool stays on one row that slides sideways and
+    /// snaps a tool to the centre, so none is out of reach (A-297). "More" is not needed there.
     #[test]
-    fn the_toolbar_keeps_core_tools_and_folds_the_rest_behind_more_on_narrow_screens() {
+    fn the_toolbar_slides_every_tool_into_reach_on_narrow_screens() {
         let a = HTML.find(r#"<div id="bar""#).expect("bar");
         let bar = &HTML[a..a + HTML[a..].find("</div>").unwrap()];
-        let mut core = Vec::new();
-        let mut folded = 0;
-        for line in bar.lines().filter(|l| l.contains("<button")) {
-            let id = line
-                .split(r#"id=""#)
-                .nth(1)
-                .and_then(|s| s.split('"').next())
-                .unwrap();
-            if id == "moreBtn" {
-                continue;
-            }
-            let more = line
-                .split("class=\"")
-                .nth(1)
-                .and_then(|s| s.split('"').next())
-                .is_some_and(|c| c.split(' ').any(|w| w == "more"));
-            if more {
-                folded += 1;
-            } else {
-                core.push(id);
-            }
-        }
         for want in [
             "colorBtn",
             "penBtn",
@@ -74,23 +52,20 @@ mod markup_tests {
             "shapeBtn",
             "selectBtn",
             "undo",
+            "moreBtn",
         ] {
-            assert!(core.contains(&want), "{want} stays on the bar: {core:?}");
+            assert!(bar.contains(&format!(r#"id="{want}""#)), "{want} is on the bar");
         }
-        assert!(
-            core.len() <= 10,
-            "a phone-width row holds the core only: {core:?}"
-        );
-        assert!(folded >= 10);
-        assert!(bar.contains(r#"id="moreBtn""#) && !bar.contains(r#"id="moreBtn" class="tools""#));
         let media = &CSS[CSS
-            .find("@media (max-width: 760px) {\n  #bar")
+            .find("@media (max-width: 760px) {\n  /* A-297")
             .expect("narrow rule")..];
-        assert!(media.contains("flex-wrap: wrap") && media.contains("#bar .more { display: none"));
-        assert!(media.contains("#bar.open .more"));
+        let rule = media.split("#bar::-webkit-scrollbar").next().unwrap();
+        assert!(rule.contains("overflow-x: auto") && rule.contains("flex-wrap: nowrap"));
+        assert!(media.contains("scroll-snap-align: center"));
+        assert!(media.contains("#moreBtn { display: none"));
         assert!(
-            !media.split('}').next().unwrap().contains("overflow-x"),
-            "no sideways scroll"
+            !media.contains("#bar .more { display: none"),
+            "no tool is hidden on a phone"
         );
     }
 
