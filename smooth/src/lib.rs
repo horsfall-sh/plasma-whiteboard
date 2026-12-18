@@ -91,7 +91,9 @@ pub unsafe extern "C" fn wb_free(ptr: *mut f32, len: usize) {
 pub unsafe extern "C" fn wb_simplify(ptr: *mut f32, n: usize, eps: f32) -> usize {
     // a null pointer, a count whose `n * 3` overflows, or an `eps` that is not a finite,
     // non-negative number is refused: the points are left as they are
-    let Some(len) = n.checked_mul(3) else { return n };
+    let Some(len) = n.checked_mul(3) else {
+        return n;
+    };
     if ptr.is_null() || !eps.is_finite() || eps < 0.0 {
         return n;
     }
