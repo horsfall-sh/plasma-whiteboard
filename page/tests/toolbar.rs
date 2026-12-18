@@ -815,7 +815,7 @@ fn a_narrow_bar_shows_the_core_tools_and_folds_the_rest_behind_more() {
         .expect("the narrow rule");
     let rule = &CSS[media..];
     assert!(rule.contains("#bar .more { display: none !important; }"));
-    assert!(rule.contains("#bar.open .more:not(.tools):not([hidden])"));
+    assert!(rule.contains("#bar.open .more:not([hidden])"));
     assert!(
         !CSS.contains("overflow-x: auto; overscroll"),
         "the bar must not scroll sideways"
