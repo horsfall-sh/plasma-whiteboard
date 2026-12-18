@@ -24,15 +24,15 @@ const at = (page, id, x, y, r = 2) => page.evaluate(([id, x, y, r]) => {
   return m;
 }, [id, x, y, r]);
 // Pixels painted white on any canvas. The eraser used to paint white, and that hid the grid.
-const white = (page) => page.evaluate(() => {
+const white = (page, ids = ['base', 'ink', 'live']) => page.evaluate((ids) => {
   let n = 0;
-  for (const id of ['base', 'ink', 'live']) {
+  for (const id of ids) {
     const c = document.getElementById(id);
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
     for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] >= 250 && d[i + 1] >= 250 && d[i + 2] >= 250) n++;
   }
   return n;
-});
+}, ids);
 // What a person sees in one box of the page: a screenshot, decoded in a blank page of its own.
 async function seen(page, dec, box) {
   await page.mouse.move(900, 700);
@@ -195,7 +195,8 @@ try {
   await p.mouse.up(); await sleep(1000);
   const ends = [await at(q, 'ink', 320, 600), await at(q, 'ink', 450, 600), await at(q, 'ink', 620, 600)];
   ok('and the rest of that line stays', ends[0] > 0 && ends[1] === 0 && ends[2] > 0 && whole(await marks(q)), JSON.stringify(ends));
-  const wq = await white(q);
+  // the finished canvases only: the other person's eraser outline, with its white halo, is on the live canvas at their pointer
+  const wq = await white(q, ['base', 'ink']);
   // where the white is, if there is any: canvas, count and bounding box, so a failure says what it is
   const whereWhite = wq === 0 ? '' : ' ' + JSON.stringify(await q.evaluate(() => ['base', 'ink', 'live'].map((id) => {
     const c = document.getElementById(id); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
