@@ -95,9 +95,9 @@ body:not(.edit) #bar .tools { opacity: .35; pointer-events: none; }
 #msg:not([hidden]) ~ #loading, .needs:not([hidden]) ~ #loading { display: none; }
 #colorPair { position: relative; display: block; width: 30px; height: 28px; }
 #colorDot, #fillDot, #gradDot { position: absolute; display: block; width: 14px; height: 14px; border-radius: 50%; background: #888; box-sizing: border-box; border: 1px solid #0006; }
-#colorDot { left: 2px; top: 1px; z-index: 3; } /* covers the button centre: a plain tap on the button picks the line colour */
-#fillDot { left: 8px; top: 12px; z-index: 2; }
-#gradDot { right: 0; bottom: 0; z-index: 1; }
+#colorDot { left: 8px; top: 7px; z-index: 3; } /* covers the button centre: a plain tap on the button picks the line colour */
+#fillDot { left: 1px; top: 13px; z-index: 2; }
+#gradDot { right: 0; top: 0; z-index: 1; }
 #gradDot[hidden] { display: none; }
 /* no fill is the checkerboard, as in every picture editor (A-297) */
 #fillDot.none { background: conic-gradient(#fff 25%, #b8bec6 0 50%, #fff 0 75%, #b8bec6 0) 0 0 / 8px 8px; }
