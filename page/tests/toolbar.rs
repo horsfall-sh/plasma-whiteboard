@@ -775,10 +775,10 @@ fn an_open_menu_hides_the_page_turn_buttons() {
     assert!(!rule.contains("[hidden]"));
 }
 
-/// A-249 v0.5.13: on a narrow screen the bar wraps and never clips; only the core tools show,
-/// the rest fold behind `#moreBtn`. Reads markup and CSS text, not a rendered page.
+/// A-297 (was A-249 v0.5.13): on a narrow screen the bar is one row that slides sideways and every
+/// tool is in reach; no tool folds away. Reads markup and CSS text, not a rendered page.
 #[test]
-fn a_narrow_bar_shows_the_core_tools_and_folds_the_rest_behind_more() {
+fn a_narrow_bar_keeps_every_tool_on_one_sliding_row() {
     let core = [
         "colorBtn",
         "penBtn",
@@ -809,15 +809,17 @@ fn a_narrow_bar_shows_the_core_tools_and_folds_the_rest_behind_more() {
     );
     assert_eq!(attr(more, "aria-label"), Some("More tools"));
     assert_eq!(attr(more, "aria-expanded"), Some("false"));
-    // the folding rule: wrap, hide, show when open, and never scroll sideways
+    // A-297: on a phone held upright the bar is one row that slides sideways, every tool in reach
     let media = CSS
-        .find("@media (max-width: 760px) {\n  #bar { flex-wrap: wrap; }")
+        .find("@media (max-width: 760px) {\n  /* A-297")
         .expect("the narrow rule");
     let rule = &CSS[media..];
-    assert!(rule.contains("#bar .more { display: none !important; }"));
-    assert!(rule.contains("#bar.open .more:not([hidden])"));
+    assert!(rule.contains("overflow-x: auto"));
+    assert!(rule.contains("flex-wrap: nowrap"));
+    assert!(rule.contains("scroll-snap-align: center"));
+    assert!(rule.contains("#moreBtn { display: none"));
     assert!(
-        !CSS.contains("overflow-x: auto; overscroll"),
-        "the bar must not scroll sideways"
+        !rule.contains("#bar .more { display: none"),
+        "no tool may be folded away on a narrow screen"
     );
 }
