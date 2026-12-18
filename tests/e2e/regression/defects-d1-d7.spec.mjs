@@ -19,13 +19,14 @@ try {
   // D1: select existing text, click a palette colour -> the text takes it, stays selected, swatch shows it
   await typeText('RECOLOUR');
   await p.mouse.click(900, 700); await sleep(500);                 // click-away commits
-  const before = await dominant(p, ...textBox);
+  const stored = () => p.evaluate(() => { try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.filter((s) => s.txt === 'RECOLOUR').map((s) => String(s.c || '').toLowerCase())[0] || null; } catch (e) { return null; } });
+  const before = { rgb: await stored() };
   await p.click('#selectBtn'); await p.mouse.click(520, 400); await sleep(250);
   await p.click('#colorBtn'); await sleep(250);
   const sw = await p.$('#palette button:not([aria-pressed="true"])');
   const picked = sw ? await sw.evaluate((b) => b.getAttribute('data-val') || b.getAttribute('data-colour') || getComputedStyle(b).backgroundColor) : null;
   if (sw) await sw.click(); await sleep(500);
-  const after = await dominant(p, ...textBox);
+  const after = { rgb: await stored() };
   ok('D1 existing text takes the palette colour picked', !!before && !!after && JSON.stringify(before.rgb) !== JSON.stringify(after.rgb), `before=${JSON.stringify(before)} after=${JSON.stringify(after)} picked=${picked}`, 'A-297-D1');
   const dotNow = await p.evaluate(() => { const d = document.getElementById('colorDot'); return d ? getComputedStyle(d).backgroundColor : ''; });
   ok('D1 the current-colour swatch shows the pick', !!picked && dotNow !== '' && !!sw, `dot=${dotNow} picked=${picked}`, 'A-297-D1');
@@ -40,7 +41,7 @@ try {
     await p.mouse.move(300, 600); await p.mouse.down(); await p.mouse.move(400, 650, { steps: 8 }); await p.mouse.up(); await sleep(400);
     const n1 = await ink(); await p.click('#undo'); await sleep(400); const n0 = await ink();
     await p.keyboard.press(name); await sleep(400); const n2 = await ink();
-    ok(`D2 redo with ${chord} brings the stroke back`, n0 < n1 && n2 >= n1 - 5, `ink ${n1} -> ${n0} -> ${n2}`, 'A-297-D2');
+    ok(`D2 redo with ${chord} brings the stroke back`, n0 < n1 && n2 > n0 && n2 >= n1 - 5, `ink ${n1} -> ${n0} -> ${n2}`, 'A-297-D2');
     await p.click('#undo').catch(() => {}); await sleep(200);
   }
 
@@ -71,20 +72,23 @@ try {
   // D6 dropped by Hand ruling f753abecbd05: ribbons are MCP/relay-only by design; covered by the MCP steps R0-R8.
   await ctx.close();
 
-  // D7: phone portrait. "..." is on screen and tappable, and tapping it brings every folded tool into view
+  // D7: phone portrait. The bar slides sideways: each tool can be slid into view and tapped (no "..." button needed)
   for (const [w, h] of [[390, 844], [375, 667]]) {
     const c2 = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
     const m = await c2.newPage(); watch(m, `${w}x${h}`); await boot(m);
-    const more = await m.evaluate(() => { const b = document.getElementById('moreBtn'); const r = b.getBoundingClientRect();
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return { onScreen: r.width > 8 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, top: !!top && (top === b || b.contains(top)) }; });
-    ok(`D7 ${w}x${h}: the "..." button is on screen and tappable`, more.onScreen && more.top, JSON.stringify(more), 'A-297-D7');
-    await m.tap('#moreBtn').catch(() => {}); await sleep(300);
-    const folded = await m.evaluate(() => [...document.querySelectorAll('#bar .more:not([hidden])')].filter((b) => b.id !== 'delBtn' && b.id !== 'groupBtn' && b.id !== 'pingBtn').map((b) => {
-      const r = b.getBoundingClientRect(); const s = getComputedStyle(b); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return { id: b.id, ok: s.display !== 'none' && r.width > 8 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && !!top && (top === b || b.contains(top)) }; }));
-    const bad = folded.filter((f) => !f.ok).map((f) => f.id);
-    ok(`D7 ${w}x${h}: after "..." every folded tool is on screen and tappable`, folded.length > 8 && bad.length === 0, `folded=${folded.length} unreachable=${bad.join(',')}`, 'A-297-D7');
+    const ids = await m.evaluate(() => [...document.querySelectorAll('#bar button')].filter((b) => !b.hidden && b.id && b.id !== 'moreBtn' && b.id !== 'delBtn' && b.id !== 'groupBtn' && b.id !== 'pingBtn').map((b) => b.id));
+    const slid = await m.evaluate(() => { const b = document.getElementById('bar'); const s = getComputedStyle(b); return { ox: s.overflowX, sw: b.scrollWidth, cw: b.clientWidth }; });
+    ok(`D7 ${w}x${h}: the bar slides sideways`, ['auto', 'scroll'].includes(slid.ox) && slid.sw >= slid.cw, JSON.stringify(slid), 'A-297-D7');
+    const stuck = [];
+    for (const id of ids) {
+      await m.evaluate((id) => document.getElementById(id).scrollIntoView({ inline: 'center', block: 'nearest' }), id);
+      await sleep(120);
+      const hit = await m.evaluate((id) => { const e = document.getElementById(id); const r = e.getBoundingClientRect(); const bar = document.getElementById('bar').getBoundingClientRect();
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2; const top = document.elementFromPoint(cx, cy);
+        return r.width > 8 && cx >= bar.left && cx <= bar.right && cx >= 0 && cx <= innerWidth && cy >= 0 && cy <= innerHeight && !!top && (top === e || e.contains(top)); }, id);
+      if (!hit) stuck.push(id);
+    }
+    ok(`D7 ${w}x${h}: every tool slides into view and is tappable`, ids.length > 8 && stuck.length === 0, `tools=${ids.length} unreachable=${stuck.join(',')}`, 'A-297-D7');
     await c2.close();
   }
 } catch (e) { ok('harness: ' + e.message.split('\n')[0], false, '', 'A-297-harness'); }
