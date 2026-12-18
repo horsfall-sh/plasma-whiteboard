@@ -77,7 +77,8 @@ try {
     ok('new text takes the colour picked in the text menu', t.some(x => x.txt === 'newtext' && x.c === second.toLowerCase()), JSON.stringify(t));
     // text already there: select it, pick another colour
     await p.keyboard.press('Escape'); await sleep(100);
-    await p.click('#textBtn'); await sleep(100);
+    // a selected word turns the text button into its menu: only switch to the text tool when it is not already on
+    if (!(await p.evaluate(() => document.body.classList.contains('text')))) { await p.mouse.click(900, 700); await sleep(100); await p.click('#textBtn'); await sleep(100); }
     await p.mouse.click(300, 500); await sleep(300);
     await p.keyboard.type('oldtext'); await p.keyboard.press('Enter'); await waitText(p, 'oldtext');
     await p.keyboard.press('Escape'); await sleep(100);
