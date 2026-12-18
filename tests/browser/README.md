@@ -28,3 +28,4 @@ They are not part of `make test`: they need node, playwright-core and the browse
 - `toolbar`: the bar is drawn before the board answers; an editor sees every tool live; a viewer sees the tools dimmed and out of reach with "view only" in the status; with no socket answer the bar is still drawn and says it is connecting. Remove the `#bar .tools` rules in `web/app.css` (or put back `body:not(.ready) #bar { visibility: hidden }`) and it fails.
 
 - `a297.mjs`: the text colour menu colours new and selected text; on a 375x667 and 390x844 touch phone every toolbar tool slides into reach; a sweep presses every control on desktop and phone.
+- `a297b.mjs`: the colour picker header shows line, fill and gradient second colour as three labelled indicators that match the shape's real stroke and fill; no fill is a checkerboard; gradient off returns to a plain fill.
