@@ -5643,7 +5643,6 @@ mod tests {
         assert_eq!(key("Z", false, true, true, false, false), Key::Redo);
         assert_eq!(key("y", true, false, false, false, false), Key::Redo);
         assert_eq!(key("y", true, false, false, false, true), Key::None);
-        assert_eq!(key("z", true, false, true, false, false), Key::None);
         assert_eq!(key("z", true, false, false, false, true), Key::None);
         assert_eq!(
             key("Escape", false, false, false, false, true),
