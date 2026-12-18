@@ -54,7 +54,10 @@ mod markup_tests {
             "undo",
             "moreBtn",
         ] {
-            assert!(bar.contains(&format!(r#"id="{want}""#)), "{want} is on the bar");
+            assert!(
+                bar.contains(&format!(r#"id="{want}""#)),
+                "{want} is on the bar"
+            );
         }
         let media = &CSS[CSS
             .find("@media (max-width: 760px) {\n  /* A-297")
