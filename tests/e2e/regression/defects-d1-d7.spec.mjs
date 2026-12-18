@@ -38,7 +38,8 @@ try {
   await p.keyboard.press('Escape');
 
   // D2: redo. Undo a stroke, then Ctrl+Shift+Z and Ctrl+Y each bring it back
-  const ink = () => p.evaluate(() => { const c = document.getElementById('base'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) n++; return n; });
+  // pen strokes are on #ink, shapes on #base: count both
+  const ink = () => p.evaluate(() => { let n = 0; for (const id of ['base', 'ink']) { const c = document.getElementById(id); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) n++; } return n; });
   for (const [name, chord] of [['Control+Shift+z', 'Ctrl+Shift+Z'], ['Control+y', 'Ctrl+Y']]) {
     await p.click('#penBtn');
     await p.mouse.move(300, 600); await p.mouse.down(); await p.mouse.move(400, 650, { steps: 8 }); await p.mouse.up(); await sleep(400);

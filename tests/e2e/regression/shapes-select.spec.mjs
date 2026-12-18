@@ -36,7 +36,7 @@ try {
       return null;
     }, [my, b0.l - 4, b0.r + 4]);
     const ex = edge ?? (b0.l + 2);
-    await p.click('#selectBtn'); await p.mouse.click(ex, my); await sleep(250);
+    await p.click('#selectBtn'); await sleep(600);   // no click first: a click then a press within 400 ms is a double-click (text edit)
     await drag([ex, my], [ex + 150, my + 60]);
     const b1 = await box(...AREA);
     ok(`${s}: moves by a drag`, !!b1 && b1.l - b0.l > 80 && b1.t - b0.t > 30, `${JSON.stringify(b0)} -> ${JSON.stringify(b1)}`);

@@ -25,16 +25,15 @@ try {
   const f1 = await px(550, 400);
   ok('fill: light red swatch is in the style menu', had, '');
   ok('fill: the picked fill shows inside the rectangle', near(f1, '#fee2e2'), JSON.stringify(f1));
-  await p.keyboard.press('Escape');
+  await p.mouse.click(400, 400); await sleep(600);   // Escape would clear the selection: pick the shape again
   const had2 = await swatch('fill', 'none');
   const f2 = await px(550, 400);
   ok('no fill: the inside is empty again', had2 && f2[3] < 40, JSON.stringify(f2));
-  await p.keyboard.press('Escape');
+  await p.mouse.click(400, 400); await sleep(600);
   const had3 = await swatch('stroke', '#dc2626');
   let edge = null;
   for (const dx of [-2, -1, 0, 1, 2]) { const c = await px(400 + dx, 400); if (c[3] > 200) { edge = c; break; } }
   ok('outline: the picked outline colour is drawn on the edge', had3 && near(edge, '#dc2626', 50), JSON.stringify(edge));
-  await p.keyboard.press('Escape');
   await p.click('#undo'); await sleep(450);
   let e2 = null;
   for (const dx of [-2, -1, 0, 1, 2]) { const c = await px(400 + dx, 400); if (c[3] > 200) { e2 = c; break; } }
