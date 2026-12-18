@@ -4912,10 +4912,16 @@ fn wire(page: &Page) {
                     match k.as_str() {
                         "fs" => page.style.fs = input::fs_key(&v),
                         "ta" => page.style.ta = crate::shape::Align::from_key(&v),
-                        "tc" => page.style.tc = if v == "auto" { None } else { Some(v.clone()) },
+                        "tc" => {
+                            page.style.tc = if v == "auto" { None } else { Some(v.clone()) };
+                            // new free text is drawn in the pen colour
+                            if v != "auto" {
+                                page.color = Some(v.clone());
+                            }
+                        }
                         _ => {}
                     }
-                    page.show_toast("New shapes and arrows will use this.", None, 1500);
+                    page.show_toast("New text, shapes and arrows will use this.", None, 1500);
                 } else {
                     inp.restyle_sel(page, &k, &v);
                 }

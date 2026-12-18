@@ -232,12 +232,19 @@ body.edit.bucket #live { cursor: cell; }
 /* ---- narrow screens: core tools wrap in view, the rest fold behind the ... button (A-249 v0.5.13) ---- */
 #moreBtn { display: none; }
 @media (max-width: 760px) {
-  #bar { flex-wrap: wrap; }
-  #moreBtn { display: inline-block; }
-  #bar .more { display: none !important; }
-  #bar.open .more:not([hidden]) { display: inline-block !important; }
-  body.local #bar.open #pingBtn { display: none !important; }
-  #bar button, #bar .sep { flex: none; }
+  /* A-297: one row that slides sideways under a finger, every tool in it, so none is hidden by the
+     compressed view and the phone need not be turned. A tool can be centred (snap), and a fade at
+     either end shows there is more. */
+  #bar {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity;
+    scroll-padding: 0 40px; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
+    touch-action: pan-x; scrollbar-width: none; padding-inline: 14px;
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  }
+  #bar::-webkit-scrollbar { display: none; }
+  #moreBtn { display: none !important; }
+  #bar button, #bar .sep { flex: none; scroll-snap-align: center; }
 }
 
 /* ---- what a button does, by colour ---- */

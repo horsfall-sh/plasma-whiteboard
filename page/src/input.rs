@@ -1454,11 +1454,18 @@ impl Input {
         for it in self.sel_items(h) {
             let boxy = matches!(it.sh, Some(Shape::Box { .. }));
             let liney = matches!(it.sh, Some(Shape::Line { .. }));
-            if !own(open, me, it.l) || !(boxy || liney) {
+            // free text is a stroke that carries words: its colour is its stroke colour
+            let texty = it.txt.is_some() && it.sh.is_none() && matches!(key, "stroke" | "tc");
+            if !own(open, me, it.l) || !(boxy || liney || texty) {
                 continue;
             }
             let mut n = it.clone();
             match key {
+                "tc" if texty => {
+                    if let Some(c) = colour(val) {
+                        n.c = c;
+                    }
+                }
                 "fill" if boxy => {
                     n.st.fc = if val == "none" { None } else { colour(val) };
                     n.st.gr = None;
