@@ -81,7 +81,7 @@ async function drag(page, x0, y0, x1, y1) {
 
 // the bar's children in the order they come in, a separator as |
 const order = (page) => page.evaluate(() => [...document.getElementById('bar').children].map(e => e.classList.contains('sep') ? '|' : e.id).join(' '));
-const SECTION = ['#shapeBtn', '#dashBtn', '#headBtn', '#selectBtn'];
+const SECTION = ['#shapeBtn', '#styleBtn', '#dashBtn', '#headBtn', '#routeBtn', '#selectBtn'];
 // each of the four sits 4 px right of the one before, on one row and at one height: the gap
 // between two buttons, with no separator in it
 const inARow = async (page) => {
@@ -115,7 +115,7 @@ try {
 
   // where the line options are
   const o = await order(p);
-  ok('line style (with the weight) and arrowheads come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn dashBtn headBtn selectBtn bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
+  ok('the style, line style (with the weight), arrowheads and line route come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn styleBtn dashBtn headBtn routeBtn selectBtn bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
   let row = await inARow(p);
   ok('with the pen they sit side by side after it, 4 px apart, with no separator before Select', row.good, `(${row.at})`);
   const penRow = row.at;

@@ -11,7 +11,7 @@ const ok = (name, cond, extra = '') => { res.push(`${cond ? 'PASS' : 'FAIL'} ${n
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function watch(page, tag) {
-  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(`${tag} console.${m.type()}: ${m.text()}`); });
+  page.on('console', m => { if (m.location().url.endsWith('/api/history')) return; /* a relay with no history answers 404 by design */ if (m.type() === 'error' || m.type() === 'warning') errs.push(`${tag} console.${m.type()}: ${m.text()}`); });
   page.on('pageerror', e => errs.push(`${tag} pageerror: ${e.message}`));
 }
 const boot = async (page) => {
@@ -146,29 +146,26 @@ try {
   const rows = () => p.evaluate(() => Array.from(document.querySelectorAll('#swatches [data-c]')).map(b => b.getAttribute('data-c')).join(','));
   const mineRow = await rows();
   await p.click('#colorBtn'); await sleep(100);
-  const first = await p.evaluate(() => document.querySelector('#colorMenu button').id);
-  ok('row 1 of the dropdown is New colour, and the picker is not showing yet', first === 'newColour' && (await p.evaluate(() => document.getElementById('colorPicker').hidden)), first);
+  const first = await p.evaluate(() => document.querySelector('#colorMenu > button').id);
+  ok('the first row of the dropdown, under the Line/Fill switch and the palette, is New colour, and the picker is not showing yet', first === 'newColour' && (await p.evaluate(() => document.getElementById('colorPicker').hidden)), first);
   await p.click('#newColour'); await sleep(100);
   ok('New colour opens the picker', !(await p.evaluate(() => document.getElementById('colorPicker').hidden)) && (await opens(p)) === 'colorMenu');
   const shade = async (fx, fy) => { const r = await p.evaluate(() => { const b = document.getElementById('shadeArea').getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; }); await p.mouse.click(r.l + r.w * fx, r.t + r.h * fy); };
   await shade(0.9, 0.1); await sleep(100);
   const r1 = await rows();
-  ok('picking there closes the menus, and the colour sits at the top of the list', (await opens(p)) === '' && r1.split(',')[0] !== '' && r1.split(',').length === mineRow.split(',').length + 1 && !mineRow.split(',').includes(r1.split(',')[0]), `${mineRow} -> ${r1}`);
-  await p.click('#colorBtn'); await sleep(100);
-  await p.click('#newColour'); await sleep(100);
+  ok('picking there keeps the menu open (a pick does not close it), and the colour sits at the top of the list', (await opens(p)) === 'colorMenu' && r1.split(',')[0] !== '' && r1.split(',').length === mineRow.split(',').length + 1 && !mineRow.split(',').includes(r1.split(',')[0]), `${mineRow} -> ${r1}`);
+  // the menu and the picker are still open after a pick
   await shade(0.4, 0.1); await sleep(100);
   const r2 = await rows();
   ok('a second new colour goes above the first', r2.split(',').length === r1.split(',').length + 1 && r2.split(',')[1] === r1.split(',')[0], `${r1} -> ${r2}`);
-  await p.click('#colorBtn'); await sleep(100);
   await p.click(`#swatches [data-c="${r2.split(',')[1]}"]`); await sleep(100);
   const r3 = await rows();
-  ok('re-picking a recent colour moves it to the top, with no duplicate, and closes', (await opens(p)) === '' && r3.split(',')[0] === r2.split(',')[1] && r3.split(',').length === r2.split(',').length && new Set(r3.split(',')).size === r3.split(',').length, `${r2} -> ${r3}`);
+  ok('re-picking a recent colour moves it to the top, with no duplicate, and the menu stays open', (await opens(p)) === 'colorMenu' && r3.split(',')[0] === r2.split(',')[1] && r3.split(',').length === r2.split(',').length && new Set(r3.split(',')).size === r3.split(',').length, `${r2} -> ${r3}`);
   await p.click('#eraser'); await sleep(100);
   const er = await tool(p);
-  await p.click('#colorBtn'); await sleep(100);
+  if ((await opens(p)) !== 'colorMenu') { await p.click('#colorBtn'); await sleep(100); }
   await p.click(`#swatches [data-c="${r3.split(',')[1]}"]`); await sleep(100);
-  ok('with the eraser in hand, choosing a colour switches back to the pen', er === 'eraser' && (await tool(p)) === 'penBtn' && (await opens(p)) === '', `${er} ${await tool(p)} ${await opens(p)}`);
-  await p.click('#colorBtn'); await sleep(100);
+  ok('with the eraser in hand, choosing a colour switches back to the pen', er === 'eraser' && (await tool(p)) === 'penBtn' && (await opens(p)) === 'colorMenu', `${er} ${await tool(p)} ${await opens(p)}`);
   await p.mouse.click(5, 300); await sleep(100);
   ok('a tap outside puts the picker away', (await opens(p)) === '', await opens(p));
 

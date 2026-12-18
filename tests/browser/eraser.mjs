@@ -9,7 +9,7 @@ const ok = (name, cond, extra = '') => { res.push(`${cond ? 'PASS' : 'FAIL'} ${n
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function watch(page, tag) {
-  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(`${tag} console.${m.type()}: ${m.text()}`); });
+  page.on('console', m => { if (m.location().url.endsWith('/api/history')) return; /* a relay with no history answers 404 by design */ if (m.type() === 'error' || m.type() === 'warning') errs.push(`${tag} console.${m.type()}: ${m.text()}`); });
   page.on('pageerror', e => errs.push(`${tag} pageerror: ${e.message}`));
 }
 // How opaque one canvas is around a point of the page: 0 means nothing is drawn there. The

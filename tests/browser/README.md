@@ -24,5 +24,5 @@ Each script drives the page in a headless browser against a local relay and prin
 
 They are not part of `make test`: they need node, playwright-core and the browsers.
 - `instant`: a pen's ink shows within 100 ms of its first moves with the pen still down; the toolbar dims while it writes and does not move or change size, and comes back as it was; the board refuses browser touch gestures and selection; after a pen has been seen one finger writes and pans nothing and two fingers pan.
-- `toolbar`: the bar is drawn before the board answers; an editor sees every tool live; a viewer sees the tools dimmed and out of reach with "view only" in the status; with no socket answer the bar is still drawn and says it is connecting. Remove the `#bar .tools` rules in `web/app.css` (or put back `body:not(.ready) #bar { visibility: hidden }`) and it fails.
   Replace `opacity: .12;` in the `body.drawing #bar` rule of `web/app.css` with `display: none;` and it fails.
+- `toolbar`: the bar is drawn before the board answers; an editor sees every tool live; a viewer sees the tools dimmed and out of reach with "view only" in the status; with no socket answer the bar is still drawn and says it is connecting. Remove the `#bar .tools` rules in `web/app.css` (or put back `body:not(.ready) #bar { visibility: hidden }`) and it fails.

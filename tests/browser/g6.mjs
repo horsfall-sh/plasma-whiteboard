@@ -21,7 +21,7 @@ for (const name of ['firefox', 'chromium']) {
     ok(`${name}: no card while the page works`, !(await shown()));
     // force a panic at a real call site: canvas() expects createElement to succeed
     await p.evaluate(() => { const ce = Document.prototype.createElement; Document.prototype.createElement = function (t, ...r) { if (String(t).toLowerCase() === 'canvas') throw new Error('forced by the G6 test'); return ce.call(this, t, ...r); }; });
-    await p.click('#crumpleBtn'); await sleep(2500);
+    await p.click('#crumpleBtn'); await sleep(300); await p.click('#crumpleBtn'); await sleep(2500); // the bin asks first, a second press does it
     if (!(await shown())) { await p.click('#shelfBtn').catch(() => {}); await sleep(800); }
     ok(`${name}: a panic shows the card`, await shown(), JSON.stringify(await p.evaluate(() => document.getElementById('broke').textContent)));
     ok(`${name}: the panic is logged`, logs.some(l => /the page stopped/.test(l)), JSON.stringify(logs.slice(0, 3)).slice(0, 300));
