@@ -2767,7 +2767,8 @@ impl Input {
         let now: Vec<String> = back.iter().map(|b| b.id.clone()).collect();
         let mine = h.mine().len();
         self.change(h, &live, back);
-        if !snap.is_empty() {
+        // an undone delete has no `snap` but still has something to redo: take `now` off again
+        if !snap.is_empty() || !now.is_empty() {
             self.redo.push(Redo {
                 now,
                 items: snap,
@@ -2794,13 +2795,20 @@ impl Input {
             .iter()
             .filter_map(|id| h.board().get(id).cloned())
             .collect();
+        if old.len() != r.now.len() {
+            return; // what undo put back was deleted since: redo must not bring it back
+        }
         let new: Vec<Item> = r
             .items
             .into_iter()
-            .map(|i| Item {
-                id: h.new_id(),
-                q: None,
-                ..i
+            .map(|mut i| {
+                // keep the place in the stack: the board's `q` goes to `z` as undo does
+                i.st.z = i.st.z.or(i.q);
+                Item {
+                    id: h.new_id(),
+                    q: None,
+                    ..i
+                }
             })
             .collect();
         if !self.sel.is_empty() {
@@ -8584,5 +8592,48 @@ mod tests {
         let p = at(&h, x + 0.3, y);
         i.moved(&mut h, &p, &[]);
         assert!(!hov(&h), "a selected line has its handles instead");
+    }
+
+    /// A-297 (syrio unit 2): undoing a delete leaves a Redo that takes the line off again, and a
+    /// redo never brings back what someone deleted in between.
+    #[test]
+    fn redo_follows_an_undone_delete_and_never_resurrects_a_remotely_deleted_item() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Pen;
+        drag(&mut h, &mut i, (x, y), (x + 0.2, y + 0.02));
+        h.pen.tool = Tool::Select;
+        h.now += 1000.0;
+        pen_tap(&mut h, &mut i, x + 0.1, y + 0.01, (2.0, -2.0));
+        assert_eq!(i.sel.len(), 1);
+        i.delete_sel(&mut h);
+        assert_eq!(h.board.strokes.len(), 0);
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 1, "undo brings it back");
+        assert_eq!(i.redo.len(), 1, "and leaves a redo");
+        i.redo(&mut h);
+        assert_eq!(h.board.strokes.len(), 0, "redo deletes it again");
+        // undo, then the restored item is deleted by someone else: redo brings nothing back
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 1);
+        let id = h.board.strokes[0].id.clone();
+        h.board.remove(&id);
+        i.redo(&mut h);
+        assert_eq!(h.board.strokes.len(), 0, "a remotely deleted item stays deleted");
+    }
+
+    /// A-297 (syrio unit 2): a redone item keeps its place in the stack.
+    #[test]
+    fn redo_keeps_the_place_in_the_stack() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        let (x, y) = mid(&h);
+        h.pen.tool = Tool::Pen;
+        drag(&mut h, &mut i, (x, y), (x + 0.2, y + 0.02));
+        h.board.strokes[0].q = Some(7.0);
+        i.undo(&mut h);
+        assert_eq!(h.board.strokes.len(), 0);
+        i.redo(&mut h);
+        assert_eq!(h.board.strokes.len(), 1);
+        assert_eq!(h.board.strokes[0].st.z, Some(7.0), "z carries the old q");
     }
 }

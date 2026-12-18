@@ -89,7 +89,32 @@ pub unsafe extern "C" fn wb_free(ptr: *mut f32, len: usize) {
 /// `ptr` must point to at least `n * 3` initialised f32 values.
 #[no_mangle]
 pub unsafe extern "C" fn wb_simplify(ptr: *mut f32, n: usize, eps: f32) -> usize {
-    simplify(core::slice::from_raw_parts_mut(ptr, n * 3), eps)
+    // a null pointer, a count whose `n * 3` overflows, or an `eps` that is not a finite,
+    // non-negative number is refused: the points are left as they are
+    let Some(len) = n.checked_mul(3) else { return n };
+    if ptr.is_null() || !eps.is_finite() || eps < 0.0 {
+        return n;
+    }
+    simplify(core::slice::from_raw_parts_mut(ptr, len), eps)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn wb_simplify_refuses_bad_arguments_and_leaves_the_points() {
+        let mut p = [0.0f32, 0.0, 0.5, 0.5, 0.0, 0.5];
+        let q = p;
+        unsafe {
+            assert_eq!(wb_simplify(core::ptr::null_mut(), 2, 0.001), 2);
+            assert_eq!(wb_simplify(p.as_mut_ptr(), usize::MAX, 0.001), usize::MAX);
+            assert_eq!(wb_simplify(p.as_mut_ptr(), 2, f32::NAN), 2);
+            assert_eq!(wb_simplify(p.as_mut_ptr(), 2, f32::INFINITY), 2);
+            assert_eq!(wb_simplify(p.as_mut_ptr(), 2, -1.0), 2);
+        }
+        assert_eq!(p, q);
+    }
 }
 
 #[cfg(test)]

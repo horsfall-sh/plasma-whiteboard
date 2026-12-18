@@ -44,12 +44,14 @@ fn window_size() -> (f64, f64) {
         .inner_width()
         .ok()
         .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite()) // NaN or infinite would make the aspect non-finite
         .unwrap_or(1.0)
         .max(1.0);
     let vh = w
         .inner_height()
         .ok()
         .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite()) // NaN or infinite would make the aspect non-finite
         .unwrap_or(1.0)
         .max(1.0);
     (vw, vh)
