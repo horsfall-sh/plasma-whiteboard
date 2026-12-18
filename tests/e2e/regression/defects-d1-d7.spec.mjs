@@ -80,7 +80,7 @@ try {
       return { onScreen: r.width > 8 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, top: !!top && (top === b || b.contains(top)) }; });
     ok(`D7 ${w}x${h}: the "..." button is on screen and tappable`, more.onScreen && more.top, JSON.stringify(more), 'A-297-D7');
     await m.tap('#moreBtn').catch(() => {}); await sleep(300);
-    const folded = await m.evaluate(() => [...document.querySelectorAll('#bar .more:not([hidden])')].filter((b) => b.id !== 'delBtn' && b.id !== 'groupBtn').map((b) => {
+    const folded = await m.evaluate(() => [...document.querySelectorAll('#bar .more:not([hidden])')].filter((b) => b.id !== 'delBtn' && b.id !== 'groupBtn' && b.id !== 'pingBtn').map((b) => {
       const r = b.getBoundingClientRect(); const s = getComputedStyle(b); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return { id: b.id, ok: s.display !== 'none' && r.width > 8 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && !!top && (top === b || b.contains(top)) }; }));
     const bad = folded.filter((f) => !f.ok).map((f) => f.id);

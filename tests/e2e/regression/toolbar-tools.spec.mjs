@@ -9,6 +9,7 @@ try {
   ok('bar lists the 25 tools in the A-142 order', JSON.stringify(ids) === JSON.stringify(TOOLS), ids.join(','));
   for (const id of TOOLS) {
     if (id === 'delBtn' || id === 'groupBtn') continue;   // only live with a selection
+    if (id === 'pingBtn' || id === 'moreBtn') continue;   // ping is hidden on a private local board (app.css), more only shows on a phone width
     const st = await p.evaluate((id) => {
       const b = document.getElementById(id); if (!b) return null;
       const r = b.getBoundingClientRect(); const s = getComputedStyle(b);
