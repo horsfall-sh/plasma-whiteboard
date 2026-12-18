@@ -22,7 +22,8 @@ try {
   let t = await waitText('newtext', second);
   ok('new text takes the colour picked in the text menu', t.some((x) => x.txt === 'newtext' && x.c === second.toLowerCase()), JSON.stringify(t), KNOWN);
   await p.keyboard.press('Escape'); await sleep(100);
-  await p.click('#textBtn'); await sleep(100);
+  // the text tool is still on after the first word: clicking #textBtn again would open its menu, not place text
+  if (!(await p.evaluate(() => document.body.classList.contains('text')))) { await p.click('#textBtn'); await sleep(100); }
   await p.mouse.click(300, 500); await sleep(300);
   await p.keyboard.type('oldtext'); await p.keyboard.press('Enter'); await sleep(300);
   await p.keyboard.press('Escape'); await sleep(100);

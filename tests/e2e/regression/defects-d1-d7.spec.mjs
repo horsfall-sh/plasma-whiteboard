@@ -11,7 +11,8 @@ try {
 
   // text typed in the pen's colour so D1 and D3 can see it
   const typeText = async (txt, x = 500, y = 400) => {
-    await p.click('#textBtn'); await p.mouse.click(x, y); await sleep(200);
+    if (!(await p.evaluate(() => document.body.classList.contains('text')))) await p.click('#textBtn');
+    await p.mouse.click(x, y); await sleep(200);
     await p.keyboard.type(txt, { delay: 30 });
   };
   const textBox = [480, 370, 780, 440];
@@ -41,7 +42,8 @@ try {
   for (const [name, chord] of [['Control+Shift+z', 'Ctrl+Shift+Z'], ['Control+y', 'Ctrl+Y']]) {
     await p.click('#penBtn');
     await p.mouse.move(300, 600); await p.mouse.down(); await p.mouse.move(400, 650, { steps: 8 }); await p.mouse.up(); await sleep(400);
-    const n1 = await ink(); await p.click('#undo'); await sleep(400); const n0 = await ink();
+    const n1 = await ink(); await p.keyboard.press('Control+z'); await sleep(400); let n0 = await ink();
+    if (n0 >= n1) { await p.click('#undo').catch(() => {}); await sleep(400); n0 = await ink(); }
     await p.keyboard.press(name); await sleep(400); const n2 = await ink();
     ok(`D2 redo with ${chord} brings the stroke back`, n0 < n1 && n2 > n0 && n2 >= n1 - 5, `ink ${n1} -> ${n0} -> ${n2}`, 'A-297-D2');
     await p.click('#undo').catch(() => {}); await sleep(200);
