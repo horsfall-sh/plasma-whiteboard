@@ -68,9 +68,7 @@ try {
   ok('D5 every shape-menu item has an accessible label', unnamed.length === 0, `unnamed=${unnamed.join(',')}`, 'A-297-D5');
   await p.keyboard.press('Escape');
 
-  // D6: ribbons have a UI control, or are declared MCP-only. Fails until one of the two is settled by ravens.
-  const ribbonUi = await p.evaluate(() => /ribbon/i.test(document.getElementById('bar').outerHTML + document.getElementById('shapeMenu').outerHTML));
-  ok('D6 a ribbon control exists in the bar or shape menu (or the board declares MCP-only: update this test)', ribbonUi, '', 'A-297-D6');
+  // D6 dropped by Hand ruling f753abecbd05: ribbons are MCP/relay-only by design; covered by the MCP steps R0-R8.
   await ctx.close();
 
   // D7: phone portrait. "..." is on screen and tappable, and tapping it brings every folded tool into view
