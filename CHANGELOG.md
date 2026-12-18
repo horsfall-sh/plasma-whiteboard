@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (A-270, round 7: dense boards, fix lines, page load)
+## v0.5.19.1 (A-291 ribbons, A-142 toolbar, A-270 round 7; marker)
 
 - Routes keep out of frames they have no end in and, on dense boards, off other lines. A written route is
   drawn and linted as long as it still fits its ends. New lint `arrow_through_frame`.
