@@ -8619,7 +8619,11 @@ mod tests {
         let id = h.board.strokes[0].id.clone();
         h.board.remove(&id);
         i.redo(&mut h);
-        assert_eq!(h.board.strokes.len(), 0, "a remotely deleted item stays deleted");
+        assert_eq!(
+            h.board.strokes.len(),
+            0,
+            "a remotely deleted item stays deleted"
+        );
     }
 
     /// A-297 (syrio unit 2): a redone item keeps its place in the stack.
