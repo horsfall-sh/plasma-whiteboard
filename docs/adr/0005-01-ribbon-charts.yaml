@@ -113,6 +113,6 @@ acceptance_overall:
   - moving a box in the browser moves its lines (bound lines, step 2).
   - Forge rows (test-native, wasm, mcp-e2e, local-e2e) pass for each step; steps 1 and 2 are the next batch.
 implementation:
-  status: not-implemented
+  status: partial
   evidence:
-    - "plasma-whiteboard@c34c8872ed09741c987c6f40892fab36ab563629 steps 1-2 built on a291-build (order a31ae203e533), Forge rows pending; flips to partial after peer review"
+    - "plasma-whiteboard@c34c8872ed09741c987c6f40892fab36ab563629 steps 1-2 built on a291-build (order a31ae203e533); Forge 7 default rows ALL PASS; peer review PASS at fffa8202; relay-test row (relay/tests/relay.rs, wb_load replace test) not yet run: times out in golden.rs on base too; steps 3-5 not built"
