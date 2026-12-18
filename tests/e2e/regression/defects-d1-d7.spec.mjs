@@ -20,12 +20,14 @@ try {
   await typeText('RECOLOUR');
   await p.mouse.click(900, 700); await sleep(500);                 // click-away commits
   const stored = () => p.evaluate(() => { try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.filter((s) => s.txt === 'RECOLOUR').map((s) => String(s.c || '').toLowerCase())[0] || null; } catch (e) { return null; } });
+  for (let i = 0; i < 40 && !(await stored()); i++) await sleep(150);
   const before = { rgb: await stored() };
   await p.click('#selectBtn'); await p.mouse.click(520, 400); await sleep(250);
   await p.click('#colorBtn'); await sleep(250);
   const sw = await p.$('#palette button:not([aria-pressed="true"])');
   const picked = sw ? await sw.evaluate((b) => b.getAttribute('data-val') || b.getAttribute('data-colour') || getComputedStyle(b).backgroundColor) : null;
   if (sw) await sw.click(); await sleep(500);
+  const prev = before.rgb; for (let i = 0; i < 40 && (await stored()) === prev; i++) await sleep(150);
   const after = { rgb: await stored() };
   ok('D1 existing text takes the palette colour picked', !!before && !!after && JSON.stringify(before.rgb) !== JSON.stringify(after.rgb), `before=${JSON.stringify(before)} after=${JSON.stringify(after)} picked=${picked}`, 'A-297-D1');
   const dotNow = await p.evaluate(() => { const d = document.getElementById('colorDot'); return d ? getComputedStyle(d).backgroundColor : ''; });

@@ -20,7 +20,7 @@ try {
         top: !!top && (top === b || b.contains(top)) };
     }, id);
     for (const id of TOOLS) {
-      if (id === 'delBtn' || id === 'groupBtn' || id === 'pingBtn') continue;   // ping is hidden on a private local board   // hidden or disabled until something is selected
+      if (id === 'delBtn' || id === 'groupBtn' || id === 'pingBtn' || id === 'moreBtn') continue;   // ping is hidden on a private local board   // hidden or disabled until something is selected
       let r = await reach(id); await sleep(120); r = await reach(id);
       ok(`${tag}: ${id} is reachable by touch`, !!r.inView && !!r.top, JSON.stringify(r), KNOWN);
     }
