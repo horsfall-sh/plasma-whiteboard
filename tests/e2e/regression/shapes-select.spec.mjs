@@ -26,7 +26,7 @@ try {
     ok(`${s}: draws something`, !!b0, JSON.stringify(b0));
     if (!b0) continue;
     // an unfilled shape is hit on its outline, not its middle: find the first inked pixel on the middle row
-    const my = (b0.t + b0.b) / 2;
+    const my = b0.t + (b0.b - b0.t) * 0.3;   // not the middle: the selected shape's resize handles sit on the edge midpoints
     const edge = await p.evaluate(([y, x0, x1]) => {
       const c = document.getElementById('base'); const q = c.getBoundingClientRect(); const sx = c.width / q.width;
       const Y = Math.round((y - q.top) * sx); const X0 = Math.round((x0 - q.left) * sx); const W = Math.round((x1 - x0) * sx);

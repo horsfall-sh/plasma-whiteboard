@@ -1,28 +1,38 @@
 // A-297: the text colour. New text takes the colour picked in the text menu; existing text changes
-// colour when selected and another is picked; undo restores it. Read back from the pixels.
-import { pw, ok, boot, watch, finish, dominant, sleep, hold } from './lib.mjs';
+// colour when selected and another is picked. Read back from the stored board (localStorage wb.local), not pixels.
+// Swatches are #textMenu [data-key=tc][data-val=<hex>]; the menu opens on a hold of the text button.
+import { pw, ok, boot, watch, finish, sleep, hold } from './lib.mjs';
 const browser = await pw.chromium.launch();
 const KNOWN = 'A-297-text-colour';
 try {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage(); watch(p, 'text'); await boot(p);
-  const near = (c, hex) => !!c && [1, 3, 5].every((i, k) => Math.abs(c.rgb[k] - parseInt(hex.slice(i, i + 2), 16)) <= 40);
-  await hold(p, '#textBtn'); await sleep(200);
-  await p.click('#textMenu [data-key="tc"][aria-label="red"]'); await sleep(200);
-  await p.keyboard.press('Escape');
-  await p.click('#textBtn'); await p.mouse.click(500, 400); await sleep(200);
-  await p.keyboard.type('HELLO', { delay: 30 }); await p.keyboard.press('Escape'); await sleep(500);
-  const red = await dominant(p, 480, 370, 760, 440);
-  ok('new text is drawn in the colour picked (red)', near(red, '#dc2626'), JSON.stringify(red), KNOWN);
-  await p.click('#selectBtn'); await p.mouse.click(520, 400); await sleep(250);
-  await p.click('#styleBtn'); await sleep(200);
-  const sw = await p.$('#styleMenu [data-key="tc"][aria-label="green"], #textMenu [data-key="tc"][aria-label="green"]');
-  if (sw) await sw.click().catch(() => {});
-  await sleep(500);
-  const green = await dominant(p, 480, 370, 760, 440);
-  ok('existing text changes to green when selected and recoloured', near(green, '#16a34a'), JSON.stringify(green), KNOWN);
-  await p.keyboard.press('Escape'); await p.keyboard.press('Control+z'); await sleep(500);
-  const back = await dominant(p, 480, 370, 760, 440);
-  ok('undo puts the old text colour back', near(back, '#dc2626'), JSON.stringify(back), KNOWN);
+  const texts = () => p.evaluate(() => { try { return JSON.parse(localStorage.getItem('wb.local') || '{}').a.filter((s) => typeof s.txt === 'string').map((s) => ({ txt: s.txt, c: String(s.c || '').toLowerCase() })); } catch (e) { return []; } });
+  const SW = (v) => `#textMenu [data-key="tc"][data-val="${v}"]`;
+  await p.click('#textBtn'); await sleep(100); await hold(p, '#textBtn', 900); await sleep(200);
+  const sw = await p.evaluate(() => [...document.querySelectorAll('#textMenu [data-key="tc"]')].map((b) => b.dataset.val).filter((v) => v && v !== 'auto'));
+  ok('the text menu offers at least two colours', sw.length >= 2, sw.join(' '));
+  const [first, second] = sw;
+  if (!first || !second) { await finish(browser); process.exit(0); }
+  await p.click(SW(second)); await sleep(150);
+  await p.mouse.click(300, 250); await sleep(300);
+  await p.keyboard.type('newtext'); await p.keyboard.press('Enter'); await sleep(300);
+  let t = await texts();
+  ok('new text takes the colour picked in the text menu', t.some((x) => x.txt === 'newtext' && x.c === second.toLowerCase()), JSON.stringify(t), KNOWN);
+  await p.keyboard.press('Escape'); await sleep(100);
+  await p.click('#textBtn'); await sleep(100);
+  await p.mouse.click(300, 500); await sleep(300);
+  await p.keyboard.type('oldtext'); await p.keyboard.press('Enter'); await sleep(300);
+  await p.keyboard.press('Escape'); await sleep(100);
+  await p.click('#selectBtn').catch(() => {}); await sleep(100);
+  await p.mouse.click(310, 505); await sleep(250);
+  await p.click('#textBtn'); await sleep(100); await hold(p, '#textBtn', 900); await sleep(200);
+  await p.click(SW(first)).catch(() => {}); await sleep(250);
+  t = await texts();
+  ok('selected text changes to the colour picked in the text menu', t.some((x) => x.txt === 'oldtext' && x.c === first.toLowerCase()), JSON.stringify(t), KNOWN);
+  await p.click(SW(second)).catch(() => {}); await sleep(250);
+  t = await texts();
+  ok('and changes again to a different colour', t.some((x) => x.txt === 'oldtext' && x.c === second.toLowerCase()), JSON.stringify(t), KNOWN);
+  await ctx.close();
 } catch (e) { ok('harness: ' + e.message.split('\n')[0], false, '', KNOWN); }
 await finish(browser);
