@@ -40,25 +40,25 @@ try {
   await p.click('#slotSecondary'); await sleep(150);
   await p.click('#gradOn'); await sleep(300);
   s = (await shapes(p))[0]; d = await dots(p);
-  ok('gradient on: the shape stores a gradient', !!s?.st?.gr, JSON.stringify(s?.st || {}));
+  ok('gradient on: the shape stores a gradient', !!s?.sh?.gr, JSON.stringify(s?.sh || {}));
   ok('gradient on: the gradient indicator is shown', d.grad.shown);
-  ok('gradient on: the gradient indicator is the second colour', !!s?.st?.gr && d.grad.shown && hex(d.grad.bg) === ('#' + (s.st.gr.to >>> 0).toString(16).padStart(6, '0')), `(${hex(d.grad.bg)} vs ${JSON.stringify(s?.st?.gr)})`);
+  ok('gradient on: the gradient indicator is the second colour', !!s?.sh?.gr && d.grad.shown && hex(d.grad.bg) === String(s.sh.gr.t).toLowerCase(), `(${hex(d.grad.bg)} vs ${JSON.stringify(s?.sh?.gr)})`);
   ok('gradient on: the line indicator is still the real stroke', hex(d.line.bg) === stroke);
   ok('gradient on: the active indicator is outlined', d.fill.act || d.grad.act);
 
   // off again: a plain fill, nothing stale
   await p.click('#gradFlat'); await sleep(300);
   s = (await shapes(p))[0]; d = await dots(p);
-  ok('gradient off: the shape has no gradient', !s?.st?.gr, JSON.stringify(s?.st || {}));
+  ok('gradient off: the shape has no gradient', !s?.sh?.gr, JSON.stringify(s?.sh || {}));
   ok('gradient off: the gradient indicator is gone', !d.grad.shown);
-  const fc = (s?.st?.fc || '').toLowerCase();
+  const fc = (s?.sh?.fc || '').toLowerCase();
   ok('gradient off: the fill indicator is the shape\'s solid fill', !!fc && !d.fill.none && hex(d.fill.bg) === fc, `(${hex(d.fill.bg)} vs ${fc})`);
   ok('gradient off: the fill indicator is not a gradient', !/gradient/.test(d.fill.img) || d.fill.img === 'none');
 
   // no fill: a checkerboard, not the slash circle
   await p.click('#palette [data-c=none]').catch(() => {}); await sleep(300);
   s = (await shapes(p))[0]; d = await dots(p);
-  ok('no fill: the shape has no fill', !s?.st?.fc || s.st.fc === 'none', JSON.stringify(s?.st || {}));
+  ok('no fill: the shape has no fill', !s?.sh?.fc || s.sh.fc === 'none', JSON.stringify(s?.sh || {}));
   ok('no fill: the fill indicator is the checkerboard', d.fill.none && /conic|repeating|linear/.test(d.fill.img) && !/rgb\(2[0-9]{2},\s*[0-6]?\d,\s*[0-6]?\d\)/.test(d.fill.img.replace(/rgb\(255, 255, 255\)/g, '')), d.fill.img.slice(0, 80));
   ok('no fill: the gradient indicator stays hidden', !d.grad.shown);
   ok('no fill: the palette shows no stale gradient (no-fill is chosen)', await p.evaluate(() => !!document.querySelector('#palette [data-c=none].on')));
