@@ -115,7 +115,7 @@ try {
 
   // where the line options are
   const o = await order(p);
-  ok('the style, line style (with the weight), arrowheads and line route come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn styleBtn dashBtn headBtn routeBtn selectBtn bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
+  ok('the style, line style (with the weight), arrowheads and line route come right after the shape picker, and one separator closes the run before the eraser', o.includes('shapeBtn styleBtn dashBtn headBtn routeBtn selectBtn | bucketBtn groupBtn delBtn | eraser undo'), `(${o})`);
   let row = await inARow(p);
   ok('with the pen they sit side by side after it, 4 px apart, with no separator before Select', row.good, `(${row.at})`);
   const penRow = row.at;
@@ -134,12 +134,12 @@ try {
   ok('a pick shuts the line style menu and is marked in it', (await open(p)) === '' && (await picked(p, 'dashMenu')) === 'dot', `(open: ${await open(p)}; marked: ${await picked(p, 'dashMenu')})`);
   await pick(p, '#dashBtn', '#dashMenu [data-lw="0.009"]');
   ok('and so with the weight', (await open(p)) === '' && (await pickedW(p)) === '0.009', `(open: ${await open(p)}; marked: ${await pickedW(p)})`);
-  // one colour button: a tap opens the dropdown, New colour shows the picker, a press on the hue strip picks (and shuts the menus); a second round presses the shade area's bright, saturated corner
+  // one colour button: a tap opens the dropdown, New colour shows the picker, a press on the hue strip picks (and the menu stays open); a second round presses the shade area's bright, saturated corner
   { await p.click('#colorBtn'); await sleep(150); await p.click('#newColour'); await sleep(150);
     const hb = await (await p.$('#hueStrip')).boundingBox();
     await p.mouse.click(hb.x + hb.width / 3, hb.y + hb.height / 2); await sleep(150);
     // a hue alone leaves a near-black shade black: press the shade area at its bright, saturated corner too
-    await p.click('#colorBtn'); await sleep(150); await p.click('#newColour'); await sleep(150);
+    // a pick keeps the menu and the picker open, so the second round needs no new taps
     const sb = await (await p.$('#shadeArea')).boundingBox();
     await p.mouse.click(sb.x + sb.width * 0.95, sb.y + sb.height * 0.05); await sleep(150);
     await p.keyboard.press('Escape'); await sleep(100);

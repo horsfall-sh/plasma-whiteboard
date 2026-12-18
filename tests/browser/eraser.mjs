@@ -195,7 +195,15 @@ try {
   await p.mouse.up(); await sleep(1000);
   const ends = [await at(q, 'ink', 320, 600), await at(q, 'ink', 450, 600), await at(q, 'ink', 620, 600)];
   ok('and the rest of that line stays', ends[0] > 0 && ends[1] === 0 && ends[2] > 0 && whole(await marks(q)), JSON.stringify(ends));
-  ok('nothing is painted white for the second person either', (await white(q)) === 0, String(await white(q)));
+  const wq = await white(q);
+  // where the white is, if there is any: canvas, count and bounding box, so a failure says what it is
+  const whereWhite = wq === 0 ? '' : ' ' + JSON.stringify(await q.evaluate(() => ['base', 'ink', 'live'].map((id) => {
+    const c = document.getElementById(id); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] >= 250 && d[i + 1] >= 250 && d[i + 2] >= 250) { n++; const k = i / 4, x = k % c.width, y = (k / c.width) | 0; x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    return [id, n, n ? [x0, y0, x1, y1] : null];
+  })));
+  ok('nothing is painted white for the second person either', wq === 0, String(wq) + whereWhite);
 
   // the eraser's outline: at the pointer, as big as the eraser, and gone with the tool
   const ring = () => p.evaluate(() => { const r = document.getElementById('eraserRing'); const b = r.getBoundingClientRect(); return { hidden: r.hidden || b.width === 0, w: Math.round(b.width), x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; });
