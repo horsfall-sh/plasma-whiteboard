@@ -25,9 +25,18 @@ try {
     const b0 = await box(...AREA);
     ok(`${s}: draws something`, !!b0, JSON.stringify(b0));
     if (!b0) continue;
-    await p.click('#selectBtn'); await p.mouse.click(400, 300); await sleep(250);   // click on the top edge/outline region
-    await p.mouse.click((b0.l + b0.r) / 2, (b0.t + b0.b) / 2); await sleep(250);
-    await drag([(b0.l + b0.r) / 2, (b0.t + b0.b) / 2], [(b0.l + b0.r) / 2 + 150, (b0.t + b0.b) / 2 + 60]);
+    // an unfilled shape is hit on its outline, not its middle: find the first inked pixel on the middle row
+    const my = (b0.t + b0.b) / 2;
+    const edge = await p.evaluate(([y, x0, x1]) => {
+      const c = document.getElementById('base'); const q = c.getBoundingClientRect(); const sx = c.width / q.width;
+      const Y = Math.round((y - q.top) * sx); const X0 = Math.round((x0 - q.left) * sx); const W = Math.round((x1 - x0) * sx);
+      const d = c.getContext('2d').getImageData(X0, Y, W, 1).data;
+      for (let i = 0; i < W; i++) if (d[4 * i + 3] > 40) return x0 + (i + 2) / sx;
+      return null;
+    }, [my, b0.l - 4, b0.r + 4]);
+    const ex = edge ?? (b0.l + 2);
+    await p.click('#selectBtn'); await p.mouse.click(ex, my); await sleep(250);
+    await drag([ex, my], [ex + 150, my + 60]);
     const b1 = await box(...AREA);
     ok(`${s}: moves by a drag`, !!b1 && b1.l - b0.l > 80 && b1.t - b0.t > 30, `${JSON.stringify(b0)} -> ${JSON.stringify(b1)}`);
     await p.keyboard.press('Delete'); await sleep(450);
