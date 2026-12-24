@@ -531,6 +531,21 @@ pub fn ping_glow(age: f64) -> (f64, f64) {
     (a, pulse)
 }
 
+/// The soft light around a ping's line, as plain wide strokes from the widest in: (width in screen pixels, share of
+/// the ping's opacity). It stands in for a canvas shadow, which Safari's engine blurs anew in every picture, far too
+/// slowly for a screen full of pings. The figures are fitted to the look of a shadow of `22 * pulse`.
+pub fn ping_halo(pulse: f64) -> [(f64, f64); 4] {
+    [
+        (18.0 + 38.0 * pulse, 0.033 * pulse),
+        (16.0 + 24.0 * pulse, 0.01 + 0.07 * pulse),
+        (14.0 + 12.0 * pulse, (0.15 * pulse).min(0.1)),
+        (14.0, 0.1 / pulse),
+    ]
+}
+
+/// The same for the disc under the ping's letter: (what it adds to the disc's radius, share of the opacity).
+pub const PING_DISC_HALO: [(f64, f64); 3] = [(8.0, 0.05), (5.0, 0.15), (2.0, 0.26)];
+
 /// `sendPing`'s point budget: simplify (after `steady` for a finger), doubling the tolerance
 /// until 200 points or fewer remain. None: too short to ping.
 pub fn ping_points(pts: &[f64], touch: bool, px: f64) -> Option<Vec<f64>> {
@@ -789,5 +804,11 @@ mod tests {
             })
             .collect();
         assert!(ping_points(&ring, false, 1000.0).unwrap().len() <= 600);
+        // the halo is drawn widest first and grows with the pulse; no share leaves 0..1 over a ping's life
+        for ms in 0..PING_MS as u32 {
+            let h = ping_halo(ping_glow(f64::from(ms)).1);
+            assert!(h.windows(2).all(|w| w[0].0 > w[1].0), "{h:?}");
+            assert!(h.iter().all(|&(_, s)| s > 0.0 && s < 0.5), "{h:?}");
+        }
     }
 }

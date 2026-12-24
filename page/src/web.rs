@@ -1412,7 +1412,7 @@ impl Page {
         let t = now();
         let ctx = &self.d.lctx;
         let u = 1.0 / self.view.zoom;
-        let (bw, dpr) = (self.view.bw, self.view.dpr);
+        let bw = self.view.bw;
         for p in &self.pings {
             let age = t - p.t0.get();
             if age > PING_MS || self.is_hidden_layer(p.l) || p.pts.len() < 2 {
@@ -1425,14 +1425,18 @@ impl Page {
             ctx.set_line_cap("round");
             ctx.set_line_join("round");
             ctx.set_stroke_style_str(&c);
-            ctx.set_shadow_color(&c);
-            ctx.set_shadow_blur(22.0 * dpr * pulse);
             ctx.begin_path();
             ctx.move_to(p.pts[0] * bw, p.pts[1] * bw);
             let mut i = 3;
             while i + 1 < p.pts.len() {
                 ctx.line_to(p.pts[i] * bw, p.pts[i + 1] * bw);
                 i += 3;
+            }
+            // no canvas shadow: it is blurred anew in every picture (A-323)
+            for (width, share) in geom::ping_halo(pulse) {
+                ctx.set_global_alpha(a * share);
+                ctx.set_line_width(width * u);
+                ctx.stroke();
             }
             ctx.set_global_alpha(a * 0.35 * pulse);
             ctx.set_line_width(14.0 * u);
@@ -1442,12 +1446,17 @@ impl Page {
             ctx.stroke();
             // the letter, on a disc at the shape's top left
             let (x, y, r) = (p.bb[0] * bw, p.bb[1] * bw, 13.0 * u);
-            ctx.set_shadow_blur(8.0 * dpr);
             ctx.set_fill_style_str(&c);
+            for (more, share) in geom::PING_DISC_HALO {
+                ctx.set_global_alpha(a * share);
+                ctx.begin_path();
+                let _ = ctx.arc(x, y, r + more * u, 0.0, std::f64::consts::PI * 2.0);
+                ctx.fill();
+            }
+            ctx.set_global_alpha(a);
             ctx.begin_path();
             let _ = ctx.arc(x, y, r, 0.0, std::f64::consts::PI * 2.0);
             ctx.fill();
-            ctx.set_shadow_blur(0.0);
             ctx.set_fill_style_str("#fff");
             ctx.set_font(&format!("700 {}px {}", 15.0 * u, FONT));
             ctx.set_text_align("center");
