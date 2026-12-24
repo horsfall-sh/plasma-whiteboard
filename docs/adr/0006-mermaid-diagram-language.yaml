@@ -1,0 +1,68 @@
+status: proposed
+id: 0006
+name: 0006-mermaid-diagram-language
+title: Mermaid is the board's diagram language, in and out
+order: A-290
+amends: 0004 (its import was one way; the page's SVG export and JSON file import stay as they are)
+context: |
+  A diagram an agent draws lives on a board that ends one day. The text it came from can be kept in git, read in a review and
+  compared, but until now a board gave back only a picture. The importer took a plain subset of Mermaid flowcharts, dropped some
+  of it without a word (docs/mermaid.md, "Before this"), and there was no way out. Mermaid is the language the calling models
+  already write, so it is also the cheapest way for them to ask for a diagram.
+decision: |
+  A diagram goes into a board as Mermaid text and comes back out as Mermaid text. Flowcharts and sequence diagrams are read; what
+  is read and written is the table in docs/mermaid.md. The round trip is the contract: import, export, import gives the same items
+  in the same places, and the second export is byte for byte the first.
+principles:
+  - "a diagram is ordinary items: shapes with names, attached lines, frames. Nothing is drawn as a picture, and a person edits it like any other."
+  - "refuse by name and line, never guess: what the board cannot draw stops the whole import. Only looks are passed over, with a count."
+  - "no protocol change: everything the export needs is in keys the wire items carry already."
+  - "text is data: it ends as labels, is escaped on the way out, and is never run or fetched."
+where_things_live:
+  kind_and_direction: |
+    in the ref (rf) of every item of an imported diagram. A diagram from nodes and edges has refs d + 12 hex digits + a number; one from
+    Mermaid has mtd, mlr, mbt, mrl or msq in place of the d (flowchart TD, LR, BT, RL, sequence diagram). A ref stays with an
+    item through every edit, so the first tagged shape in board order says the direction. With no tag the export writes LR when more
+    than half of the lines run level, else TD. A board is a sequence diagram when at least half of its boxes came from one.
+  node_ids: |
+    the name (n) of a shape is the Mermaid id, as it is for wb_diagram. A name Mermaid does not take (a blank, a word of its own)
+    gets a near id, the same one every time.
+  subgraphs: the frame's name is the subgraph's id and the group of its nodes; the frame's label is the title. A shape is in the frame that holds its middle, its own group first.
+  order: board order for nodes and links; the nodes of one subgraph stand together at the place of the first, in the import too, because the layout minds the order.
+  sequence_diagram: |
+    participant X is a shape named X over a thin box named seq_X (its lifeline); an activation is a narrow box named act_ and
+    its own ref; a section of a block is a frame whose title begins with alt, else, opt, loop, par or and. The order of the steps is their
+    height on the board, so a person who drags a message lower moves it later in the text.
+code:
+  import: relay/src/import.rs (the reader of a flowchart, and the entry for both) hands arguments to the layout of wb_diagram; relay/src/seq.rs reads and lays out a sequence diagram.
+  export: page/src/mermaid.rs, one pure function from items to text, for the page (Save as Mermaid in the Share panel) and the relay (wb_export), as page/src/svg.rs is for SVG.
+  tools: wb_diagram and wb_import take mermaid, or nodes and edges; wb_export takes format svg or mermaid. The local bridge writes exports/NAME.mmd.
+considered:
+  - "a new key on the wire, or a board-wide property, for kind and direction: every old page and relay would refuse or lose it. The ref is there, is kept by every edit and is never shown."
+  - "keeping the source text on the board and giving it back: it would be wrong after the first edit."
+  - "comment lines in the export with places and colours, so that an edited look comes back: the text would no longer be plain Mermaid that a person writes and reviews. A saved board file (wb_save) keeps the look."
+  - "drawing the Mermaid picture and placing it: not editable, and it needs a Mermaid engine in the page."
+  - "nested subgraphs as nested frames: the layout has one level of groups and a shape one frame of its own. Refused by name until the layout can hold them."
+consequences:
+  - an import lays out anew; hand-made places, colours and sizes are not in the text.
+  - comments in a .mmd file are lost when an export replaces it.
+  - a few forms come back as their plain equal (docs/mermaid.md, the export column), so the first export of a hand-written file differs from it; every export after that is stable.
+  - "two things the old importer took are refused, for they would not come back: the flag A>text] and the link <-- alone."
+  - A( ) is a rounded box now, as in Mermaid; it was an ellipse.
+limits_and_safety:
+  - "source 64000 bytes; 200 nodes and 400 links; 100 participants and 400 steps, blocks 8 deep; a text 200 characters on 20 lines, an id 40 characters (a participant's 36). A break of a limit names the line or the limit, and nothing is drawn."
+  - a hosted relay takes a call of 8 KiB at most, so the 64000 bytes are for the local relay. That limit is not touched here.
+  - every item goes through the same checks as a person's drawing (the x batch). Control characters become blanks, invisible ones are dropped, quotes and markup are entities in the export.
+  - the reader has no recursion, and the source is neither logged nor kept.
+  - "tool text budget: 20690 characters (scripts/textlen.py). The Mermaid block was paid for by shorter wb_import, wb_export and wb_diagram texts."
+acceptance:
+  - "docs/examples/services.mmd, key-flow.mmd and sign-in.mmd: import, export, import gives equal items, export of the import of an export is byte-identical (tests in relay/src/import.rs, seq.rs), also through a real board and both tools (relay/src/mcp.rs) and through the file of the local bridge (relay/tests/relay.rs)."
+  - an edited board keeps ids, direction and frames in its export (relay/src/mcp.rs).
+  - every refused form names its line; hostile texts (very long lines, deep nesting, control characters, quotes, markup) are refused or come back as the same text.
+  - a hand-drawn board exports its boxes, joined lines and frames, and one comment line counts the rest (page/src/mermaid.rs).
+  - "build service: fmt, test-native, wasm, mcp-e2e, local-e2e."
+not_in_scope:
+  - other kinds of Mermaid diagram, D2 and C4; sankey-beta (its mapping to ribbons is in 0005).
+  - a .mmd file picked in the page's own "Import a diagram"; the reader and the layout are in the relay.
+implementation:
+  status: built, not yet compiled or tested by the build service

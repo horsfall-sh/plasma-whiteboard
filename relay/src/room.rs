@@ -1019,7 +1019,7 @@ fn clean_item(
 /// name read as something else or flip the text beside it, and invisible
 /// format characters. The zero-width joiner and non-joiner stay: emoji
 /// sequences and scripts such as Persian need them.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
         | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
@@ -1262,32 +1262,31 @@ impl Room {
     /// The live board as one SVG document, drawn by the page's own exporter (A-250). Items are
     /// the stored JSON, in board order; at most `AGENT_READ_MAX` of them.
     pub fn agent_export(&self) -> String {
-        let items: Vec<wb_page::proto::Item> = {
-            let st = self.st.lock().unwrap();
-            st.strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
-                .filter_map(|v| wb_page::proto::Item::from_value(&v))
-                .take(AGENT_READ_MAX)
-                .collect()
-        };
-        wb_page::svg::export(&items, Some("#ffffff"))
+        wb_page::svg::export(&self.agent_items(AGENT_READ_MAX), Some("#ffffff"))
+    }
+
+    /// The live board as Mermaid text (ADR 0006): every item of it, as a file that is kept must
+    /// be whole; what has no Mermaid form is counted in the text.
+    pub fn agent_export_mermaid(&self) -> String {
+        wb_page::mermaid::export(&self.agent_items(MAX_STROKES))
+    }
+
+    /// The first `max` live items, as the page's own exporters take them.
+    fn agent_items(&self, max: usize) -> Vec<wb_page::proto::Item> {
+        let st = self.st.lock().unwrap();
+        st.strokes
+            .iter()
+            .filter(|s| s.state == LIVE)
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
+            .filter_map(|v| wb_page::proto::Item::from_value(&v))
+            .take(max)
+            .collect()
     }
 
     /// The source for `wb_render` (local bridge): the whole board's SVG and, when `ids` are given,
     /// the box of just those items (x, y, w, h in the SVG's px, a small margin included).
     pub fn agent_render_src(&self, ids: &[String]) -> Result<(String, Option<[f64; 4]>), String> {
-        let items: Vec<wb_page::proto::Item> = {
-            let st = self.st.lock().unwrap();
-            st.strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
-                .filter_map(|v| wb_page::proto::Item::from_value(&v))
-                .take(AGENT_READ_MAX)
-                .collect()
-        };
+        let items = self.agent_items(AGENT_READ_MAX);
         let svg = wb_page::svg::export(&items, Some("#ffffff"));
         if ids.is_empty() {
             return Ok((svg, None));

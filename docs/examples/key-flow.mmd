@@ -1,0 +1,16 @@
+%% How one file is encrypted with a key of its own, which a master key wraps.
+flowchart TD
+  start(["File to store"]) --> known{"Data key<br/>at hand?"}
+  known -->|"yes"| fresh{"Younger than<br/>30 days?"}
+  known -->|"no"| newkey["Make a data key"]
+  fresh -->|"no"| newkey
+  fresh -->|"yes"| seal["Encrypt the file"]
+  newkey --> wrap["Wrap it with<br/>the master key"]
+  master[("Master key<br/>(key service)")] -. "never leaves" .-> wrap
+  wrap --> keep[("Wrapped keys")]
+  wrap --> seal
+  seal --> check{"Tag matches?"}
+  check -->|"no"| alarm["Stop and<br/>raise an alarm"]
+  check -->|"yes"| store[("File store")]
+  keep -. "key id" .-> store
+  store --> done(["Stored"])

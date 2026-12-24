@@ -101,7 +101,7 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
 3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME without opening it; wb_snapshot {all: true, name} keeps every board. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
-4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
+4. wb_export writes an SVG picture or Mermaid text into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: large diagrams are fine; lints advise, never block.\n\
 1. No edge crossings; if one is forced, cross near 90 degrees. [crossings, crossing_angle, arrow_crosses_shape]\n\
@@ -1117,7 +1117,10 @@ impl Bridge {
                         .and_then(Value::as_array)
                         .map_or(0, Vec::len)
                 };
-                format!("wb_diagram: {} nodes, {} edges", n("nodes"), n("edges"))
+                match a.and_then(|a| a.get("mermaid")).and_then(Value::as_str) {
+                    Some(m) => format!("wb_diagram: {} lines of Mermaid", m.lines().count()),
+                    None => format!("wb_diagram: {} nodes, {} edges", n("nodes"), n("edges")),
+                }
             }
             "wb_ribbon" => format!(
                 "wb_ribbon: {} rows",
@@ -1737,10 +1740,16 @@ impl Bridge {
                 }
             }
             "wb_export" => {
-                if let Some(svg) = res["result"]["content"][0]["text"]
+                if let Some(body) = res["result"]["content"][0]["text"]
                     .as_str()
                     .map(String::from)
                 {
+                    // the answer itself says which format it is: only an SVG begins with a tag
+                    let (ext, kind) = if body.starts_with('<') {
+                        ("svg", "SVG")
+                    } else {
+                        ("mmd", "Mermaid")
+                    };
                     let args = req.pointer("/params/arguments");
                     let inline = args
                         .and_then(|a| a.get("inline"))
@@ -1751,22 +1760,22 @@ impl Bridge {
                         Some(f) if !local::valid_board_name(f) => {
                             return said(
                                 id,
-                                "file: 1 to 40 letters, digits, - or _ (no folder, no .svg)",
+                                "file: 1 to 40 letters, digits, - or _ (no folder, no ending)",
                                 true,
                             )
                         }
                         // a stable name: the same file every time, replaced whole
                         Some(f) => {
-                            let to = self.dirs.exports.join(format!("{f}.svg"));
+                            let to = self.dirs.exports.join(format!("{f}.{ext}"));
                             let tmp = to.with_extension(format!("tmp-{}", keys::random_key()));
-                            std::fs::write(&tmp, svg.as_bytes())
+                            std::fs::write(&tmp, body.as_bytes())
                                 .and_then(|()| std::fs::rename(&tmp, &to))
                                 .map(|()| to)
                         }
                         None => {
                             self.exports += 1;
                             let to = self.dirs.exports.join(format!(
-                                "{name}-{}-{}.svg",
+                                "{name}-{}-{}.{ext}",
                                 now_secs(),
                                 self.exports
                             ));
@@ -1776,7 +1785,7 @@ impl Bridge {
                                 .open(&to)
                                 .and_then(|mut o| {
                                     use std::io::Write;
-                                    o.write_all(svg.as_bytes())
+                                    o.write_all(body.as_bytes())
                                 })
                                 .map(|()| to)
                         }
@@ -1784,8 +1793,8 @@ impl Bridge {
                     match written {
                         Ok(path) => {
                             let note = format!(
-                                "exported {} bytes of SVG to {}",
-                                svg.len(),
+                                "exported {} bytes of {kind} to {}",
+                                body.len(),
                                 path.display()
                             );
                             if inline {
@@ -1797,7 +1806,7 @@ impl Bridge {
                             }
                         }
                         Err(e) => {
-                            // no file: the picture itself is still the answer
+                            // no file: the text itself is still the answer
                             if let Some(a) = res["result"]["content"].as_array_mut() {
                                 a.push(json!({"type":"text","text":format!("could not write the file: {e}")}));
                             }

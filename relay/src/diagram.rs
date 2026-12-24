@@ -20,8 +20,8 @@ pub const MAX_LABEL: usize = 80;
 pub const MAX_ITEMS: usize = 2 * MAX_NODES + MAX_EDGES;
 
 const FONT: f64 = 0.018;
-const CHAR_W: f64 = 0.55 * FONT;
-const LINE_H: f64 = 1.25 * FONT;
+pub(crate) const CHAR_W: f64 = 0.55 * FONT;
+pub(crate) const LINE_H: f64 = 1.25 * FONT;
 const MIN_W: f64 = 0.10;
 const MIN_H: f64 = 0.07;
 const GAP_LAYER: f64 = 0.11;
@@ -35,7 +35,7 @@ const INK: &str = look::INK;
 const LINE_W: f64 = look::LINE_W;
 
 /// Breaks each line between words so none is longer than `per_line`; a longer word stays whole.
-fn wrap(text: &str, per_line: usize) -> String {
+pub(crate) fn wrap(text: &str, per_line: usize) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
         let mut cur = String::new();
@@ -872,6 +872,13 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         return Err(crate::edit::all_faults(bad));
     }
 
+    // a text that came from Mermaid may be as long as a label on the board
+    let mermaid = args.get("mermaid") == Some(&Value::Bool(true));
+    let (longest, rows) = if mermaid {
+        (crate::room::MAX_LABEL_CHARS, crate::room::MAX_TEXT_LINES)
+    } else {
+        (MAX_LABEL, 4)
+    };
     let titles = match args.get("groups") {
         None | Some(Value::Null) => serde_json::Map::new(),
         Some(Value::Object(m)) => m.clone(),
@@ -879,11 +886,11 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     };
     for (g, title) in &titles {
         let ok = title.as_str().is_some_and(|t| {
-            !t.trim().is_empty() && t.chars().count() <= MAX_LABEL && !t.contains('\n')
+            !t.trim().is_empty() && t.chars().count() <= longest && !t.contains('\n')
         });
         if !ok {
             return Err(format!(
-                "groups.{g}: a title, one line, up to 80 characters"
+                "groups.{g}: a title, one line, up to {longest} characters"
             ));
         }
         if !nodes_in.iter().any(|n| s(n, "group") == Some(g.as_str())) {
@@ -904,8 +911,10 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             Some(t) if t.trim().is_empty() => String::new(),
             t => t.unwrap_or(name).to_string(),
         };
-        if text.chars().count() > MAX_LABEL || text.lines().count() > 4 {
-            return Err("node text: up to 80 characters, 4 lines".into());
+        if text.chars().count() > longest || text.lines().count() > rows {
+            return Err(format!(
+                "node text: up to {longest} characters, {rows} lines"
+            ));
         }
         let (kind, rr) = match s(n, "shape") {
             None => ("rect", None),
@@ -1082,8 +1091,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
         }
         let label = s(e, "label").filter(|l| !l.trim().is_empty());
         let label = label.unwrap_or("").to_string();
-        if label.chars().count() > MAX_LABEL || label.contains('\n') {
-            return Err("edge label: up to 80 characters, one line".into());
+        if label.chars().count() > longest || label.contains('\n') {
+            return Err(format!("edge label: up to {longest} characters, one line"));
         }
         let heads = match s(e, "dir") {
             None | Some("forward") => "end",
@@ -1218,14 +1227,17 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
     // still do not fit the nodes fill a grid in layer order.
     let big = n > BIG;
     let mut tries = vec![(ox, oy, cut(&cols, room(ox, oy)), false)];
-    if big {
+    // Mermaid text says nothing of a place, so a diagram from it starts at the corner too
+    if big || mermaid {
         let (cx, cy) = if args.get("origin").is_some_and(|o| !o.is_null()) {
             (ox, oy)
         } else {
             (-0.95, -0.45)
         };
         tries.push((cx, cy, cut(&cols, room(cx, cy)), false));
-        tries.push((cx, cy, cut(&[cols.concat()], room(cx, cy)), true));
+        if big {
+            tries.push((cx, cy, cut(&[cols.concat()], room(cx, cy)), true));
+        }
     }
     // Each layer is as thick as its biggest node and as long as its nodes plus gaps; layers
     // are centred on the longest one. When the diagram is too big for the page the gaps are
@@ -1975,7 +1987,10 @@ type LabelRun = (f64, (f64, f64), (f64, f64));
 /// Put each wanted arrow label on the asked side of its line: at the middle of the longest run
 /// that has that side. The place is kept as a nudge, so it follows the arrow; where a nudge
 /// does not land there, as an exact place. Gives a note for each label it could not place.
-fn place_labels(frames: &mut [Value], wanted: &[(usize, &str, (f64, f64))]) -> Vec<String> {
+pub(crate) fn place_labels(
+    frames: &mut [Value],
+    wanted: &[(usize, &str, (f64, f64))],
+) -> Vec<String> {
     const CLEAR: f64 = 0.008;
     let mut notes = Vec::new();
     let mut todo = Vec::new();

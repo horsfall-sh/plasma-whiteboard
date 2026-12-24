@@ -3267,6 +3267,18 @@ mod bridge_tests {
         );
         let (_, bad) = tool(&mut b, "wb_export", json!({"file":"../x"})).await;
         assert!(bad, "a stable name cannot climb out of exports/");
+        // Mermaid text goes to a file of its own, and that file draws the same diagram again
+        let ask = json!({"file":"latest","format":"mermaid"});
+        let (t, bad) = tool(&mut b, "wb_export", ask.clone()).await;
+        assert!(!bad && t.contains("latest.mmd"), "{t}");
+        let text = std::fs::read_to_string(root.join("exports/latest.mmd")).unwrap();
+        assert!(text.starts_with("flowchart "), "{text}");
+        tool(&mut b, "wb_create", json!({"name":"again"})).await;
+        let (t, bad) = tool(&mut b, "wb_diagram", json!({"mermaid":text})).await;
+        assert!(!bad, "{t}");
+        tool(&mut b, "wb_export", ask).await;
+        let again = std::fs::read_to_string(root.join("exports/latest.mmd")).unwrap();
+        assert_eq!(again, text);
         s.stop().await;
     }
 

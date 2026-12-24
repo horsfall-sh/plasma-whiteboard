@@ -22,6 +22,7 @@ pub mod render;
 pub mod ribbon;
 pub mod room;
 pub mod rooms;
+pub mod seq;
 pub mod store;
 
 use axum::{
