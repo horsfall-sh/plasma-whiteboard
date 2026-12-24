@@ -526,11 +526,17 @@ pub const PING_MS: f64 = 6000.0;
 
 /// The soft light round a ping's line at the top of its beat, as plain wide strokes from the widest in: (width in
 /// screen pixels, opacity). It stands in for a canvas shadow of 22, which Safari's engine blurs far too slowly for a
-/// screen full of pings; the figures are fitted to its look.
-pub const PING_HALO: [(f64, f64); 4] = [(56.0, 0.033), (40.0, 0.08), (26.0, 0.1), (14.0, 0.1)];
+/// screen full of pings. The figures follow that shadow's fall-off in steps of 2 pixels, fine enough that no rings
+/// show; a glow is drawn once, so the number of strokes costs nothing from picture to picture.
+#[rustfmt::skip]
+pub const PING_HALO: [(f64, f64); 12] = [
+    (58.0, 0.015), (54.0, 0.008), (50.0, 0.011), (46.0, 0.015), (42.0, 0.019), (38.0, 0.023),
+    (34.0, 0.028), (30.0, 0.032), (26.0, 0.035), (22.0, 0.036), (18.0, 0.035), (14.0, 0.066),
+];
 
 /// The same for the disc under the ping's letter: (what it adds to the disc's radius, share of the opacity).
-pub const PING_DISC_HALO: [(f64, f64); 3] = [(8.0, 0.05), (5.0, 0.15), (2.0, 0.26)];
+#[rustfmt::skip]
+pub const PING_DISC_HALO: [(f64, f64); 6] = [(9.0, 0.02), (7.5, 0.027), (6.0, 0.051), (4.5, 0.088), (3.0, 0.136), (1.5, 0.195)];
 
 /// Room round a ping's line for the widest of its light and its disc, in screen pixels.
 pub const PING_ROOM: f64 = 32.0;
