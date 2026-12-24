@@ -457,6 +457,104 @@ struct Ping {
     bb: [f64; 4],
 }
 
+/// One ping's glow on the page, and what it was drawn from.
+struct Glow {
+    of: Rc<Ping>,
+    t0: f64,
+    c: String,
+    /// Where it is, in screen pixels: left, top, width, height.
+    at: [f64; 4],
+    /// Canvas pixels to a screen pixel.
+    s: f64,
+    el: HtmlElement,
+}
+
+/// A ping's glow as two canvases, the light that pulses under the line that does not, in a box that fades.
+fn build_glow(
+    p: &Rc<Ping>,
+    c: String,
+    at: [f64; 4],
+    s: f64,
+    corner: (f64, f64),
+    k: f64,
+) -> Option<Glow> {
+    let el: HtmlElement = doc().create_element("div").ok()?.dyn_into().ok()?;
+    let _ = el.set_attribute("class", "glow");
+    // the light has no sharp edge: one canvas pixel to a screen pixel is enough for it
+    let layer = |s: f64| -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+        let cv = canvas();
+        cv.set_width((at[2] * s).ceil() as u32);
+        cv.set_height((at[3] * s).ceil() as u32);
+        let ctx = ctx2d(&cv)?;
+        let _ = ctx.set_transform(s, 0.0, 0.0, s, -at[0] * s, -at[1] * s);
+        ctx.set_line_cap("round");
+        ctx.set_line_join("round");
+        ctx.set_stroke_style_str(&c);
+        ctx.set_fill_style_str(&c);
+        ctx.begin_path();
+        ctx.move_to((p.pts[0] - corner.0) * k, (p.pts[1] - corner.1) * k);
+        let mut i = 3;
+        while i + 1 < p.pts.len() {
+            ctx.line_to((p.pts[i] - corner.0) * k, (p.pts[i + 1] - corner.1) * k);
+            i += 3;
+        }
+        Some((cv, ctx))
+    };
+    let (under, ctx) = layer(s.min(1.0))?;
+    // drawn at the top of the pulse; app.css takes it down and up again
+    for (width, share) in geom::PING_HALO {
+        ctx.set_global_alpha(share);
+        ctx.set_line_width(width);
+        ctx.stroke();
+    }
+    ctx.set_global_alpha(0.35);
+    ctx.set_line_width(14.0);
+    ctx.stroke();
+    let (over, ctx) = layer(s)?;
+    ctx.set_line_width(4.0);
+    ctx.stroke();
+    // the letter, on a disc at the shape's top left
+    let (x, y, r) = ((p.bb[0] - corner.0) * k, (p.bb[1] - corner.1) * k, 13.0);
+    for (more, share) in geom::PING_DISC_HALO {
+        ctx.set_global_alpha(share);
+        ctx.begin_path();
+        let _ = ctx.arc(x, y, r + more, 0.0, std::f64::consts::PI * 2.0);
+        ctx.fill();
+    }
+    ctx.set_global_alpha(1.0);
+    ctx.begin_path();
+    let _ = ctx.arc(x, y, r, 0.0, std::f64::consts::PI * 2.0);
+    ctx.fill();
+    ctx.set_fill_style_str("#fff");
+    ctx.set_font(&format!("700 15px {FONT}"));
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    let _ = ctx.fill_text(&p.k, x, y + 1.0);
+
+    // both run from when the ping came, so a glow drawn anew carries on where it was
+    let age = now() - p.t0.get();
+    let beat = 170.0 * std::f64::consts::PI;
+    css(&el, "animation-delay", &format!("{:.0}ms", -age));
+    css(&el, "left", &format!("{}px", at[0]));
+    css(&el, "top", &format!("{}px", at[1]));
+    css(&el, "width", &format!("{}px", at[2]));
+    css(&el, "height", &format!("{}px", at[3]));
+    let _ = under.style().set_property(
+        "animation-delay",
+        &format!("{:.0}ms", -((age + beat / 2.0) % (beat * 2.0))),
+    );
+    el.append_child(&under).ok()?;
+    el.append_child(&over).ok()?;
+    Some(Glow {
+        of: p.clone(),
+        t0: p.t0.get(),
+        c,
+        at,
+        s,
+        el,
+    })
+}
+
 /// The elements the page keeps at hand.
 struct Dom {
     body: HtmlElement,
@@ -580,6 +678,9 @@ pub struct Page {
     nudge: Option<Rc<Ping>>,
     nudge_timer: i32,
     ping_loop: bool,
+    glows: Vec<Glow>,
+    /// The view the glows were drawn at.
+    glow_view: Option<V>,
 
     toast_undo: Option<Out>,
     /// The relay lets every editor edit every item (local mode).
@@ -769,6 +870,8 @@ impl Page {
             nudge: None,
             nudge_timer: 0,
             ping_loop: false,
+            glows: Vec::new(),
+            glow_view: None,
             toast_undo: None,
             open_edit: false,
             ctx_at: (0.0, 0.0),
@@ -1152,6 +1255,10 @@ impl Page {
         if self.redraw.rv != self.view.cur() {
             self.base_redraw(false);
         }
+        if self.glow_view.is_some_and(|v| v != self.view.cur()) {
+            self.glow_view = None;
+            self.sync_glows();
+        }
     }
 
     fn layout(&mut self) {
@@ -1198,7 +1305,7 @@ impl Page {
         render::redraw_live(&mut lctx, &self.view, self.board.live.values_mut(), |s| {
             s.l.is_some_and(|l| hidden.contains(&l))
         });
-        self.draw_pings();
+        self.sync_glows();
         self.draw_cursors();
         self.draw_overlay();
     }
@@ -1405,69 +1512,57 @@ impl Page {
         }
     }
 
-    fn draw_pings(&self) {
-        if self.pings.is_empty() {
+    /// The glows, each on layers of its own that are drawn once and then faded and pulsed by the browser (app.css
+    /// `.glow`): a canvas shadow, or a canvas drawn again in every picture, is far too slow in Safari's engine for a
+    /// screen full of pings (A-323).
+    fn sync_glows(&mut self) {
+        let Some(holder) = html("glows") else {
             return;
-        }
-        let t = now();
-        let ctx = &self.d.lctx;
-        let u = 1.0 / self.view.zoom;
-        let bw = self.view.bw;
+        };
+        let v = match self.glow_view {
+            Some(v) if !self.glows.is_empty() => v,
+            _ => self.view.cur(),
+        };
+        self.glow_view = Some(v);
+        let k = self.view.bw * v.z;
+        // the window in screen pixels (`vis_w` counts board units)
+        let screen = (self.view.vis_w(v.z) * k, self.view.vis_h(v.z) * k);
+        let mut old = std::mem::take(&mut self.glows);
         for p in &self.pings {
-            let age = t - p.t0.get();
-            if age > PING_MS || self.is_hidden_layer(p.l) || p.pts.len() < 2 {
+            if self.is_hidden_layer(p.l) || p.pts.len() < 2 {
                 continue;
             }
+            let Some(at) = geom::glow_box(p.bb, (v.x, v.y), k, screen) else {
+                continue;
+            };
+            let s = geom::glow_scale(at[2] * at[3], self.view.dpr, self.pings.len());
             let c = self.layer_c(p.l).unwrap_or_else(|| PING_COLOR.into());
-            let (a, pulse) = geom::ping_glow(age);
-            ctx.save();
-            let _ = ctx.set_global_composite_operation("source-over");
-            ctx.set_line_cap("round");
-            ctx.set_line_join("round");
-            ctx.set_stroke_style_str(&c);
-            ctx.begin_path();
-            ctx.move_to(p.pts[0] * bw, p.pts[1] * bw);
-            let mut i = 3;
-            while i + 1 < p.pts.len() {
-                ctx.line_to(p.pts[i] * bw, p.pts[i + 1] * bw);
-                i += 3;
+            let t0 = p.t0.get();
+            let kept = old.iter().position(|g| {
+                Rc::ptr_eq(&g.of, p) && g.t0 == t0 && g.at == at && g.s == s && g.c == c
+            });
+            if let Some(i) = kept {
+                self.glows.push(old.swap_remove(i));
+            } else if let Some(g) = build_glow(p, c, at, s, (v.x, v.y), k) {
+                let _ = holder.append_child(&g.el);
+                self.glows.push(g);
             }
-            // no canvas shadow: it is blurred anew in every picture (A-323)
-            for (width, share) in geom::ping_halo(pulse) {
-                ctx.set_global_alpha(a * share);
-                ctx.set_line_width(width * u);
-                ctx.stroke();
-            }
-            ctx.set_global_alpha(a * 0.35 * pulse);
-            ctx.set_line_width(14.0 * u);
-            ctx.stroke();
-            ctx.set_global_alpha(a);
-            ctx.set_line_width(4.0 * u);
-            ctx.stroke();
-            // the letter, on a disc at the shape's top left
-            let (x, y, r) = (p.bb[0] * bw, p.bb[1] * bw, 13.0 * u);
-            ctx.set_fill_style_str(&c);
-            for (more, share) in geom::PING_DISC_HALO {
-                ctx.set_global_alpha(a * share);
-                ctx.begin_path();
-                let _ = ctx.arc(x, y, r + more * u, 0.0, std::f64::consts::PI * 2.0);
-                ctx.fill();
-            }
-            ctx.set_global_alpha(a);
-            ctx.begin_path();
-            let _ = ctx.arc(x, y, r, 0.0, std::f64::consts::PI * 2.0);
-            ctx.fill();
-            ctx.set_fill_style_str("#fff");
-            ctx.set_font(&format!("700 {}px {}", 15.0 * u, FONT));
-            ctx.set_text_align("center");
-            ctx.set_text_baseline("middle");
-            let _ = ctx.fill_text(&p.k, x, y + u);
-            ctx.restore();
+        }
+        for g in old {
+            g.el.remove();
+        }
+        // while the view moves the glows are stretched like the canvases below, and drawn anew when it settles
+        let t = self.view.stretch(v);
+        if t.is_empty() {
+            let _ = holder.style().remove_property("transform");
+        } else {
+            css(&holder, "transform", &t);
         }
     }
 
-    /// `showPings`: the glow fades over frames, then the loop stops.
+    /// `showPings`: the glows go up, and are watched until the last one has faded.
     fn show_pings(&mut self) {
+        self.sync_glows();
         if self.ping_loop {
             return;
         }
@@ -2708,7 +2803,7 @@ fn ping_tick() {
         let p = &mut a.page;
         let t = now();
         p.pings.retain(|q| t - q.t0.get() <= PING_MS);
-        p.live_redraw();
+        p.sync_glows();
         if p.pings.is_empty() {
             p.ping_loop = false;
             false

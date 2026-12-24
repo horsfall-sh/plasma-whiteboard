@@ -524,27 +524,38 @@ pub fn ping_box(pts: &[f64]) -> [f64; 4] {
 
 pub const PING_MS: f64 = 6000.0;
 
-/// `drawPings`: a ping's opacity and pulse at `age` ms.
-pub fn ping_glow(age: f64) -> (f64, f64) {
-    let a = (age / 200.0).min(1.0) * ((PING_MS - age) / 1500.0).min(1.0);
-    let pulse = 0.65 + 0.35 * (age / 170.0).sin();
-    (a, pulse)
-}
-
-/// The soft light around a ping's line, as plain wide strokes from the widest in: (width in screen pixels, share of
-/// the ping's opacity). It stands in for a canvas shadow, which Safari's engine blurs anew in every picture, far too
-/// slowly for a screen full of pings. The figures are fitted to the look of a shadow of `22 * pulse`.
-pub fn ping_halo(pulse: f64) -> [(f64, f64); 4] {
-    [
-        (18.0 + 38.0 * pulse, 0.033 * pulse),
-        (16.0 + 24.0 * pulse, 0.01 + 0.07 * pulse),
-        (14.0 + 12.0 * pulse, (0.15 * pulse).min(0.1)),
-        (14.0, 0.1 / pulse),
-    ]
-}
+/// The soft light round a ping's line at the top of its beat, as plain wide strokes from the widest in: (width in
+/// screen pixels, opacity). It stands in for a canvas shadow of 22, which Safari's engine blurs far too slowly for a
+/// screen full of pings; the figures are fitted to its look.
+pub const PING_HALO: [(f64, f64); 4] = [(56.0, 0.033), (40.0, 0.08), (26.0, 0.1), (14.0, 0.1)];
 
 /// The same for the disc under the ping's letter: (what it adds to the disc's radius, share of the opacity).
 pub const PING_DISC_HALO: [(f64, f64); 3] = [(8.0, 0.05), (5.0, 0.15), (2.0, 0.26)];
+
+/// Room round a ping's line for the widest of its light and its disc, in screen pixels.
+pub const PING_ROOM: f64 = 32.0;
+/// The canvas pixels the lines of all the glows may take between them.
+pub const GLOW_PIXELS: f64 = 8.0e6;
+
+/// The box a ping's glow is drawn in, in screen pixels [left, top, width, height]: its line (`bb`, in board units)
+/// with room for the light, cut to the `screen` with the same room beyond each edge. `corner` is the board point at
+/// the screen's top left and `k` the screen pixels to a board unit. None when none of it would show.
+pub fn glow_box(bb: [f64; 4], corner: (f64, f64), k: f64, screen: (f64, f64)) -> Option<[f64; 4]> {
+    let cut = |a: f64, b: f64, from: f64, size: f64| {
+        let lo = ((a - from) * k - PING_ROOM).max(-PING_ROOM).floor();
+        let hi = ((b - from) * k + PING_ROOM).min(size + PING_ROOM).ceil();
+        (hi > lo).then_some((lo, hi - lo))
+    };
+    let (x, w) = cut(bb[0], bb[2], corner.0, screen.0)?;
+    let (y, h) = cut(bb[1], bb[3], corner.1, screen.1)?;
+    Some([x, y, w, h])
+}
+
+/// Canvas pixels to a screen pixel for a glow of `area` screen pixels, one of `glows`: the screen's own (`dpr`),
+/// or fewer when its share of [`GLOW_PIXELS`] would not hold it.
+pub fn glow_scale(area: f64, dpr: f64, glows: usize) -> f64 {
+    dpr.min((GLOW_PIXELS / glows.max(1) as f64 / area.max(1.0)).sqrt())
+}
 
 /// `sendPing`'s point budget: simplify (after `steady` for a finger), doubling the tolerance
 /// until 200 points or fewer remain. None: too short to ping.
@@ -565,6 +576,42 @@ pub fn ping_points(pts: &[f64], touch: bool, px: f64) -> Option<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glow_has_a_box_round_its_line_cut_to_the_screen() {
+        let screen = (1000.0, 500.0);
+        let at = |bb| glow_box(bb, (1.0, 2.0), 100.0, screen);
+        assert_eq!(at([2.0, 3.0, 4.0, 3.0]), Some([68.0, 68.0, 264.0, 64.0]));
+        // a line across everything is cut to the screen and the room beyond it
+        assert_eq!(
+            at([-50.0, -50.0, 50.0, 50.0]),
+            Some([-32.0, -32.0, 1064.0, 564.0])
+        );
+        for off in [
+            [20.0, 3.0, 30.0, 4.0],
+            [-9.0, 3.0, 0.0, 4.0],
+            [2.0, 20.0, 3.0, 30.0],
+        ] {
+            assert_eq!(at(off), None, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn glows_stay_sharp_until_they_would_take_too_many_pixels() {
+        assert_eq!(glow_scale(364.0 * 164.0, 2.0, 24), 2.0);
+        assert_eq!(glow_scale(1024.0 * 768.0, 2.0, 1), 2.0);
+        let area = 1064.0 * 832.0;
+        let s = glow_scale(area, 2.0, 24);
+        assert!(s < 1.0 && s > 0.5, "{s}");
+        assert!((24.0 * area * s * s - GLOW_PIXELS).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_style_sheet_fades_a_glow_over_a_pings_life() {
+        let css = include_str!("../../web/app.css");
+        let fade = format!("glowFade {}s linear", PING_MS / 1000.0);
+        assert!(css.contains(&fade), "{fade}");
+    }
 
     #[test]
     fn two_colours_are_erasers_and_no_other() {
@@ -793,9 +840,6 @@ mod tests {
             ping_box(&[0.1, 0.5, 1.0, -0.2, 0.3, 1.0]),
             [-0.2, 0.3, 0.1, 0.5]
         );
-        assert_eq!(ping_glow(0.0).0, 0.0);
-        assert_eq!(ping_glow(1000.0).0, 1.0);
-        assert!(ping_glow(5999.0).0 < 0.001);
         assert!(ping_points(&[0.0, 0.0, 0.5], false, 1000.0).is_none());
         let ring: Vec<f64> = (0..2000)
             .flat_map(|i| {
@@ -804,11 +848,7 @@ mod tests {
             })
             .collect();
         assert!(ping_points(&ring, false, 1000.0).unwrap().len() <= 600);
-        // the halo is drawn widest first and grows with the pulse; no share leaves 0..1 over a ping's life
-        for ms in 0..PING_MS as u32 {
-            let h = ping_halo(ping_glow(f64::from(ms)).1);
-            assert!(h.windows(2).all(|w| w[0].0 > w[1].0), "{h:?}");
-            assert!(h.iter().all(|&(_, s)| s > 0.0 && s < 0.5), "{h:?}");
-        }
+        // the halo is drawn widest first
+        assert!(PING_HALO.windows(2).all(|w| w[0].0 > w[1].0));
     }
 }

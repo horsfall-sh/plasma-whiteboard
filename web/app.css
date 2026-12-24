@@ -41,6 +41,13 @@ canvas {
   position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none;
   transform-origin: 0 0; -webkit-touch-callout: none;
 }
+/* The highlighter's glows (A-323): fading and pulsing are the browser's work, so nothing is drawn again. The times
+   are geom::ping_glow's: in over 200 ms, gone after 6 s with a 1.5 s fade, a beat of 2 * 170 * pi ms. */
+#glows { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
+.glow { position: absolute; will-change: opacity; animation: glowFade 6s linear both; }
+.glow canvas:first-child { will-change: opacity; animation: glowBeat 534ms ease-in-out infinite alternate; }
+@keyframes glowFade { 0% { opacity: 0; } 3.333% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes glowBeat { from { opacity: 0.3; } to { opacity: 1; } }
 body.edit #live { cursor: crosshair; }
 body.edit.text #live { cursor: text; }
 html, body { position: fixed; inset: 0; overscroll-behavior: none; touch-action: none; }
