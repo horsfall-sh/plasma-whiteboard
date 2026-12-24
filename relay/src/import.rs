@@ -1127,7 +1127,10 @@ mod tests {
         assert!(e.starts_with("line 2: edges: give at most"), "{e}");
 
         let id = "i".repeat(MAX_ID);
-        assert_eq!(drawn(&format!("graph TD\n{id}")).nodes, std::slice::from_ref(&id));
+        assert_eq!(
+            drawn(&format!("graph TD\n{id}")).nodes,
+            std::slice::from_ref(&id)
+        );
         assert!(refused(&format!("graph TD\n{id}i")).contains("an id has up to"));
         let t = "é".repeat(MAX_LABEL_CHARS);
         round(&format!("graph TD\nA[{t}] -->|{t}| B"));
