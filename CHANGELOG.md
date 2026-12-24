@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.19.3 (A-323 the ping button stays on)
+
+- The ping tool (the glowing stroke) stays chosen after a stroke. Before, every stroke put the pen back in
+  hand, and the next one marked the board. Another tool, an ink colour or a second tap on the button ends it.
+
 ## v0.5.19.2 (A-297 text colour, redo, phone bar)
 
 - Text takes any colour from the text menu, new or already placed; Escape while typing keeps the text.

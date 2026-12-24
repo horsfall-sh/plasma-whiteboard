@@ -113,6 +113,7 @@ private board. One private board per browser for now.
 - **Ping:** press the ping button and circle something. The shape glows in your colour for everyone for a
   few seconds with a letter (A, B, C ...) and is never stored. Others see a chip fade in ("B · Amber Otter
   is pointing"); tapping it takes them there. Nobody's view is moved for them. There are no shared cursors.
+  The ping button stays on, stroke after stroke, until you pick another tool or an ink colour.
 
 ### Tablet and pen
 

@@ -167,8 +167,6 @@ pub trait Host {
     fn insert_stroke(&mut self, s: Item);
     fn remove_stroke(&mut self, id: &str) -> bool;
     fn send_ping(&mut self, pts: Vec<f64>, touch: bool);
-    /// A ping ended: back to the pen (`tool = 'pen'; markTools()`).
-    fn ping_done(&mut self);
     fn save_local(&mut self);
     /// Show the text box with `text`, place it ([`editor_box`]) and focus it.
     fn editor_show(&mut self, ed: &Editor, text: &str);
@@ -967,7 +965,6 @@ impl Input {
             h.board().end_live(&id);
             h.redraw_live();
             h.send_ping(s.pts, touch);
-            h.ping_done();
             return;
         }
         if sent && !out.is_empty() {
@@ -4858,10 +4855,6 @@ mod tests {
         }
         fn send_ping(&mut self, pts: Vec<f64>, touch: bool) {
             self.log.push(format!("ping {} {touch}", pts.len()));
-        }
-        fn ping_done(&mut self) {
-            self.pen.tool = Tool::Pen;
-            self.log.push("ping_done".into());
         }
         fn save_local(&mut self) {
             self.log.push("save_local".into());

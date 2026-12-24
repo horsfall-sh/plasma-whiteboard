@@ -3097,11 +3097,6 @@ impl input::Host for Page {
         }
     }
 
-    fn ping_done(&mut self) {
-        self.tool = Tool::Pen;
-        self.mark_tools();
-    }
-
     fn save_local(&mut self) {
         self.save_now();
     }
