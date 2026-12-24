@@ -378,6 +378,11 @@ impl Conn {
                 h.board().confirm(&id, q, self.uploading);
                 self.upload_check(h);
             }
+            // no id: a ping was refused; it was never on the board
+            In::No { id, m } if id.is_empty() => {
+                let text = m.map_or("Ping not shown".into(), |m| format!("Ping not shown: {m}"));
+                h.toast(&text, None, 4000);
+            }
             In::No { id, m } => {
                 if self.uploading {
                     if let Some(i) = h.board().pending.get(&id) {
@@ -1528,6 +1533,9 @@ mod tests {
         );
         c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"p","m":""}"#);
         assert_eq!(h.take(), ["toast Stroke not saved None 4000"]);
+        // a refused ping has no id: the page says so and the board stays as it is
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"","m":"too soon"}"#);
+        assert_eq!(h.take(), ["toast Ping not shown: too soon None 4000"]);
 
         inp.cur = Some(cur("mine"));
         h.b.begin("mine", Some(2), "#111111", 0.004);

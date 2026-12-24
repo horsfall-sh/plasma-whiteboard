@@ -2314,21 +2314,23 @@ impl Room {
                 ));
             }
             In::Ping { pts } => {
+                // never dropped without a word: the page took the drawing off the screen
+                let no = |why: &str| self.only(conn, refusal("", why));
                 if pts.len() > MAX_PING_POINTS * 3 {
-                    return;
+                    return no("the shape has too many points");
                 }
                 let Some(pts) = clean_pts(pts) else {
-                    return;
+                    return no("the shape was not valid");
                 };
                 if pts.len() < 6 {
-                    return;
+                    return no("the shape was too small");
                 }
                 let now = Instant::now();
                 let Some(l) = st.layers.iter_mut().find(|l| l.n == peer.layer) else {
-                    return;
+                    return no("you have no layer on this board");
                 };
                 if l.pinged.is_some_and(|t| now.duration_since(t) < PING_EVERY) {
-                    return; // too soon after this contributor's last one
+                    return no("too soon after your last one");
                 }
                 l.pinged = Some(now);
                 let k = (b'A' + st.next_ping) as char;

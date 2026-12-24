@@ -1351,9 +1351,15 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
         assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(1), Some("A")));
         assert_eq!(m["pts"], json!([0.1, 0.1, 0.5, 2, 0.2, 0.5]));
     }
-    // A second ping straight away from the same person is dropped; another person's gets B.
+    // A second ping straight away from the same person is refused, and only they are told;
+    // another person's gets B.
     a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
         .await;
+    let m = a.expect("no").await;
+    assert_eq!(
+        (m["id"].as_str(), m["m"].as_str()),
+        (Some(""), Some("too soon after your last one"))
+    );
     b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
         .await;
     let m = a.expect("pg").await;
@@ -1363,6 +1369,8 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
         .await;
     b.expect("pg").await;
     b.quiet().await;
+    b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5]})).await;
+    assert_eq!(b.expect("no").await["m"], "the shape was too small");
 
     // A late joiner sees the name in hello, no ping, and nothing was stored.
     let (_c, hello, strokes) = Client::join(&s.addr, &view, None).await;
