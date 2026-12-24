@@ -1,4 +1,4 @@
-status: proposed
+status: accepted
 id: 0006
 name: 0006-mermaid-diagram-language
 title: Mermaid is the board's diagram language, in and out
@@ -65,4 +65,4 @@ not_in_scope:
   - other kinds of Mermaid diagram, D2 and C4; sankey-beta (its mapping to ribbons is in 0005).
   - a .mmd file picked in the page's own "Import a diagram"; the reader and the layout are in the relay.
 implementation:
-  status: built, not yet compiled or tested by the build service
+  status: built; the build service rows on the release commit are its test result
