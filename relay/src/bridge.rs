@@ -113,7 +113,7 @@ Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: 
 5. One flow direction: sources left or top. [flow]\n\
 6. Colour says one thing per board (kind, state, risk or owner) and the board says which (wb_diagram colours draws the key): 2-5 kinds, plus a word, shape or dash; ranks: one hue light to dark, plus the number. Fill light-safe-*; lines and text dark-safe-*. [colour]\n\
 7. Contrast 4.5:1 for text, 3:1 for lines. [contrast, text_invisible]\n\
-8. One label style; emphasis on the main path only. (by eye)\n\
+8. One label style; emphasis on the main path only; its blue counts as a colour: say what it means in the key or a footnote. (by eye)\n\
 9. No shadow, gradient or empty decoration. (by eye)\n10. Dense: a frame per subsystem, main path emphasised, rest muted, layout to cut crossings. [crossings]\n\
 \n\
 Facts to know before you lay anything out:\n\
