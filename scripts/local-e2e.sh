@@ -106,27 +106,37 @@ wait "$lp" 2>/dev/null
 
 # A-281: a dense board (80 nodes, 150 edges, 6 nested frames) in one wb_diagram call, timed on
 # whichever binary this run tests.
+# Plain awk only (no "?:", no comparison inside printf): the awk of macOS refuses those.
 DENSE=$(awk 'BEGIN {
-  printf "{\"nodes\":["
   split("l r", S); split("t b", H)
+  X[1] = -0.95; X[2] = 0.55; Y[1] = -0.45; Y[2] = 0.31
+  n = 0; sep = ""
+  printf("{\"nodes\":[")
   for (s = 1; s <= 2; s++) {
-    x0 = s == 1 ? -0.95 : 0.55
-    printf "{\"name\":\"%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":-0.52,\"w\":1.42,\"h\":1.6},", S[s], x0
+    x0 = X[s]
+    printf("%s{\"name\":\"%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":-0.52,\"w\":1.42,\"h\":1.6}", sep, S[s], x0)
+    sep = ","
     for (h = 1; h <= 2; h++) {
-      y0 = h == 1 ? -0.45 : 0.31
-      printf "{\"name\":\"%s%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":%.3f,\"w\":1.34,\"h\":0.72},", S[s], H[h], x0 + 0.04, y0
+      y0 = Y[h]
+      printf(",{\"name\":\"%s%s\",\"shape\":\"frame\",\"x\":%.3f,\"y\":%.3f,\"w\":1.34,\"h\":0.72}", S[s], H[h], x0 + 0.04, y0)
       for (i = 0; i < 20; i++) {
-        name[n++] = S[s] H[h] i
-        printf "{\"name\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"w\":0.16,\"h\":0.07}%s", name[n-1], x0 + 0.09 + (i % 4) * 0.32, y0 + 0.07 + int(i / 4) * 0.125, n < 80 ? "," : ""
+        id = S[s] H[h] i
+        name[n] = id
+        n++
+        printf(",{\"name\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"w\":0.16,\"h\":0.07}", id, x0 + 0.09 + (i % 4) * 0.32, y0 + 0.07 + int(i / 4) * 0.125)
       }
     }
   }
-  printf "],\"edges\":["
+  printf("],\"edges\":[")
+  sep = ""
   for (e = 0; e < 150; e++) {
-    from = e < 80 ? e : e - 80; step = e < 80 ? 1 : 4
-    printf "%s{\"from\":\"%s\",\"to\":\"%s\"}", e ? "," : "", name[from], name[(from + step) % 80]
+    a = e; hop = 1
+    if (e >= 80) { a = e - 80; hop = 4 }
+    b = (a + hop) % 80
+    printf("%s{\"from\":\"%s\",\"to\":\"%s\"}", sep, name[a], name[b])
+    sep = ","
   }
-  printf "]}"
+  printf("]}")
 }')
 # seconds with nanoseconds; a date without %N gives whole seconds
 now() { date +%s.%N | sed 's/\.[^0-9]*$//'; }

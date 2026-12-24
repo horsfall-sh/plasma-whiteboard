@@ -15,6 +15,9 @@
   frame with its title, and `A>text]`, `<--` alone and a subgraph in a subgraph are refused.
 - Arrow lints leave out the lifelines and messages of a sequence diagram, which cross by design.
 - No protocol change: the kind and the direction are in the ref of the items (ADR 0006).
+- `scripts/local-e2e.sh` is written for the awk of macOS as well as GNU awk.
+- `scripts/scrub-check.sh` reads private patterns from a file outside the repository, says so when that file is
+  missing, and has a test (`make local-e2e` runs it).
 
 ## v0.5.19.3 (A-323 the ping button stays on)
 
