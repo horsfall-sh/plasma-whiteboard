@@ -4,6 +4,8 @@
 
 - The ping tool (the glowing stroke) stays chosen after a stroke. Before, every stroke put the pen back in
   hand, and the next one marked the board. Another tool, an ink colour or a second tap on the button ends it.
+- Relay: pings from one person may follow each other after 150 ms. Before, any ping within 2 seconds of the
+  last one was dropped without a word, so the second of two quick strokes never showed.
 
 ## v0.5.19.2 (A-297 text colour, redo, phone bar)
 

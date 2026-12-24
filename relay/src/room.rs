@@ -38,7 +38,8 @@ pub const MAX_TEXT_LINES: usize = 20;
 pub const MAX_SHELF: usize = 5;
 /// An attention ping is a rough circle, not a drawing.
 const MAX_PING_POINTS: usize = 300;
-const PING_EVERY: Duration = Duration::from_secs(2);
+/// Short enough for stroke after stroke by hand, long enough to stop a flood.
+const PING_EVERY: Duration = Duration::from_millis(150);
 const CURSOR_EVERY: Duration = Duration::from_millis(50);
 const SNAPSHOT_CHUNK: usize = 200;
 
@@ -2327,7 +2328,7 @@ impl Room {
                     return;
                 };
                 if l.pinged.is_some_and(|t| now.duration_since(t) < PING_EVERY) {
-                    return; // one ping every two seconds per contributor
+                    return; // too soon after this contributor's last one
                 }
                 l.pinged = Some(now);
                 let k = (b'A' + st.next_ping) as char;

@@ -56,7 +56,7 @@ the connection. The key is sent in the first message, never in the URL.
 | `un` | `k` | Bring crumpled sheet `k` back (any editor). The sheet in use, if it has anything on it, is crumpled in its place. |
 | `sv` | `k` | Ask for the strokes of crumpled sheet `k`, to draw a preview. |
 | `nm` | `n`, `c` | My label: a display name (1 to 24 characters) and my colour `#rrggbb`. Kept in memory only while the board is open; the browser sends it after every `hello`. |
-| `pg` | `pts` | An attention ping: a shape (2 to 300 points) shown to everyone for a few seconds. Never stored. One every two seconds per contributor; extra ones are dropped. |
+| `pg` | `pts` | An attention ping: a shape (2 to 300 points) shown to everyone for a few seconds. Never stored. At most one every 150 ms per contributor; extra ones are dropped. |
 | `x` | `a` | One change made of several parts: `a` is 1 to 256 `s` and `u` messages of my own layer (a move, restyle, fill, group or ungroup of a selection), applied together or not at all. If any part is refused, none is applied: I get `no` for each new item and an `e` with my own copy of each item I meant to remove, so my board matches the relay again. |
 
 Messages from a viewer other than `join` are ignored.
