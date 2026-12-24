@@ -126,6 +126,8 @@ try {
   for (let i = 0; i <= 24; i++) { const a = i / 24 * Math.PI * 2; await p.mouse.move(500 + 80 * Math.cos(a), 300 + 80 * Math.sin(a)); }
   await p.mouse.up(); await sleep(300);
   ok('ping sends without error', !errs.some(e => /pageerror/.test(e)));
+  ok('ping stays the chosen tool after a stroke', (await p.getAttribute('#pingBtn', 'aria-pressed')) === 'true' && (await p.getAttribute('#penBtn', 'aria-pressed')) === 'false');
+  await p.click('#penBtn');
 
   // zoom
   const z0 = await p.textContent('#zoomReset');

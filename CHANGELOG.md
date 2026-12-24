@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (A-290, Mermaid as the diagram language)
+## v0.5.20 (A-290 Mermaid as the diagram language)
 
 - `wb_diagram` and `wb_import` take a diagram as `mermaid` text: a flowchart (seven bracket shapes, both forms
   of link text, dotted and thick links, `A & B`, chains, subgraphs as titled frames) or a sequence diagram
@@ -15,6 +15,11 @@
   frame with its title, and `A>text]`, `<--` alone and a subgraph in a subgraph are refused.
 - Arrow lints leave out the lifelines and messages of a sequence diagram, which cross by design.
 - No protocol change: the kind and the direction are in the ref of the items (ADR 0006).
+
+## v0.5.19.3 (A-323 the ping button stays on)
+
+- The ping tool (the glowing stroke) stays chosen after a stroke. Before, every stroke put the pen back in
+  hand, and the next one marked the board. Another tool, an ink colour or a second tap on the button ends it.
 
 ## v0.5.19.2 (A-297 text colour, redo, phone bar)
 
