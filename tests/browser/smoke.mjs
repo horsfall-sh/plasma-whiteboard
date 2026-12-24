@@ -145,6 +145,8 @@ try {
   const glows = () => q.evaluate(() => [...document.querySelectorAll('#glows .glow')].map((g) => [...g.children].map((c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v > 0))));
   const up = await glows();
   ok('each ping glows for the other, on two drawn layers', JSON.stringify(up) === '[[true,true],[true,true]]', JSON.stringify(up));
+  const ring = await q.evaluate(() => document.querySelector('#glows .glow')?.getBoundingClientRect().toJSON());
+  ok('the first glow lies round the ring that was drawn', !!ring && ring.left < 420 && ring.right > 580 && ring.top < 220 && ring.bottom > 380 && ring.width < 300, JSON.stringify(ring));
   await sleep(6500);
   ok('the glows are gone when they have faded', (await glows()).length === 0);
   await p.click('#penBtn');

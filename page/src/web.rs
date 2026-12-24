@@ -1505,8 +1505,8 @@ impl Page {
         };
         self.glow_view = Some(v);
         let k = self.view.bw * v.z;
-        let z = self.view.zoom;
-        let screen = (self.view.vis_w(z) * z, self.view.vis_h(z) * z);
+        // the window in screen pixels (`vis_w` counts board units)
+        let screen = (self.view.vis_w(v.z) * k, self.view.vis_h(v.z) * k);
         let mut old = std::mem::take(&mut self.glows);
         for p in &self.pings {
             if self.is_hidden_layer(p.l) || p.pts.len() < 2 {
