@@ -1373,6 +1373,29 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
     s.stop().await;
 }
 
+/// A-323: the ping tool stays in hand, so two strokes at hand speed are two pings, and both
+/// reach the person who draws and everyone else.
+#[tokio::test]
+async fn two_pings_at_hand_speed_both_reach_everyone() {
+    let s = start(&temp_db("pings")).await;
+    let (edit, view) = new_board(&s.addr).await;
+    let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+    let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
+    for (n, k) in ["A", "B", "C"].into_iter().enumerate() {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let y = 0.1 * (n + 1) as f64;
+        a.send(json!({"t": "pg", "pts": [0.1, y, 0.5, 0.4, y, 0.5]}))
+            .await;
+        for c in [&mut a, &mut v] {
+            let m = c.want("pg").await;
+            assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(1), Some(k)));
+        }
+    }
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn a_cursor_reaches_the_others_only_and_is_not_stored() {
     let s = start(&temp_db("cursor")).await;
