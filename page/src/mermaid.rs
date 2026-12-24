@@ -100,7 +100,9 @@ pub fn plain_id(s: &str, seq: bool) -> bool {
     // a word of Mermaid's own is read as such up to the first dash
     let first = s.split('-').next().unwrap_or("");
     let own = if seq {
-        SEQ_WORDS.contains(&first.to_ascii_lowercase().as_str()) || s.contains(["-x", "-X"])
+        SEQ_WORDS.contains(&first.to_ascii_lowercase().as_str())
+            || s.contains("-x")
+            || s.contains("-X")
     } else {
         FLOW_WORDS.contains(&first)
     };
