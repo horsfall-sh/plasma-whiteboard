@@ -101,7 +101,7 @@ pub const INSTRUCTIONS: &str = "This is the local whiteboard of this project. Yo
 1. Call wb_boards to see the boards, then wb_create {name} for a new one or wb_open {name} for an old one. Both return a link the user can open in a browser. wb_open always returns the link of the LIVE board; wb_load of a board that is already live does not copy it, it returns the same live link.\n\
 2. Draw with wb_diagram, wb_import or wb_edit. Read the board and what changed with wb_read.\n\
 3. Changes are written to <data folder>/boards/<name>.wb.json (the data folder is .whiteboard unless --data says otherwise) a moment after each one (tool output gives the absolute path). Call wb_save before you end a task. Every wb_diagram, wb_edit and wb_import call is snapshotted first (and every overwrite of the file): wb_snapshot {name} keeps a named version, wb_history lists versions and diffs two ('current' = the saved file, 'live' = the board on the relay now), wb_restore {id} brings one back. wb_snapshot, wb_history, wb_restore and wb_render take board: NAME without opening it; wb_snapshot {all: true, name} keeps every board. Only one bridge writes a board's file; a second one reads and edits the live board but its wb_save says who writes.\n\
-4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file instead of adding numbered ones). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
+4. wb_export writes an SVG picture into <data folder>/exports/ and returns its absolute path and size (inline: true also returns the SVG text; file: NAME replaces one stable file). wb_render returns the board as a PNG image you can look at (and saves exports/NAME.png). wb_load puts a saved board file back on a relay that lost it.\n\
 \n\
 First: the title is the question the picture answers (one each); then the form: parts that talk: boxes in levels | order between parties: sequence | who does which step: swimlane | states: state | data and readers: data flow, trust frames | amounts: wb_ribbon | when: timeline | change: two same layouts | a screen: the picture with notes | each X has Y, or exact values: a table, no picture.\n\
 \n\
@@ -113,7 +113,7 @@ Readable diagrams, ranked by effect; [lint], else by eye. Guidance, not limits: 
 5. One flow direction: sources left or top. [flow]\n\
 6. Colour says one thing per board (kind, state, risk or owner) and the board says which (wb_diagram colours draws the key): 2-5 kinds, plus a word, shape or dash; ranks: one hue light to dark, plus the number. Fill light-safe-*; lines and text dark-safe-*. [colour]\n\
 7. Contrast 4.5:1 for text, 3:1 for lines. [contrast, text_invisible]\n\
-8. One label style; emphasis on the main path only; its blue counts as a colour: say what it means in the key or a footnote. (by eye)\n\
+8. One label style; emphasis (blue: name it in the key) on the main path only. (by eye)\n\
 9. No shadow, gradient or empty decoration. (by eye)\n10. Dense: a frame per subsystem, main path emphasised, rest muted, layout to cut crossings. [crossings]\n\
 \n\
 Facts to know before you lay anything out:\n\
