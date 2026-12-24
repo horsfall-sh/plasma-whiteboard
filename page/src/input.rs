@@ -5473,7 +5473,7 @@ mod tests {
         );
         assert_eq!(h.board.live["id1"].c, ERASER_INK);
         assert_eq!(h.board.live["id1"].w, h.view.pen_w(0.004 * ERASER_SCALE));
-        // ping: drawn here only, sent whole at the end, then back to the pen
+        // ping: drawn here only, sent whole at the end, and the tool stays
         let (mut h, mut i) = (Rec::new(), Input::default());
         h.pen.tool = Tool::Ping;
         i.down(&mut h, &mouse(10.0, 10.0));
@@ -5481,11 +5481,27 @@ mod tests {
         i.moved(&mut h, &mouse(60.0, 60.0), &[]);
         i.end(&mut h, &mouse(60.0, 60.0), true);
         assert!(h.sent.is_empty());
-        assert_eq!(
-            h.log[h.log.len() - 3..],
-            ["redraw_live", "ping 6 false", "ping_done"]
-        );
-        assert_eq!(h.pen.tool, Tool::Pen);
+        assert_eq!(h.log[h.log.len() - 2..], ["redraw_live", "ping 6 false"]);
+        assert_eq!(h.pen.tool, Tool::Ping);
+    }
+
+    /// A-323: the glowing stroke stays in hand. Two strokes with a tablet pen are two pings,
+    /// neither is kept as ink, and the tool is still the ping.
+    #[test]
+    fn ping_stays_the_tool_after_a_stroke() {
+        let (mut h, mut i) = (Rec::new(), Input::default());
+        h.pen.tool = Tool::Ping;
+        for n in 1..=2 {
+            i.down(&mut h, &ptr(Kind::Pen, 4, 10.0, 10.0));
+            i.moved(&mut h, &ptr(Kind::Pen, 4, 60.0, 60.0), &[]);
+            i.end(&mut h, &ptr(Kind::Pen, 4, 60.0, 60.0), true);
+            assert_eq!(h.pen.tool, Tool::Ping, "after stroke {n}");
+            let pings = h.log.iter().filter(|l| l.starts_with("ping ")).count();
+            assert_eq!(pings, n);
+        }
+        assert!(h.sent.is_empty());
+        assert!(h.board.live.is_empty());
+        assert!(!h.log.iter().any(|l| l.starts_with("insert ")));
     }
 
     #[test]
