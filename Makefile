@@ -37,6 +37,7 @@ local: relay
 
 # The same thing end to end, as a script: the real bridge and a local relay over stdio.
 local-e2e: relay
+	sh scripts/scrub-check-test.sh
 	sh scripts/local-e2e.sh relay/target/release/wb-relay
 
 # Local run on http://127.0.0.1:8787, serving web/ from disk so page edits show on reload.

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.20 (A-281 colour and form advice)
+
+- `scripts/local-e2e.sh` is written for the awk of macOS as well as GNU awk.
+- `scripts/scrub-check.sh` reads private patterns from a file outside the repository, says so when that file is
+  missing, and has a test (`make local-e2e` runs it).
+
 ## v0.5.19.3 (A-323 the ping button stays on)
 
 - The ping tool (the glowing stroke) stays chosen after a stroke. Before, every stroke put the pen back in
