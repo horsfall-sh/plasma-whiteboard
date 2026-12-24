@@ -439,7 +439,7 @@ impl Meter {
         let (moves, samples) = of.iter().fold((0u64, 0u64), |a, s| {
             (a.0 + u64::from(s.moves), a.1 + u64::from(s.samples))
         });
-        let each = (moves > 0).then(|| samples as f64 / moves as f64);
+        let each = (moves > 0).then_some(samples as f64 / moves as f64);
         [
             format!("pen lag · {who}"),
             format!(
