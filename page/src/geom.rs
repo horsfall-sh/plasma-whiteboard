@@ -534,9 +534,14 @@ pub const PING_HALO: [(f64, f64); 12] = [
     (34.0, 0.028), (30.0, 0.032), (26.0, 0.035), (22.0, 0.036), (18.0, 0.035), (14.0, 0.066),
 ];
 
-/// The same for the disc under the ping's letter: (what it adds to the disc's radius, share of the opacity).
+/// The same for the disc under the ping's letter: (what it adds to the disc's radius, share of the opacity). One
+/// stroke for each half pixel, read off the old shadow: in wider steps rings showed round the disc.
 #[rustfmt::skip]
-pub const PING_DISC_HALO: [(f64, f64); 6] = [(9.0, 0.02), (7.5, 0.027), (6.0, 0.051), (4.5, 0.088), (3.0, 0.136), (1.5, 0.195)];
+pub const PING_DISC_HALO: [(f64, f64); 18] = [
+    (9.0, 0.010), (8.5, 0.005), (8.0, 0.005), (7.5, 0.008), (7.0, 0.009), (6.5, 0.013),
+    (6.0, 0.017), (5.5, 0.019), (5.0, 0.022), (4.5, 0.027), (4.0, 0.033), (3.5, 0.039),
+    (3.0, 0.042), (2.5, 0.049), (2.0, 0.058), (1.5, 0.059), (1.0, 0.076), (0.5, 0.081),
+];
 
 /// Room round a ping's line for the widest of its light and its disc, in screen pixels.
 pub const PING_ROOM: f64 = 32.0;
@@ -856,5 +861,6 @@ mod tests {
         assert!(ping_points(&ring, false, 1000.0).unwrap().len() <= 600);
         // the halo is drawn widest first
         assert!(PING_HALO.windows(2).all(|w| w[0].0 > w[1].0));
+        assert!(PING_DISC_HALO.windows(2).all(|w| w[0].0 > w[1].0));
     }
 }
