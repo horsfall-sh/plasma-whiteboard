@@ -49,6 +49,8 @@ use crate::view::{Grid, View, V, WW, WX, WY};
 
 /// How long a ping from someone else lights the people button.
 const NUDGE_MS: i32 = 20_000;
+/// Glows drawn at once: quick strokes for the whole life of a glow fit; past it the oldest goes.
+const MAX_PINGS: usize = 24;
 /// How long another person's pointer stays after it last moved.
 const CURSOR_MS: f64 = 3000.0;
 /// A-250: where a chosen diagram waits (as board JSON) for the board made for it to open.
@@ -1482,7 +1484,7 @@ impl Page {
             bb,
         });
         self.pings.push(p.clone());
-        if self.pings.len() > 8 {
+        if self.pings.len() > MAX_PINGS {
             self.pings.remove(0);
         }
         self.last_ping.insert(l, p.clone());

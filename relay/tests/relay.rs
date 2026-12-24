@@ -1351,9 +1351,15 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
         assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(1), Some("A")));
         assert_eq!(m["pts"], json!([0.1, 0.1, 0.5, 2, 0.2, 0.5]));
     }
-    // A second ping straight away from the same person is dropped; another person's gets B.
+    // A second ping straight away from the same person is refused, and only they are told;
+    // another person's gets B.
     a.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
         .await;
+    let m = a.expect("no").await;
+    assert_eq!(
+        (m["id"].as_str(), m["m"].as_str()),
+        (Some(""), Some("too soon after your last one"))
+    );
     b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5, 0.2, 0.2, 0.5]}))
         .await;
     let m = a.expect("pg").await;
@@ -1363,6 +1369,8 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
         .await;
     b.expect("pg").await;
     b.quiet().await;
+    b.send(json!({"t": "pg", "pts": [0.1, 0.1, 0.5]})).await;
+    assert_eq!(b.expect("no").await["m"], "the shape was too small");
 
     // A late joiner sees the name in hello, no ping, and nothing was stored.
     let (_c, hello, strokes) = Client::join(&s.addr, &view, None).await;
@@ -1370,6 +1378,29 @@ async fn names_and_pings_reach_everyone_and_are_not_stored() {
     assert_eq!(hello["layers"][0]["c"], "#aa5500");
     assert!(hello["layers"][1]["n"].is_null());
     assert!(strokes.is_empty());
+    s.stop().await;
+}
+
+/// A-323: the ping tool stays in hand, so two strokes at hand speed are two pings, and both
+/// reach the person who draws and everyone else.
+#[tokio::test]
+async fn two_pings_at_hand_speed_both_reach_everyone() {
+    let s = start(&temp_db("pings")).await;
+    let (edit, view) = new_board(&s.addr).await;
+    let (mut a, _, _) = Client::join(&s.addr, &edit, Some(WHO_A)).await;
+    let (mut v, _, _) = Client::join(&s.addr, &view, None).await;
+    for (n, k) in ["A", "B", "C"].into_iter().enumerate() {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let y = 0.1 * (n + 1) as f64;
+        a.send(json!({"t": "pg", "pts": [0.1, y, 0.5, 0.4, y, 0.5]}))
+            .await;
+        for c in [&mut a, &mut v] {
+            let m = c.want("pg").await;
+            assert_eq!((m["l"].as_u64(), m["k"].as_str()), (Some(1), Some(k)));
+        }
+    }
     s.stop().await;
 }
 

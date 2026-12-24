@@ -38,7 +38,8 @@ pub const MAX_TEXT_LINES: usize = 20;
 pub const MAX_SHELF: usize = 5;
 /// An attention ping is a rough circle, not a drawing.
 const MAX_PING_POINTS: usize = 300;
-const PING_EVERY: Duration = Duration::from_secs(2);
+/// Short enough for stroke after stroke by hand, long enough to stop a flood.
+const PING_EVERY: Duration = Duration::from_millis(150);
 const CURSOR_EVERY: Duration = Duration::from_millis(50);
 const SNAPSHOT_CHUNK: usize = 200;
 
@@ -2312,21 +2313,23 @@ impl Room {
                 ));
             }
             In::Ping { pts } => {
+                // never dropped without a word: the page took the drawing off the screen
+                let no = |why: &str| self.only(conn, refusal("", why));
                 if pts.len() > MAX_PING_POINTS * 3 {
-                    return;
+                    return no("the shape has too many points");
                 }
                 let Some(pts) = clean_pts(pts) else {
-                    return;
+                    return no("the shape was not valid");
                 };
                 if pts.len() < 6 {
-                    return;
+                    return no("the shape was too small");
                 }
                 let now = Instant::now();
                 let Some(l) = st.layers.iter_mut().find(|l| l.n == peer.layer) else {
-                    return;
+                    return no("you have no layer on this board");
                 };
                 if l.pinged.is_some_and(|t| now.duration_since(t) < PING_EVERY) {
-                    return; // one ping every two seconds per contributor
+                    return no("too soon after your last one");
                 }
                 l.pinged = Some(now);
                 let k = (b'A' + st.next_ping) as char;

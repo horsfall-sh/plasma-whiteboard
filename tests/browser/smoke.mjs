@@ -68,6 +68,16 @@ try {
   ok('Enter commits text without a borrow panic', !errs.some(e => /already borrowed|BorrowMut|RuntimeError|unreachable/.test(e)) && (await ink(p)) > inkT - 5);
   await p.click('#penBtn');
 
+  // every ping the relay sends to a page, by its letter (set before the page opens its socket)
+  const pings = (page) => {
+    const got = [];
+    page.on('websocket', ws => ws.on('framereceived', f => {
+      try { const m = JSON.parse(String(f.payload)); if (m.t === 'pg') got.push(m.k); } catch { /* not a message of ours */ }
+    }));
+    return got;
+  };
+  const pingsP = pings(p);
+
   // share
   await p.click('#shareBtn'); await sleep(300);
   await p.click('#shareNow').catch(e => errs.push('shareNow click: ' + e.message));
@@ -87,6 +97,7 @@ try {
   // second browser context joins the shared board and sees the ink
   const ctx2 = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   const q = await ctx2.newPage(); watch(q, 'B');
+  const pingsQ = pings(q);
   await q.goto(url);
   await q.waitForSelector('#status.ok', { state: 'attached', timeout: 8000 }).catch(() => {});
   await sleep(1500);
@@ -127,6 +138,9 @@ try {
   await p.mouse.up(); await sleep(300);
   ok('ping sends without error', !errs.some(e => /pageerror/.test(e)));
   ok('ping stays the chosen tool after a stroke', (await p.getAttribute('#pingBtn', 'aria-pressed')) === 'true' && (await p.getAttribute('#penBtn', 'aria-pressed')) === 'false');
+  // a second stroke at hand speed, an underline: both strokes reach both people
+  await p.mouse.move(450, 450); await p.mouse.down(); await p.mouse.move(650, 455, { steps: 8 }); await p.mouse.up(); await sleep(600);
+  ok('two pings in a row reach the person drawing and the other', pingsP.length === 2 && pingsQ.length === 2, `${pingsP.join('')} ${pingsQ.join('')}`);
   await p.click('#penBtn');
 
   // zoom
