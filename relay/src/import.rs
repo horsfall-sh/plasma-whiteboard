@@ -105,7 +105,7 @@ pub fn draw(src: &str, given: &Value, nonce: &str, auto: bool) -> Result<Laid, S
         tag,
         notes,
     } = flow(&said)?;
-    for k in ["origin", "align", "group_frames"]
+    for k in ["origin", "align", "group_frames", "colours", "colors"]
         .into_iter()
         .filter(|k| has(k))
     {

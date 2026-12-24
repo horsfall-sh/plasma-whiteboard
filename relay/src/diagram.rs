@@ -801,6 +801,97 @@ fn placed_sides(a: &Node, b: &Node) -> (u8, u8) {
     (tri(a, sa), tri(b, sb))
 }
 
+/// The most meanings a colour key holds, and the most before a note says they are too many.
+const MAX_KEY: usize = 12;
+const KEY_KINDS: usize = 5;
+/// The height of a key shape, and its room from the diagram.
+const KEY_H: f64 = 0.045;
+const KEY_GAP: f64 = 0.03;
+
+/// `colours: {meaning: colour}`, as `(meaning, #rrggbb)`.
+fn key_of(args: &Value) -> Result<Vec<(String, String)>, String> {
+    let given = args.get("colours").or_else(|| args.get("colors"));
+    let map = match given {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Object(m)) if m.len() <= MAX_KEY => m,
+        Some(Value::Object(_)) => return Err(format!("colours: at most {MAX_KEY} meanings")),
+        Some(_) => return Err("colours: {meaning: colour}".into()),
+    };
+    let mut key = Vec::new();
+    for (meaning, colour) in map {
+        let words = meaning.trim();
+        if words.is_empty() || words.chars().count() > 40 || words.contains('\n') {
+            return Err("colours: each meaning is one line of up to 40 characters".into());
+        }
+        let colour = look::colour(colour, &format!("colours.{words}"))?;
+        key.push((words.to_string(), colour));
+    }
+    Ok(key)
+}
+
+/// The key: one small shape per meaning, filled with its colour and holding its words, in a
+/// row under the diagram (over it when the page ends first). `spots` are the diagram's boxes.
+fn key_items(
+    key: &[(String, String)],
+    spots: &[[f64; 4]],
+    nonce: &str,
+    auto: bool,
+    mut id: impl FnMut() -> String,
+) -> Result<Option<Vec<Value>>, String> {
+    let (page_x, page_y) = (crate::edit::PAGE_X, crate::edit::PAGE_Y);
+    let (left, top, bottom) = spots.iter().fold((f64::MAX, f64::MAX, f64::MIN), |m, b| {
+        (m.0.min(b[0]), m.1.min(b[1]), m.2.max(b[3]))
+    });
+    let widths: Vec<f64> = key
+        .iter()
+        .map(|(words, _)| (words.chars().count() as f64 * CHAR_W + 0.03).max(0.07))
+        .collect();
+    // a chip wider than the room right of the diagram moves the key left, not off the page
+    let widest = widths.iter().fold(0.0_f64, |m, w| m.max(*w));
+    if widest > page_x.1 - page_x.0 {
+        return Ok(None);
+    }
+    let left = left.min(page_x.1 - widest);
+    let step = KEY_H + 0.01;
+    let mut rows = 1.0;
+    let mut x = left;
+    for w in &widths {
+        if x + w > page_x.1 && x > left {
+            (x, rows) = (left, rows + 1.0);
+        }
+        x += w + 0.012;
+    }
+    let (below, above) = (bottom + KEY_GAP, top - KEY_GAP - rows * step);
+    let mut y = if below + rows * step <= page_y.1 {
+        below
+    } else if above >= page_y.0 {
+        above
+    } else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    let mut x = left;
+    for (j, ((words, fill), w)) in key.iter().zip(&widths).enumerate() {
+        if x + w > page_x.1 && x > left {
+            (x, y) = (left, y + step);
+        }
+        let edge = look::darker(fill).map_or(INK, |step| step.1);
+        let st = look::requested(&json!({"style":{"fill":fill,"stroke":edge}}))?;
+        let i = id();
+        let name = format!("{}{nonce}-{j}", crate::readability::KEY_PREFIX);
+        let sh = json!({"k":"rect","n":name,"f":false,"l":words,"rf":i});
+        let mut f = json!({"t":"s","id":i,"c":INK,"w":LINE_W,
+            "pts":[r(x),r(y),0.5,r(x + w),r(y + KEY_H),0.5],"sh":sh});
+        look::apply(&mut f, &st)?;
+        if auto {
+            look::contrast(&mut f, &st);
+        }
+        out.push(f);
+        x += w + 0.012;
+    }
+    Ok(Some(out))
+}
+
 /// Lay out a diagram. `args` is the tool's argument object; `nonce` makes the item ids
 /// unique to this call. Err is a short plain reason the agent may be told (it never names
 /// anything outside the call's own arguments).
@@ -897,6 +988,8 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             return Err(format!("groups.{g}: no node has that group"));
         }
     }
+
+    let key = key_of(args)?;
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -1864,7 +1957,36 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             said["label_box"] = json!(b.map(r));
         }
     }
-    debug_assert!(frames.len() <= MAX_ITEMS);
+    if !key.is_empty() {
+        // every box, arrow point, frame and arrow label: the key keeps off them all
+        let mut spots: Vec<[f64; 4]> = nodes
+            .iter()
+            .map(|n| [n.x, n.y, n.x + n.w, n.y + n.h])
+            .collect();
+        for f in &frames {
+            let pts = f["pts"].as_array().map_or(&[][..], Vec::as_slice);
+            for p in pts.chunks_exact(3) {
+                if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                    spots.push([x, y, x, y]);
+                }
+            }
+        }
+        spots.extend(boxes.values().copied());
+        match key_items(&key, &spots, nonce, auto, &mut id)? {
+            Some(chips) => frames.extend(chips),
+            None => notes.push(
+                "colours: no room for the key off the diagram, so it is not drawn: add it by hand"
+                    .into(),
+            ),
+        }
+        if key.len() > KEY_KINDS {
+            notes.push(format!(
+                "colours: {} meanings; past {KEY_KINDS} they are hard to tell apart: group them or split the picture",
+                key.len()
+            ));
+        }
+    }
+    debug_assert!(frames.len() <= MAX_ITEMS + MAX_KEY);
     Ok(Laid {
         frames,
         nodes: nodes.iter().map(|n| n.name.clone()).chain(framed).collect(),

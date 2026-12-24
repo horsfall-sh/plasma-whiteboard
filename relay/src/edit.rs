@@ -1460,7 +1460,10 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
             return Err("all: not with tiers (the tiers name the shapes)".into());
         }
         for i in 0..c.es.len() {
-            if !c.es[i].dead && is_shape(&c.es[i].v) && kind(&c.es[i].v) != Some("frame") {
+            // a diagram's colour key stays where it is
+            let key =
+                node(&c.es[i].v).is_some_and(|n| n.starts_with(crate::readability::KEY_PREFIX));
+            if !c.es[i].dead && is_shape(&c.es[i].v) && kind(&c.es[i].v) != Some("frame") && !key {
                 sel.push(i);
             }
         }

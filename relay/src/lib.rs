@@ -138,7 +138,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release the about panel in `web/index.html` shows; a test keeps the two equal.
 #[cfg(test)]
-const RELEASE: &str = "0.5.20";
+const RELEASE: &str = "0.5.21";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [
