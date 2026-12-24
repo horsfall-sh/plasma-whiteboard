@@ -81,7 +81,7 @@ const SEQ_WORDS: &[&str] = &[
 /// The tag `rf` begins with: a tag, 12 hex digits and a number, as the importer makes them.
 pub fn tag(rf: &str) -> Option<&'static str> {
     let (t, _) = TAGS.iter().find(|(t, _)| rf.starts_with(*t))?;
-    let b = rf[t.len()..].as_bytes();
+    let b = &rf.as_bytes()[t.len()..];
     let hex = |c: &u8| matches!(*c, b'0'..=b'9' | b'a'..=b'f');
     (b.len() > 12 && b[..12].iter().all(hex) && b[12..].iter().all(u8::is_ascii_digit))
         .then_some(*t)
