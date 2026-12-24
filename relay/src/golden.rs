@@ -1489,3 +1489,123 @@ fn golden_printed_fixes_never_run_through_the_own_end_box() {
     );
     assert_eq!(lint::quality(&bad, true)["clean"], json!(false));
 }
+
+// A-281: colour says what it means, and the tool helps.
+
+/// A diagram of `n` boxes, each with its own safe fill, and `colours` when given.
+fn coloured(n: usize, colours: Option<Value>) -> diagram::Laid {
+    const FILLS: [&str; 3] = ["light-safe-orange", "light-safe-sky", "light-safe-green"];
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({"name":format!("s{i}"),"text":format!("part {i}"),"style":{"fill":FILLS[i % 3]}})
+        })
+        .collect();
+    let mut args = json!({"nodes":nodes});
+    if let Some(c) = colours {
+        args["colours"] = c;
+    }
+    diagram::layout(&args, "k", true).unwrap()
+}
+
+fn chips(frames: &[Value]) -> Vec<&Value> {
+    frames
+        .iter()
+        .filter(|f| {
+            f["sh"]["n"]
+                .as_str()
+                .is_some_and(|n| n.starts_with(crate::readability::KEY_PREFIX))
+        })
+        .collect()
+}
+
+fn unexplained(items: &[Value]) -> bool {
+    crate::readability::readability(items)
+        .iter()
+        .any(|f| f["lint"] == "colour" && f.to_string().contains("no key says"))
+}
+
+#[test]
+fn colours_draw_a_key_off_the_diagram() {
+    let laid = coloured(
+        2,
+        Some(json!({"a store":"light-safe-orange","a service":"light-safe-sky"})),
+    );
+    let key = chips(&laid.frames);
+    let words: Vec<&str> = key.iter().filter_map(|c| c["sh"]["l"].as_str()).collect();
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words.contains(&"a store") && words.contains(&"a service"));
+    assert!(laid.nodes.iter().all(|n| !n.starts_with("colourkey")));
+    let y = |f: &Value, i: usize| f["pts"][i].as_f64().unwrap();
+    let lowest = laid
+        .frames
+        .iter()
+        .filter(|f| f["sh"]["n"].as_str().is_some_and(|n| n.starts_with('s')))
+        .map(|f| y(f, 4))
+        .fold(f64::MIN, f64::max);
+    for c in &key {
+        assert!(y(c, 1) > lowest, "{c}");
+    }
+    assert!(!unexplained(&laid.frames));
+    let faults = lint::lint(&laid.frames, 2000);
+    assert!(faults.is_empty(), "{faults:#?}");
+    // a re-layout of all shapes leaves the key where it is
+    let after = edited(
+        &laid.frames,
+        &[json!({"op":"layout","mode":"columns","all":true,"x":-0.5,"y":-0.3})],
+    );
+    for c in &key {
+        let now = after.iter().find(|v| v["id"] == c["id"]).unwrap();
+        assert_eq!(now["pts"], c["pts"]);
+    }
+}
+
+#[test]
+fn two_fills_and_no_words_are_advised_about() {
+    assert!(unexplained(&coloured(2, None).frames));
+    assert!(!unexplained(&coloured(1, None).frames));
+    let mut items = coloured(2, None).frames;
+    items.push(
+        json!({"t":"s","id":"w1","c":"#1f2937","w":0.02,"txt":"orange: a store",
+        "sh":{"k":"text"},"pts":[0.0,0.5,0.5]}),
+    );
+    assert!(!unexplained(&items));
+}
+
+#[test]
+fn a_key_is_refused_or_noted_when_it_cannot_help() {
+    let many: serde_json::Map<String, Value> = (0..6)
+        .map(|i| (format!("kind {i}"), json!("light-safe-sky")))
+        .collect();
+    let laid = coloured(2, Some(Value::Object(many)));
+    assert_eq!(chips(&laid.frames).len(), 6);
+    assert!(
+        laid.notes.iter().any(|n| n.contains("6 meanings")),
+        "{:?}",
+        laid.notes
+    );
+    for bad in [json!(["a"]), json!({"":"blue"}), json!({"a":"no-such"})] {
+        let args = json!({"nodes":[{"name":"a"}],"colours":bad});
+        let said = diagram::layout(&args, "k", true).err().unwrap();
+        assert!(said.contains("colours"), "{said}");
+    }
+    // a diagram that fills the page's height leaves no room: said, not drawn over it
+    let full = json!({"nodes":[{"name":"a","x":0.0,"y":-0.5625,"w":0.2,"h":1.6875}],
+        "colours":{"a store":"blue"}});
+    let laid = diagram::layout(&full, "k", true).unwrap();
+    assert!(chips(&laid.frames).is_empty());
+    assert!(
+        laid.notes.iter().any(|n| n.contains("no room")),
+        "{:?}",
+        laid.notes
+    );
+}
+
+#[test]
+fn a_faint_colour_is_offered_its_own_darker_step() {
+    let args = json!({"nodes":[{"name":"a","text":"faint","x":0.0,"y":0.0,"w":0.3,"h":0.1,
+        "style":{"stroke":"safe-sky","text_color":"safe-orange"}}]});
+    let frames = diagram::layout(&args, "k", false).unwrap().frames;
+    let said = json!(crate::readability::contrast_faults(&frames)).to_string();
+    assert!(said.contains("dark-safe-orange"), "{said}");
+    assert!(said.contains("dark-safe-sky"), "{said}");
+}

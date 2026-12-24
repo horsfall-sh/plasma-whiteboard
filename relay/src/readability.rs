@@ -31,7 +31,9 @@ const MAX_TRIED_L: usize = 30;
 /// A frame with more shapes than this, or a frameless board with more than `MAX_LOOSE`.
 const MAX_IN_FRAME: usize = 7;
 const MAX_LOOSE: usize = 20;
-const MAX_FILLS: usize = 7;
+const MAX_FILLS: usize = 5;
+/// The name of a shape in a diagram's colour key starts with this (`wb_diagram` `colours`).
+pub(crate) const KEY_PREFIX: &str = "colourkey-";
 /// The default label size of a shape, board units.
 const LABEL_SIZE: f64 = 0.018;
 /// The most arrows compared with each other.
@@ -491,7 +493,7 @@ pub fn readability(items: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     decoration(&boxes, &mut out);
     frames(&boxes, &mut out);
-    fills(&boxes, &mut out);
+    fills(&its, &boxes, &mut out);
     label_style(&boxes, &mut out);
     alignment(&boxes, &mut out);
     edge_style(&lines, &mut out);
@@ -899,8 +901,33 @@ fn hue_only(a: &str, b: &str) -> bool {
     x < 0.6 && y < 0.6 && (x.max(y) + 0.05) / (x.min(y) + 0.05) < 1.1
 }
 
+/// Whether a free text on the board speaks of its colours: a key written by hand.
+fn speaks_of_colour(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "colour",
+        "colours",
+        "color",
+        "colors",
+        "legend",
+        "blue",
+        "green",
+        "amber",
+        "red",
+        "purple",
+        "teal",
+        "grey",
+        "gray",
+        "orange",
+        "yellow",
+        "sky",
+        "vermillion",
+    ];
+    text.split(|c: char| !c.is_ascii_alphabetic())
+        .any(|w| WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
+}
+
 /// `colour`.
-fn fills(boxes: &[Bx], out: &mut Vec<Value>) {
+fn fills(its: &[Item], boxes: &[Bx], out: &mut Vec<Value>) {
     let mut seen: Vec<(&str, &str)> = Vec::new();
     for b in boxes {
         if let Some(f) = b.item.st.fc.as_deref() {
@@ -908,6 +935,20 @@ fn fills(boxes: &[Bx], out: &mut Vec<Value>) {
                 seen.push((f, &b.id));
             }
         }
+    }
+    let keyed = boxes.iter().any(|b| b.node.starts_with(KEY_PREFIX))
+        || its
+            .iter()
+            .any(|i| i.txt.as_deref().is_some_and(speaks_of_colour));
+    if seen.len() > 1 && !keyed {
+        out.push(advice(
+            "colour",
+            seen[1].1,
+            format!(
+                "{} fill colours and no key says what they mean (fine if every box says its kind in words): give wb_diagram colours: {{meaning: fill}} or add a small key, then lint again",
+                seen.len()
+            ),
+        ));
     }
     if seen.len() > MAX_FILLS {
         out.push(advice(
@@ -963,6 +1004,13 @@ fn behind(under: &[(Rect, f64)], p: P, size: f64) -> Option<f64> {
         .map(|u| u.1)
 }
 
+/// The darker step of `colour`'s own hue when it reads at `need`:1 on `back`, else `ink`.
+fn step_or_ink(colour: &str, o: f64, back: f64, need: f64) -> &'static str {
+    crate::look::darker(colour)
+        .filter(|step| over_white(step.1, o).is_some_and(|l| ratio(l, back) >= need))
+        .map_or("ink", |step| step.0)
+}
+
 /// `contrast`: text under 4.5:1 (3:1 when large), a line or border under 3:1, against what is
 /// behind it. Text under 1.5:1 on its own fill or the board is already the `text_invisible`
 /// fault, which does not look further back; one that vanishes into a shape behind it is said here.
@@ -992,7 +1040,8 @@ fn contrast(its: &[Item], boxes: &[Bx], names: &HashMap<String, String>, out: &m
                     "contrast",
                     id,
                     format!(
-                        "its text is {r:.1}:1 and needs {need}:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"text_color\":\"ink\"}} (or \"white\" on a dark fill)"
+                        "its text is {r:.1}:1 and needs {need}:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"text_color\":\"{}\"}} (or \"white\" on a dark fill)",
+                        step_or_ink(fg, o, bg, need)
                     ),
                 ));
             }
@@ -1008,7 +1057,8 @@ fn contrast(its: &[Item], boxes: &[Bx], names: &HashMap<String, String>, out: &m
                     "contrast",
                     id,
                     format!(
-                        "its line is {r:.1}:1 against what is behind it and needs 3:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"stroke\":\"ink\"}}"
+                        "its line is {r:.1}:1 against what is behind it and needs 3:1: {{\"op\":\"set_style\",\"ids\":[\"{id}\"],\"stroke\":\"{}\"}}",
+                        step_or_ink(&it.c, o, back, 3.0)
                     ),
                 ));
             }

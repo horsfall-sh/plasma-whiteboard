@@ -2,6 +2,12 @@
 
 ## v0.5.20 (A-281 colour and form advice)
 
+- The diagram tool's instructions say how to use colour (one thing per board, said on the board, two to five kinds)
+  and how to pick a form from the question.
+- `wb_diagram` and `wb_import` take `colours: {meaning: colour}` and draw a small key.
+- New advice when two or more fill colours have no key and no words; the limit on fill colours is now five.
+- Each hue has a darker step (`dark-blue`, `dark-safe-orange`, ...), which a contrast fault now offers.
+- A layout of all shapes leaves a colour key where it is.
 - The highlighter's glow is drawn with plain wide strokes instead of canvas shadows, so that it stays smooth in
   Safari's engine with many strokes on the board.
 - `scripts/local-e2e.sh` is written for the awk of macOS as well as GNU awk.

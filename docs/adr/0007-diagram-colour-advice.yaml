@@ -1,0 +1,32 @@
+status: accepted
+id: 0007
+title: The diagram tool says how to use colour and form, and helps follow it
+order: c56149644830 (A-281, v0.5.20)
+context: >
+  Every agent that draws through the Whiteboard MCP reads the server instructions and tool
+  descriptions, and nothing else of ours. Advice kept in a page elsewhere does not reach it.
+decision:
+  text: >
+    The instructions carry the advice itself: the title is the question the picture answers, then
+    a form is picked from a short list of question to form; colour says one thing per board and
+    the board says which; two to five kinds; ranked things take one hue from light to dark plus
+    the number.
+  key: >
+    wb_diagram and wb_import take colours {meaning: colour} and draw one small shape per meaning
+    under the diagram (over it when the page ends first; not at all, with a note, when neither
+    fits). The shapes are ordinary rects whose names start with "colourkey-", so no wire or
+    format change. A layout of all shapes leaves them where they are.
+  checks: >
+    Two or more fills with no key and no free text that speaks of colour is advice under the lint
+    name "colour". The limit on fill colours goes from 7 to 5.
+  contrast: >
+    Each hue has a darker step, dark-<hue> and dark-safe-<hue>, at least 4.5:1 on its own light
+    tint. A contrast fault offers the step when it reads where it stands, else "ink" as before.
+    The steps are darker than a value measured on white only, so they also hold on a tint.
+  limits: >
+    All of it is advice. No lint blocks a call, no diagram gets a size limit, and old boards open
+    and look as before. Fixed meanings for colours and a warning for using none are not built.
+  text_budget: the tool text stays under the limit in scripts/textlen.py; duplicated sentences were cut to make room.
+consequences:
+  - A board may get new advice it did not get before; "clean" counts advice, so such a board reads as not clean until it says what its colours mean.
+  - A key is drawn when the diagram is made; a later change of colours does not redraw it.

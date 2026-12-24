@@ -48,15 +48,47 @@ pub const PALETTE: &[(&str, &str)] = &[
     ("light-safe-blue", "#bfdcec"),
     ("light-safe-vermillion", "#f5d7bf"),
     ("light-safe-purple", "#f2dde9"),
+    // the darker step of a hue, for a line or text that is too faint: 4.5:1 on its own
+    // tint, so also on white (A-281)
+    ("dark-blue", "#235ee0"),
+    ("dark-green", "#11803a"),
+    ("dark-amber", "#a75b04"),
+    ("dark-red", "#ca2222"),
+    ("dark-purple", "#7c3aed"),
+    ("dark-teal", "#0a7b71"),
+    ("dark-grey", "#686f7d"),
+    ("dark-safe-orange", "#8c6000"),
+    ("dark-safe-sky", "#346e8f"),
+    ("dark-safe-green", "#007052"),
+    ("dark-safe-yellow", "#777120"),
+    ("dark-safe-blue", "#006299"),
+    ("dark-safe-vermillion", "#a04600"),
+    ("dark-safe-purple", "#8b5272"),
 ];
+
+/// The darker step of the hue `hex` names (`dark-x` for `x` or `light-x`), with its name. None
+/// for a colour that has none: ink, black, white and any hex of its own.
+pub fn darker(hex: &str) -> Option<(&'static str, &'static str)> {
+    let name = PALETTE.iter().find(|p| p.1.eq_ignore_ascii_case(hex))?.0;
+    let hue = name.strip_prefix("light-").unwrap_or(name);
+    PALETTE
+        .iter()
+        .find(|p| p.0.strip_prefix("dark-") == Some(hue))
+        .copied()
+}
 
 /// A colour by name (`blue`, `light-blue`, `blue-light`, `gray`) or `#rrggbb` / `#rgb`, as
 /// `#rrggbb` in lower case.
 pub fn colour(v: &Value, key: &str) -> Result<String, String> {
     let bad = || {
         format!(
-            "{key}: a colour name ({}) or #rrggbb",
-            PALETTE.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")
+            "{key}: a colour name ({}, or dark-<hue>) or #rrggbb",
+            PALETTE
+                .iter()
+                .map(|p| p.0)
+                .filter(|n| !n.starts_with("dark-"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     };
     let s = v.as_str().ok_or_else(bad)?.trim().to_ascii_lowercase();
@@ -74,6 +106,10 @@ pub fn colour(v: &Value, key: &str) -> Result<String, String> {
     let s = s.replace("gray", "grey").replace([' ', '_'], "-");
     let s = match s.strip_suffix("-light") {
         Some(base) => format!("light-{base}"),
+        None => s,
+    };
+    let s = match s.strip_suffix("-dark") {
+        Some(base) => format!("dark-{base}"),
         None => s,
     };
     PALETTE
@@ -872,6 +908,38 @@ mod tests {
         for (n, c) in PALETTE {
             assert!(crate::keys::valid_color(c), "{n}");
         }
+    }
+
+    #[test]
+    fn every_darker_step_reads_on_its_own_tint() {
+        let lum = |hex: &str| {
+            let c = |i: usize| {
+                let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5)
+        };
+        for (name, hex) in PALETTE {
+            let Some(hue) = name.strip_prefix("dark-") else {
+                continue;
+            };
+            let tint = format!("light-{hue}");
+            let back = PALETTE
+                .iter()
+                .find(|p| p.0 == tint)
+                .map_or("#ffffff", |p| p.1);
+            let ratio = (lum(back) + 0.05) / (lum(hex) + 0.05);
+            assert!(ratio >= 4.5, "{name} on {tint}: {ratio:.2}");
+        }
+        let step = |n: &str| darker(&colour(&json!(n), "fill").unwrap()).map(|s| s.0);
+        assert_eq!(step("light-safe-orange"), Some("dark-safe-orange"));
+        assert_eq!(step("blue"), Some("dark-blue"));
+        assert_eq!(step("ink"), None);
+        assert_eq!(colour(&json!("blue-dark"), "fill").unwrap(), "#235ee0");
     }
 
     #[test]
