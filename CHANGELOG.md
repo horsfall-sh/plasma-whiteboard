@@ -8,8 +8,10 @@
 - New advice when two or more fill colours have no key and no words; the limit on fill colours is now five.
 - Each hue has a darker step (`dark-blue`, `dark-safe-orange`, ...), which a contrast fault now offers.
 - A layout of all shapes leaves a colour key where it is.
-- The highlighter's glow is drawn with plain wide strokes instead of canvas shadows, so that it stays smooth in
-  Safari's engine with many strokes on the board.
+- The highlighter's glow is drawn with plain wide strokes instead of canvas shadows, on layers of its own that the
+  browser fades and pulses, so that it stays smooth in Safari's engine with many strokes on the board. Two
+  differences to see: the light's width no longer beats (its strength does), and a stroke being drawn shows over
+  a glow.
 - `scripts/local-e2e.sh` is written for the awk of macOS as well as GNU awk.
 - `scripts/scrub-check.sh` reads private patterns from a file outside the repository, says so when that file is
   missing, and has a test (`make local-e2e` runs it).
