@@ -495,7 +495,9 @@ fn stroke_json(
     s
 }
 
-/// Most items one agent read lists.
+/// Most items one agent read lists (the rest come with `items_from`), and most items the layout
+/// checks look at (A-304: what is left out is always counted in the answer). Exports and pictures
+/// are never cut.
 pub const AGENT_READ_MAX: usize = 500;
 
 /// One stored item in plain words for an agent: its id, kind, place, size, label, style and
@@ -1261,33 +1263,32 @@ impl Room {
     /// changed since this agent's last read (`first` on its first read, when nothing is a
     /// change). None when the secret is not a live session.
     /// The live board as one SVG document, drawn by the page's own exporter (A-250). Items are
-    /// the stored JSON, in board order; at most `AGENT_READ_MAX` of them.
+    /// the stored JSON, in board order: every one of them (A-304).
     pub fn agent_export(&self) -> String {
-        wb_page::svg::export(&self.agent_items(AGENT_READ_MAX), Some("#ffffff"))
+        wb_page::svg::export(&self.agent_items(), Some("#ffffff"))
     }
 
     /// The live board as Mermaid text (ADR 0006): every item of it, as a file that is kept must
     /// be whole; what has no Mermaid form is counted in the text.
     pub fn agent_export_mermaid(&self) -> String {
-        wb_page::mermaid::export(&self.agent_items(MAX_STROKES))
+        wb_page::mermaid::export(&self.agent_items())
     }
 
-    /// The first `max` live items, as the page's own exporters take them.
-    fn agent_items(&self, max: usize) -> Vec<wb_page::proto::Item> {
+    /// Every live item, as the page's own exporters take them.
+    fn agent_items(&self) -> Vec<wb_page::proto::Item> {
         let st = self.st.lock().unwrap();
         st.strokes
             .iter()
             .filter(|s| s.state == LIVE)
             .filter_map(|s| serde_json::from_str::<serde_json::Value>(&s.json).ok())
             .filter_map(|v| wb_page::proto::Item::from_value(&v))
-            .take(max)
             .collect()
     }
 
     /// The source for `wb_render` (local bridge): the whole board's SVG and, when `ids` are given,
     /// the box of just those items (x, y, w, h in the SVG's px, a small margin included).
     pub fn agent_render_src(&self, ids: &[String]) -> Result<(String, Option<[f64; 4]>), String> {
-        let items = self.agent_items(AGENT_READ_MAX);
+        let items = self.agent_items();
         let svg = wb_page::svg::export(&items, Some("#ffffff"));
         if ids.is_empty() {
             return Ok((svg, None));
@@ -1343,15 +1344,7 @@ impl Room {
         from: usize,
         max: usize,
     ) -> serde_json::Value {
-        let items: Vec<serde_json::Value> = {
-            let st = self.st.lock().unwrap();
-            st.strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .take(AGENT_READ_MAX)
-                .collect()
-        };
+        let (items, unchecked) = self.lint_items();
         let lp = self.lint_page_lines.load(Ordering::Relaxed);
         let (page, total, next) = crate::lint::printed_page(
             &items,
@@ -1370,7 +1363,23 @@ impl Room {
         if let Some(n) = next {
             out["lint_next"] = serde_json::json!(n);
         }
+        if unchecked > 0 {
+            out["lint_unchecked"] = serde_json::json!(unchecked);
+        }
         out
+    }
+
+    /// The items the layout checks look at, the first `AGENT_READ_MAX` live ones, and how many
+    /// live items that leaves out.
+    fn lint_items(&self) -> (Vec<serde_json::Value>, usize) {
+        let st = self.st.lock().unwrap();
+        let mut live = st
+            .strokes
+            .iter()
+            .filter(|s| s.state == LIVE)
+            .filter_map(|s| serde_json::from_str(&s.json).ok());
+        let items = live.by_ref().take(AGENT_READ_MAX).collect();
+        (items, live.count())
     }
 
     /// Why new diagram names cannot be used: an edge name that a shape or item already has, or
@@ -1414,19 +1423,25 @@ impl Room {
     /// The one quality summary every mutating call returns: how many faults of each kind the
     /// whole board has now (not capped like the fault list), the total, and the crossings.
     pub fn quality_board(&self) -> serde_json::Value {
-        let items: Vec<serde_json::Value> = {
-            let st = self.st.lock().unwrap();
-            st.strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .take(AGENT_READ_MAX)
-                .collect()
-        };
-        crate::lint::quality(&items, self.lint_page_lines.load(Ordering::Relaxed))
+        let (items, unchecked) = self.lint_items();
+        let mut q = crate::lint::quality(&items, self.lint_page_lines.load(Ordering::Relaxed));
+        if unchecked > 0 {
+            // a board that was only partly looked at is not called clean
+            q["unchecked"] = serde_json::json!(unchecked);
+            q["clean"] = serde_json::json!(false);
+        }
+        q
     }
 
-    pub fn agent_read(&self, secret: &str) -> Option<serde_json::Value> {
+    /// The board for an agent: the items `keep` chooses, from the `from`th of them, at most
+    /// `AGENT_READ_MAX` in one answer. `items_total` counts all it chose, and `items_next`
+    /// is where the next call goes on.
+    pub fn agent_read(
+        &self,
+        secret: &str,
+        from: usize,
+        keep: impl Fn(&serde_json::Value) -> bool,
+    ) -> Option<serde_json::Value> {
         use serde_json::{json, Value};
         use std::hash::{Hash, Hasher};
         let mut items: Vec<(String, u64, Value)> = Vec::new();
@@ -1444,7 +1459,6 @@ impl Room {
         }
         // What the agent has seen is the whole board, not the part sent: an item past the cut
         // is reported when it arrives, and not again when it later comes into view.
-        let truncated = items.len() > AGENT_READ_MAX;
         let now: HashMap<String, u64> = items.iter().map(|(i, h, _)| (i.clone(), *h)).collect();
         let (before, was_read) = self.agents.lock().unwrap().swap_seen(
             std::time::Instant::now(),
@@ -1475,7 +1489,6 @@ impl Room {
                 .iter()
                 .filter(|s| s.state == LIVE)
                 .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .take(AGENT_READ_MAX)
                 .collect();
             crate::lint::label_boxes(&raw)
         };
@@ -1484,11 +1497,19 @@ impl Room {
                 v["label_box"] = json!(b);
             }
         }
+        let chosen: Vec<Value> = items
+            .into_iter()
+            .map(|(_, _, v)| v)
+            .filter(|v| keep(v))
+            .collect();
+        let total = chosen.len();
+        let end = from.saturating_add(AGENT_READ_MAX).min(total);
         let mut read = json!({
-            "items": items.into_iter().take(AGENT_READ_MAX).map(|(_, _, v)| v).collect::<Vec<_>>(),
+            "items": chosen.into_iter().skip(from).take(AGENT_READ_MAX).collect::<Vec<_>>(),
+            "items_total": total,
             "first": first,
             "changes": if first { Value::Null } else { json!({"added": added, "changed": changed, "removed": removed}) },
-            "truncated": truncated,
+            "truncated": end < total,
             "board": {
                 "auto_contrast": self.auto_contrast(),
                 "lint_page_lines": self.lint_page_lines.load(Ordering::Relaxed),
@@ -1496,6 +1517,9 @@ impl Room {
                          "y": [crate::edit::PAGE_Y.0, crate::edit::PAGE_Y.1]},
             },
         });
+        if end < total {
+            read["items_next"] = json!(end);
+        }
         if let (Some(o), Some(l)) = (
             read.as_object_mut(),
             self.lint_paged(None, None, 0, 50).as_object(),
@@ -1702,7 +1726,13 @@ impl Room {
         let paged = self.lint_paged(None, None, 0, 50);
         let board_lint: Vec<serde_json::Value> =
             paged["lint"].as_array().cloned().unwrap_or_default();
-        for k in ["lint", "lint_total", "lint_truncated", "lint_next"] {
+        for k in [
+            "lint",
+            "lint_total",
+            "lint_truncated",
+            "lint_next",
+            "lint_unchecked",
+        ] {
             if let Some(v) = paged.get(k) {
                 said[k] = v.clone();
             }
@@ -1724,7 +1754,6 @@ impl Room {
                 .iter()
                 .filter(|s| s.state == LIVE)
                 .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .take(AGENT_READ_MAX)
                 .collect();
             crate::lint::label_boxes(&raw)
         };

@@ -67,6 +67,8 @@ fn err(id: &Value, code: i64, msg: &str) -> Value {
 /// `lint` and `changes` still cover the whole board.
 struct Narrow<'a> {
     lint_only: bool,
+    /// which of the chosen items to start the answer at (A-304)
+    items_from: usize,
     kinds: Option<Vec<&'a str>>,
     ids: Option<Vec<&'a str>>,
     /// where in the fault list to start, and how many to give (A-270 r8 131)
@@ -93,10 +95,11 @@ impl<'a> Narrow<'a> {
             Some(v) => v
                 .as_u64()
                 .map(|n| n as usize)
-                .ok_or("lint_from and lint_max: whole numbers"),
+                .ok_or("items_from, lint_from and lint_max: whole numbers"),
         };
         Ok(Narrow {
             lint_only,
+            items_from: num("items_from", 0)?,
             kinds: list("kinds")?,
             ids: list("ids")?,
             lint_from: num("lint_from", 0)?,
@@ -115,21 +118,24 @@ impl<'a> Narrow<'a> {
         )
     }
 
+    /// Whether `item` is one the read was asked for.
+    fn keeps(&self, item: &Value) -> bool {
+        let has = |list: &Option<Vec<&str>>, v: &Value| {
+            list.as_ref()
+                .is_none_or(|l| v.as_str().is_some_and(|s| l.contains(&s)))
+        };
+        // A shape is known to the agent by its name (`node`), an arrow by its id.
+        has(&self.kinds, &item["kind"])
+            && (has(&self.ids, &item["id"]) || has(&self.ids, &item["node"]))
+    }
+
     fn apply(&self, mut read: Value) -> Value {
         if self.lint_only {
             if let Some(o) = read.as_object_mut() {
-                o.remove("items");
+                for k in ["items", "items_total", "items_next", "truncated"] {
+                    o.remove(k);
+                }
             }
-        } else if let Some(items) = read["items"].as_array_mut() {
-            let has = |list: &Option<Vec<&str>>, v: &Value| {
-                list.as_ref()
-                    .is_none_or(|l| v.as_str().is_some_and(|s| l.contains(&s)))
-            };
-            // A shape is known to the agent by its name (`node`), an arrow by its id.
-            items.retain(|i| {
-                has(&self.kinds, &i["kind"])
-                    && (has(&self.ids, &i["id"]) || has(&self.ids, &i["node"]))
-            });
         }
         read
     }
@@ -138,9 +144,9 @@ impl<'a> Narrow<'a> {
 fn tools() -> Value {
     json!({"tools":[{
         "name":"wb_read",
-        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join, and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow, label_overflow (shorten the text or widen the shape), label_overlap, label_clip, label_detached, label_ambiguous, arrow_crosses_shape, arrow_through_frame, contrast (text under 4.5:1, a line under 3:1), text_invisible, collinear_overlap, jog, facing_heads, junction, parallel_segments, short_final_run, end_at_corner, border_hug, shallow_entry, near_level (line the ends up), frame_title_covered, shared_anchor, crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless set_board lint_page_lines true) and pair_lints_capped (only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice only (bends, detour, frame_size, flow, crossing_angle, colour). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items and faults). `lint` holds 50 faults, those with an op first; lint_total counts them, lint_truncated is true when some are left out, lint_from (lint_max, 1 to 500) pages on from lint_next. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
+        "description":"Read the board you were let into: every item with id, kind, place, size, label, style and what arrows join (500 items a call: items_total counts them all, and when items_next is given, call again with items_from set to it; the layout checks look at the first 500 items and lint_unchecked counts the others), and what changed since your last read. A shape's or an arrow's text is its `label`; `style` lists only what is not the default (stroke, stroke_width, fill, dash, text_color, font_size, bold, italic, align, radius, opacity); an arrow has route straight|elbow|curve|lazy (all keep off other shapes unless avoid is false) and avoid. An item's id stays the same when it is moved, resized or restyled. `lint` lists layout faults on the board: text_overflow, label_overflow (shorten the text or widen the shape), label_overlap, label_clip, label_detached, label_ambiguous, arrow_crosses_shape, arrow_through_frame, contrast (text under 4.5:1, a line under 3:1), text_invisible, collinear_overlap, jog, facing_heads, junction, parallel_segments, short_final_run, end_at_corner, border_hug, shallow_entry, near_level (line the ends up), frame_title_covered, shared_anchor, crossings (a count, with `pairs` and `fix`), crosses_page_line (off unless set_board lint_page_lines true) and pair_lints_capped (only 500 arrows checked in pairs); fix them with wb_edit. `quality.readability` from wb_diagram/wb_edit is advice only (bends, detour, frame_size, flow, crossing_angle, colour). `board.page` gives the page bounds (x and y, min and max); `changes` lists added, changed and removed ids since your last read. Args: lint_only true (no items), kinds or ids (ids or names; only those items and faults). `lint` holds 50 faults, those with an op first; lint_total counts them, lint_truncated is true when some are left out, lint_from (lint_max, 1 to 500) pages on from lint_next. LIMITS: the page is x -1.0..2.0, y -0.5625..1.125 (16:9; the centre page is x 0..1, y 0..0.5625); an item placed past it is refused with an error naming the item and the bounds. Names: 1 to 40 letters, digits, - or _ (groups also spaces, (); a group is only a tag: wb_diagram group_frames draws its frame). Text: in wb_diagram a node's text is up to 80 characters and 4 lines and an edge label up to 80 characters; in wb_edit a label or add_text is up to 200 characters; every op that takes ids (delete, move, set_style, reroute, order) takes up to 50 per op; a call carries up to 100 ops (wb_edit) or 200 nodes and 400 edges (wb_diagram), and the whole request may be up to 512 KiB on the local relay only (a shared board's request stays at 8 KiB).",
         "inputSchema":{"type":"object","properties":{
-            "lint_only":{"type":"boolean"},"lint_from":{"type":"integer"},"lint_max":{"type":"integer"},
+            "items_from":{"type":"integer"},"lint_only":{"type":"boolean"},"lint_from":{"type":"integer"},"lint_max":{"type":"integer"},
             "kinds":{"type":"array","items":{"type":"string"}},
             "ids":{"type":"array","items":{"type":"string"}}
         }}
@@ -256,7 +262,8 @@ pub async fn answer(
                     Ok(n) => n,
                     Err(why) => return Some(text(id, why, true)),
                 };
-                return Some(match room.agent_read(secret) {
+                let read = room.agent_read(secret, narrow.items_from, |i| narrow.keeps(i));
+                return Some(match read {
                     Some(v) => {
                         let mut v = narrow.apply(v);
                         // the fault list is its own filter when it is the whole read

@@ -3125,6 +3125,76 @@ mod bridge_tests {
         s.stop().await;
     }
 
+    /// A-304: a board file of more than 500 items loads, exports and renders whole, and a read
+    /// says how many it left out and gives the rest.
+    #[tokio::test]
+    async fn a_board_of_600_items_loads_whole_and_is_read_in_parts() {
+        let root = store_dir("big");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("big"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let strokes: Vec<Value> = (0..600)
+            .map(|i| {
+                let (x, y) = (f64::from(i % 30) / 40.0, f64::from(i / 30) / 40.0);
+                json!({"seq":i + 1,"id":format!("s{i}"),"layer":1,"color":"#ff0000","width":0.003,
+                    "pts":format!("[{x},{y},0.5,{},{y},0.5]", x + 0.01),"txt":null,"sh":null,
+                    "state":0,"sheet":0})
+            })
+            .collect();
+        let doc = json!({"format":"wb-board/1",
+            "layers":[{"n":1,"who":"05".repeat(32),"color":"#ff0000"}],"strokes":strokes});
+        std::fs::write(root.join("boards/big.wb.json"), doc.to_string()).unwrap();
+        let (t, bad) = tool(&mut b, "wb_load", json!({"name":"big"})).await;
+        assert!(!bad && t.starts_with("loaded and open"), "{t}");
+
+        let read = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        let count = |r: &Value| r["items"].as_array().unwrap().len();
+        let (t, bad) = tool(&mut b, "wb_read", json!({})).await;
+        assert!(!bad, "{t}");
+        let r = read(&t);
+        assert_eq!(count(&r), 500);
+        assert_eq!(r["items_total"], 600);
+        assert_eq!(r["items_next"], 500);
+        assert_eq!(r["truncated"], true);
+        assert_eq!(r["lint_unchecked"], 100);
+        let (t, _) = tool(&mut b, "wb_read", json!({"items_from":500})).await;
+        let r = read(&t);
+        assert_eq!(count(&r), 100);
+        assert_eq!(r["items"][99]["id"], "s599");
+        assert_eq!(r["truncated"], false);
+        assert!(r.get("items_next").is_none());
+        // an item past the first 500 can be asked for by its id
+        let (t, _) = tool(&mut b, "wb_read", json!({"ids":["s599"]})).await;
+        let r = read(&t);
+        assert_eq!((count(&r), r["items_total"].as_u64()), (1, Some(1)), "{t}");
+
+        // the picture and the export are of the whole board
+        let (t, bad) = tool(&mut b, "wb_export", json!({"file":"big"})).await;
+        assert!(!bad, "{t}");
+        let svg = std::fs::read_to_string(root.join("exports/big.svg")).unwrap();
+        assert!(
+            svg.matches("<path").count() >= 600,
+            "{}",
+            svg.matches("<path").count()
+        );
+        let (t, bad) = tool(&mut b, "wb_render", json!({"ids":["s599"]})).await;
+        assert!(!bad, "{t}");
+
+        // a change past the first 500 is not called clean on the strength of a part
+        let (t, bad) = tool(
+            &mut b,
+            "wb_edit",
+            json!({"ops":[{"op":"add_shape","name":"later","x":0.3,"y":0.6,"w":0.1,"h":0.1}]}),
+        )
+        .await;
+        assert!(!bad, "{t}");
+        let r = read(&t);
+        assert_eq!(r["quality"]["unchecked"], 101, "{t}");
+        assert_eq!(r["quality"]["clean"], false);
+        assert_eq!(r["lint_unchecked"], 101);
+        s.stop().await;
+    }
+
     #[tokio::test]
     async fn wb_load_replace_swaps_the_items_in_place_keeps_a_snapshot_and_refuses_a_reader() {
         let root = store_dir("loadreplace");

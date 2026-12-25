@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A board of more than 500 items is no longer shown in part without a word (A-304). The SVG export and
+  `wb_render` take every item. `wb_read` still gives at most 500 items a call, but now says how many there
+  are (`items_total`) and where to go on (`items_next`, then `items_from`), and `kinds` and `ids` choose
+  from the whole board. The layout checks still look at the first 500 items; `lint_unchecked` and
+  `quality.unchecked` count the rest, and such a board is not called clean. Loading a board file always
+  took every item.
+
 ## v0.5.22 (A-290 small fixes)
 
 - The hosted `/mcp` now sends instructions at `initialize`: the same advice on readable diagrams as the local
