@@ -43,7 +43,7 @@ use crate::model::{Board, Live};
 use crate::names;
 use crate::net::{self, Conn, Made, Then, Timer};
 use crate::proto::{In, Item, Layer, LayerInfo, Out, ShelfEntry};
-use crate::render::{self, Bounds, Redraw, Step, BUDGET_MS};
+use crate::render::{self, Bounds, Redraw, Step, BUDGET_MS, MOVE_BUDGET_MS};
 use crate::shape::{BoxKind, Dash, Heads, Scene, Shape, Style};
 use crate::view::{Grid, View, V, WW, WX, WY};
 
@@ -598,6 +598,11 @@ pub struct Page {
     local: Local,
     mine: Vec<String>,
     hidden: IndexSet<Layer>,
+    /// A frame is asked for to draw the board at the view it has moved to (A-278).
+    move_frame: bool,
+    /// The canvases were redrawn while the view moved, on the scene as it stood: `settle`
+    /// draws them once more from the board.
+    view_drawn: bool,
     /// Where the shapes are, rebuilt from the board when `scene_dirty`.
     scene: Scene,
     scene_dirty: bool,
@@ -825,6 +830,8 @@ impl Page {
             hidden: IndexSet::new(),
             scene: Scene::default(),
             scene_dirty: false,
+            move_frame: false,
+            view_drawn: false,
             over: None,
             edit: false,
             me: None,
@@ -998,6 +1005,13 @@ impl Page {
     /// `redrawBase(direct)`.
     fn base_redraw(&mut self, direct: bool) {
         self.scene_dirty = true;
+        self.view_drawn = false;
+        self.redraw_at(direct);
+    }
+
+    /// Draws the canvases at the view as it is now, from the scene: rebuilt only if something
+    /// marked it out of date, so a move of the view alone works out no route and no label.
+    fn redraw_at(&mut self, direct: bool) {
         self.fresh_scene();
         let gen = self.redraw.start(direct, self.view.cur());
         // the diagram and the handwriting are redrawn together, each on its own canvas
@@ -1028,6 +1042,12 @@ impl Page {
         let (mut sctx, mut sictx) = (self.d.sctx.clone(), self.d.sictx.clone());
         let target = self.redraw.target;
         self.fresh_scene();
+        // a moving view gets a longer slice: the picture it replaces is already out of date
+        let budget = if self.view_timer != 0 {
+            MOVE_BUDGET_MS
+        } else {
+            BUDGET_MS
+        };
         let Page {
             redraw,
             board,
@@ -1038,7 +1058,7 @@ impl Page {
             ..
         } = self;
         let strokes = &board.strokes;
-        let r = redraw.step(gen, strokes.len(), BUDGET_MS, now, |i, buf| {
+        let r = redraw.step(gen, strokes.len(), budget, now, |i, buf| {
             let s = &strokes[i];
             if s.l.is_some_and(|l| hidden.contains(&l)) {
                 return;
@@ -1065,10 +1085,37 @@ impl Page {
                 }
                 self.stretch_base();
                 self.erase_live_again();
+                self.ask_move_frame();
             }
-            Step::Done => self.erase_live_again(),
+            Step::Done => {
+                self.erase_live_again();
+                self.ask_move_frame();
+            }
             Step::Stale => {}
         }
+    }
+
+    /// While the view is moving, asks for one frame that draws the board at the view it has by
+    /// then (A-278). Until that drawing is complete the last one is stretched into place.
+    fn ask_move_frame(&mut self) {
+        if self.view_timer == 0 || self.move_frame || self.redraw.rv == self.view.cur() {
+            return;
+        }
+        self.move_frame = true;
+        raf(|| {
+            with(|a| a.page.move_step());
+        });
+    }
+
+    fn move_step(&mut self) {
+        self.move_frame = false;
+        // A redraw under way is left to finish, so that a long one is not begun again at every
+        // move and never shown; its last slice asks for the next.
+        if self.redraw.scheduled || self.redraw.rv == self.view.cur() {
+            return;
+        }
+        self.view_drawn = true;
+        self.redraw_at(false);
     }
 
     /// An eraser stroke in progress has erased from the canvases themselves, and a redraw, which
@@ -1249,6 +1296,7 @@ impl Page {
             self.view_timer = timeout(140, || {
                 with(|a| a.page.settle());
             });
+            self.ask_move_frame();
         }
     }
 
@@ -1256,7 +1304,7 @@ impl Page {
     fn settle(&mut self) {
         clear_timeout(self.view_timer);
         self.view_timer = 0;
-        if self.redraw.rv != self.view.cur() {
+        if self.view_drawn || self.redraw.rv != self.view.cur() {
             self.base_redraw(false);
         }
         if self.glow_view.is_some_and(|v| v != self.view.cur()) {

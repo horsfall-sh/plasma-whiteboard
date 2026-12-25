@@ -27,6 +27,8 @@ They are not part of `make test`: they need node, playwright-core and the browse
   Replace `opacity: .12;` in the `body.drawing #bar` rule of `web/app.css` with `display: none;` and it fails.
 - `toolbar`: the bar is drawn before the board answers; an editor sees every tool live; a viewer sees the tools dimmed and out of reach with "view only" in the status; with no socket answer the bar is still drawn and says it is connecting. Remove the `#bar .tools` rules in `web/app.css` (or put back `body:not(.ready) #bar { visibility: hidden }`) and it fails.
 
+- `move`: the board stays drawn while it is moved and zoomed: on a made-up board of about 50 items, a wheel pan and a Ctrl+wheel zoom of one step a frame show the canvases drawn at the view in every frame, with nothing missing where the board comes into view; each frame's work is timed (p95 under 16 ms); after the pan back the picture is pixel for pixel the one before; a dragged shape follows the pointer (Chromium).
+  Remove the `ask_move_frame` call from `view_moved` in `page/src/web.rs` and it fails.
 - `a297.mjs`: the text colour menu colours new and selected text; on a 375x667 and 390x844 touch phone every toolbar tool slides into reach; a sweep presses every control on desktop and phone.
 - `a297b.mjs`: the colour picker header shows line, fill and gradient second colour as three labelled indicators that match the shape's real stroke and fill; no fill is a checkerboard; gradient off returns to a plain fill.
 - `a297c.mjs`: redo (Ctrl/Cmd+Shift+Z, Ctrl+Y), Escape keeps typed text, every shape-menu item has a name, and the Arrow entry draws an arrow.

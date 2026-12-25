@@ -27,6 +27,9 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// Milliseconds a frame spends redrawing finished items (`REDRAW_BUDGET_MS`).
 pub const BUDGET_MS: f64 = 6.0;
 
+/// The same while the view is being moved or zoomed: more of the frame, so the picture follows.
+pub const MOVE_BUDGET_MS: f64 = 12.0;
+
 /// The end angle of a dot's arc. The JavaScript page drew to 6.2832, a hair past 2π; it is kept
 /// so the pixels match.
 #[allow(clippy::approx_constant)] // deliberately not TAU
