@@ -14,7 +14,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ---- the made-up board
 const items = [];
-const item = (id, pts, sh) => items.push({ id, l: 1, c: '#111111', w: 2, pts, sh });
+const item = (id, pts, sh) => items.push({ id, l: 1, c: '#111111', w: 0.004, pts, sh });   // w: board units, the page's own pen
 const boxes = [];
 const box = (kind, x, y, w, h, extra = {}) => {
   const n = `n${boxes.length}`;
@@ -138,7 +138,7 @@ await report('zoom', 40, current);
 await sleep(600);
 
 // a selected shape and its arrows follow the pointer: held by its left edge and dragged, its
-// outline and the arrow that leaves it are on the live canvas where the pointer has got to
+// outline is on the live canvas where the pointer has got to
 await p.click('#selectBtn'); await sleep(150);
 const at = await p.evaluate(() => {
   const r = document.getElementById('paper').getBoundingClientRect();
@@ -157,7 +157,8 @@ await p.mouse.move(gx, gy); await p.mouse.down(); await sleep(100);
 await measure();
 for (let i = 1; i <= 30; i++) { await p.mouse.move(gx, gy + 3 * i); await sleep(16); }
 await sleep(100);
-ok('the dragged shape follows the pointer', (await live(gx, gy + 90, 4)) > 0);
+// its right edge: a selection rectangle drawn from the press point, had nothing been held, would not reach it
+ok('the dragged shape follows the pointer', (await live(gx + boxes[0].w * at.k, gy + 90, 4)) > 0);
 const t = await times();
 res.push(`INFO drag of a shape: frames with page work ${t.length}, p50 ${pct(t, 0.5).toFixed(1)} ms, p95 ${pct(t, 0.95).toFixed(1)} ms`);
 await p.mouse.up();
