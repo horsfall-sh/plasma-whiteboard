@@ -103,7 +103,20 @@ const report = async (what, steps, current) => {
 };
 const measure = () => p.evaluate(() => { window.__frames = new Map(); });
 
-ok('the made-up board is there', (await seen(0, 1280)) > 0);
+const there = await seen(0, 1280);
+if (!there) res.push('INFO nothing on the diagram canvas: ' + JSON.stringify(await p.evaluate(() => {
+  const painted = (id) => {
+    const c = document.getElementById(id); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    return { w: c.width, h: c.height, painted: n, transform: c.style.transform };
+  };
+  let a = [];
+  try { a = JSON.parse(localStorage.getItem('wb.local')).a; } catch (e) { a = String(e); }
+  const q = document.getElementById('paper').getBoundingClientRect();
+  return { body: document.body.className, stored: a.length, shapes: a.length && a.filter(x => x.sh).length, base: painted('base'), ink: painted('ink'), paper: [q.left, q.top, q.width, q.height] };
+})));
+ok('the made-up board is there', there > 0);
 const before = await picture();
 
 await measure();
