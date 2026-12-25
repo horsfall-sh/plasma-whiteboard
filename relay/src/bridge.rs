@@ -999,7 +999,7 @@ impl Bridge {
                 json!({
                     "protocolVersion":"2025-03-26",
                     "capabilities":{"tools":{}},
-                    "serverInfo":{"name":"plasma-whiteboard-local","version":env!("CARGO_PKG_VERSION")},
+                    "serverInfo":{"name":"plasma-whiteboard-local","version":crate::RELEASE},
                     "instructions":INSTRUCTIONS
                 }),
             )),

@@ -1,13 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.5.23 (A-304: large boards whole)
 
-- A board of more than 500 items is no longer shown in part without a word (A-304). The SVG export and
-  `wb_render` take every item. `wb_read` still gives at most 500 items a call, but now says how many there
-  are (`items_total`) and where to go on (`items_next`, then `items_from`), and `kinds` and `ids` choose
-  from the whole board. The layout checks still look at the first 500 items; `lint_unchecked` and
-  `quality.unchecked` count the rest, and such a board is not called clean. Loading a board file always
-  took every item.
+- A board with more than 500 items now exports, renders and reads in full. Before, all of those stopped at
+  500 items without saying so, although loading the board file had kept everything.
+- An agent reading a large board gets it in parts of at most 500 items, with the total and where the next
+  part starts (`items_total`, `items_next`, then `items_from`).
+- One limit stays: the layout check still looks at the first 500 items only. It now says how many it did not
+  check (`lint_unchecked`, `quality.unchecked`), and such a board is not called clean.
+- The hosted and local MCP servers now give the release version at `initialize`.
 
 ## v0.5.22 (A-290 small fixes)
 

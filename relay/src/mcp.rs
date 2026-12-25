@@ -243,7 +243,7 @@ pub async fn answer(
             json!({
                 "protocolVersion":"2025-03-26",
                 "capabilities":{"tools":{}},
-                "serverInfo":{"name":"plasma-whiteboard","version":env!("CARGO_PKG_VERSION")},
+                "serverInfo":{"name":"plasma-whiteboard","version":crate::RELEASE},
                 "instructions":crate::instructions::HOSTED
             }),
         )),
