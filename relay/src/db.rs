@@ -409,6 +409,7 @@ impl Db {
     /// (a storage error or a row that does not parse). The caller must not
     /// stand in an empty board for it: anything done on an empty stand-in
     /// (a crumple, a layer drop) would be written over the real rows.
+    #[allow(clippy::result_unit_err)] // there is nothing to say beyond "not all of it"
     pub async fn load(&self, board: i64) -> Result<Loaded, ()> {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Load { board, reply });
