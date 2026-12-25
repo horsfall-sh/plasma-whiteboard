@@ -1965,7 +1965,7 @@ pub fn layout(args: &Value, nonce: &str, auto: bool) -> Result<Laid, String> {
             .collect();
         for f in &frames {
             let pts = f["pts"].as_array().map_or(&[][..], Vec::as_slice);
-            for p in pts.chunks_exact(3) {
+            for p in pts.as_chunks::<3>().0 {
                 if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
                     spots.push([x, y, x, y]);
                 }

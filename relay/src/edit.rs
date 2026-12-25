@@ -1250,12 +1250,12 @@ fn one(c: &mut Ctx, o: &Value) -> Result<(), String> {
                     if kind(&c.es[i].v) == Some("line") {
                         hit.push(i);
                     } else if let Some(n) = node(&c.es[i].v).map(String::from) {
-                        for j in 0..c.es.len() {
+                        for (j, e) in c.es.iter().enumerate() {
                             let on = |k: &str| {
-                                c.es[j].v.pointer(&format!("/sh/{k}/n")).and_then(Value::as_str)
+                                e.v.pointer(&format!("/sh/{k}/n")).and_then(Value::as_str)
                                     == Some(n.as_str())
                             };
-                            if !c.es[j].dead && kind(&c.es[j].v) == Some("line") && (on("a") || on("b")) {
+                            if !e.dead && kind(&e.v) == Some("line") && (on("a") || on("b")) {
                                 hit.push(j);
                             }
                         }
@@ -1459,11 +1459,10 @@ fn layout(c: &mut Ctx, o: &Value) -> Result<(), String> {
         if given {
             return Err("all: not with tiers (the tiers name the shapes)".into());
         }
-        for i in 0..c.es.len() {
+        for (i, e) in c.es.iter().enumerate() {
             // a diagram's colour key stays where it is
-            let key =
-                node(&c.es[i].v).is_some_and(|n| n.starts_with(crate::readability::KEY_PREFIX));
-            if !c.es[i].dead && is_shape(&c.es[i].v) && kind(&c.es[i].v) != Some("frame") && !key {
+            let key = node(&e.v).is_some_and(|n| n.starts_with(crate::readability::KEY_PREFIX));
+            if !e.dead && is_shape(&e.v) && kind(&e.v) != Some("frame") && !key {
                 sel.push(i);
             }
         }
@@ -2141,9 +2140,9 @@ fn reroute(c: &mut Ctx) {
     // the routes asked for, and every routed line again (anything it keeps off may have moved)
     let mut todo: Vec<(usize, String)> = std::mem::take(&mut c.routes);
     let asked = todo.len();
-    for i in 0..c.es.len() {
-        if !c.es[i].dead && kind(&c.es[i].v) == Some("line") && !todo.iter().any(|(j, _)| *j == i) {
-            if let Some(h) = c.es[i].v.pointer("/sh/rt").and_then(Value::as_str) {
+    for (i, e) in c.es.iter().enumerate() {
+        if !e.dead && kind(&e.v) == Some("line") && !todo.iter().any(|(j, _)| *j == i) {
+            if let Some(h) = e.v.pointer("/sh/rt").and_then(Value::as_str) {
                 todo.push((i, h.to_string()));
             }
         }
