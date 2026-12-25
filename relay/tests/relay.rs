@@ -3195,6 +3195,64 @@ mod bridge_tests {
         s.stop().await;
     }
 
+    /// A-304: routing and label placement grow far faster than a board, so a full one is laid
+    /// out with only its first 500 items in the way, and a read and an export of it still end
+    /// long before the bridge gives up on the relay (30 s).
+    #[tokio::test]
+    async fn a_full_board_of_labelled_arrows_is_read_and_exported_in_time() {
+        let root = store_dir("full");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("full"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let at = |n: usize| (0.05 + 0.3 * (n % 5) as f64, 0.1 + 0.3 * (n / 5) as f64);
+        let strokes: Vec<Value> = (0..10_000)
+            .map(|i| {
+                let (pts, sh) = if i < 10 {
+                    let (x, y) = at(i);
+                    (
+                        format!("[{x},{y},0.5,{},{},0.5]", x + 0.1, y + 0.08),
+                        json!({"k":"rect","n":format!("b{i}"),"f":false}),
+                    )
+                } else {
+                    let (from, to) = (i % 10, (i + 1 + i / 10 % 8) % 10);
+                    let ((x0, y0), (x1, y1)) = (at(from), at(to));
+                    (
+                        format!("[{x0},{y0},0.5,{x1},{y1},0.5]"),
+                        json!({"k":"line","h":"end","rt":"elbow","l":"calls",
+                            "a":{"n":format!("b{from}"),"s":1,"t":0.5},
+                            "b":{"n":format!("b{to}"),"s":3,"t":0.5}}),
+                    )
+                };
+                json!({"seq":i + 1,"id":format!("s{i}"),"layer":1,"color":"#222222","width":0.003,
+                    "pts":pts,"txt":null,"sh":sh.to_string(),"state":0,"sheet":0})
+            })
+            .collect();
+        let doc = json!({"format":"wb-board/1",
+            "layers":[{"n":1,"who":"05".repeat(32),"color":"#ff0000"}],"strokes":strokes});
+        std::fs::write(root.join("boards/full.wb.json"), doc.to_string()).unwrap();
+        let (t, bad) = tool(&mut b, "wb_load", json!({"name":"full"})).await;
+        assert!(!bad && t.starts_with("loaded and open"), "{t}");
+
+        let limit = std::time::Duration::from_secs(30);
+        let read = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        for (id, boxed) in [("s10", true), ("s9999", false)] {
+            let began = std::time::Instant::now();
+            let (t, bad) = tool(&mut b, "wb_read", json!({"ids":[id]})).await;
+            assert!(!bad, "{t}");
+            assert!(began.elapsed() < limit, "{:?}", began.elapsed());
+            let r = read(&t);
+            assert_eq!(r["items_total"], 1);
+            assert_eq!(r["items"][0].get("label_box").is_some(), boxed, "{id}");
+        }
+        let began = std::time::Instant::now();
+        let (t, bad) = tool(&mut b, "wb_export", json!({"file":"full"})).await;
+        assert!(!bad, "{t}");
+        assert!(began.elapsed() < limit, "{:?}", began.elapsed());
+        let svg = std::fs::read_to_string(root.join("exports/full.svg")).unwrap();
+        assert_eq!(svg.matches(">calls<").count(), 9990);
+        s.stop().await;
+    }
+
     #[tokio::test]
     async fn wb_load_replace_swaps_the_items_in_place_keeps_a_snapshot_and_refuses_a_reader() {
         let root = store_dir("loadreplace");

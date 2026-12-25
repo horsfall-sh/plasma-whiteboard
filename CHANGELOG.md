@@ -8,6 +8,10 @@
   part starts (`items_total`, `items_next`, then `items_from`).
 - One limit stays: the layout check still looks at the first 500 items only. It now says how many it did not
   check (`lint_unchecked`, `quality.unchecked`), and such a board is not called clean.
+- In the exports and pictures the server draws of a board with more than 500 items, arrows go round, and
+  labels keep off, only the first 500 items. Later arrows are drawn more simply, and agents get no label box
+  for them. The work of placing them all grows far faster than the board. The board in your browser is as
+  before.
 - The hosted and local MCP servers now give the release version at `initialize`.
 
 ## v0.5.22 (A-290 small fixes)

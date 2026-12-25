@@ -893,6 +893,11 @@ pub struct Scene {
     label_boxes: std::cell::RefCell<Option<LabelBoxes>>,
     /// How the host measures label text, for the placement of arrow labels.
     measure: crate::label::Measurer,
+    /// Set by [`Scene::build_bounded`]: shapes from this place in the board order on are in
+    /// nobody's way.
+    full: Option<usize>,
+    /// The number of lines before that place, when there are lines after it.
+    full_segs: Option<usize>,
 }
 
 impl Seg {
@@ -919,7 +924,32 @@ impl Scene {
         items: impl IntoIterator<Item = &'a Item> + Clone,
         hidden: impl Fn(&Item) -> bool,
     ) -> Scene {
-        let mut sc = Scene::default();
+        Self::build_with(items, hidden, None)
+    }
+
+    /// [`Scene::build`] for a server, where laying out a big board must cost little more than
+    /// laying out its first `full` items: routing and label placement grow with the square of
+    /// what is in the way, and more. Every item is in the scene, but only the first `full`, in
+    /// the order given, are in anybody's way. An arrow after them keeps the nodes written with
+    /// it, is routed round no shape and has its label placed as if it were alone. A board of
+    /// up to `full` items comes out as [`Scene::build`] makes it.
+    pub fn build_bounded<'a>(
+        items: impl IntoIterator<Item = &'a Item> + Clone,
+        hidden: impl Fn(&Item) -> bool,
+        full: usize,
+    ) -> Scene {
+        Self::build_with(items, hidden, Some(full))
+    }
+
+    fn build_with<'a>(
+        items: impl IntoIterator<Item = &'a Item> + Clone,
+        hidden: impl Fn(&Item) -> bool,
+        full: Option<usize>,
+    ) -> Scene {
+        let mut sc = Scene {
+            full,
+            ..Scene::default()
+        };
         // A name belongs to the layer that used it first (S1): another layer's box with the
         // same name is drawn but holds no arrows, so it cannot take over someone's lines.
         let mut owner: HashMap<&str, Option<i64>> = HashMap::new();
@@ -937,10 +967,14 @@ impl Scene {
             }
         }
         let mut lanes: Vec<(usize, f64)> = Vec::new();
-        for it in items {
+        for (i, it) in items.into_iter().enumerate() {
             if it.sh.as_ref().is_some_and(Shape::is_line) && !hidden(it) {
-                if let Some(seg) = sc.resolve(it) {
-                    if it.st.rt.is_some() && !seg.bends.is_empty() {
+                let late = full.is_some_and(|f| i >= f);
+                if late && sc.full_segs.is_none() {
+                    sc.full_segs = Some(sc.segs.len());
+                }
+                if let Some(seg) = sc.resolve_as(it, |_: &str| None, late) {
+                    if !late && it.st.rt.is_some() && !seg.bends.is_empty() {
                         lanes.push((sc.segs.len(), crate::lanes::lane_gap(it.w, it.st.fs)));
                     }
                     sc.index.insert(it.id.clone(), sc.segs.len());
@@ -971,15 +1005,15 @@ impl Scene {
         let gaps: Vec<f64> = lanes.iter().map(|l| l.1).collect();
         let boxes: Vec<[f64; 4]> = self
             .nodes
-            .values()
-            .filter(|nd| nd.kind != BoxKind::Frame)
-            .map(|nd| nd.bb)
+            .iter()
+            .filter(|(n, nd)| nd.kind != BoxKind::Frame && self.in_way(n))
+            .map(|(_, nd)| nd.bb)
             .collect();
         let mut frames: Vec<[f64; 4]> = self
             .nodes
-            .values()
-            .filter(|nd| nd.kind == BoxKind::Frame)
-            .map(|nd| nd.bb)
+            .iter()
+            .filter(|(n, nd)| nd.kind == BoxKind::Frame && self.in_way(n))
+            .map(|(_, nd)| nd.bb)
             .collect();
         // the map's order differs from run to run, and the spreading depends on the order
         frames.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
@@ -1007,6 +1041,16 @@ impl Scene {
     /// [`Scene::resolve`], with the nodes `moved` gives standing where it says (a selection
     /// being dragged).
     pub fn resolve_in(&self, it: &Item, moved: impl Fn(&str) -> Option<Node>) -> Option<Seg> {
+        self.resolve_as(it, moved, false)
+    }
+
+    /// [`Scene::resolve_in`]; `late` routes the line round no shape ([`Scene::build_bounded`]).
+    fn resolve_as(
+        &self,
+        it: &Item,
+        moved: impl Fn(&str) -> Option<Node>,
+        late: bool,
+    ) -> Option<Seg> {
         let Some(Shape::Line { h, a, b, bends }) = &it.sh else {
             return None;
         };
@@ -1029,11 +1073,12 @@ impl Scene {
         let p = [ax, ay, bx, by];
         // an automatic route follows the ends it is attached to; any other keeps its nodes
         let written = [it.pts[0], it.pts[1], it.pts[3], it.pts[4]];
+        let free = it.st.no_av || late;
         let bends = if let Some(kind) = it.st.rt {
             // the nodes written with the line may go round frames and other arrows, which a
             // line routed alone here cannot know of: they are drawn while they still fit
-            self.kept(kind, it.st.no_av, a, b, &p, bends, &moved)
-                .unwrap_or_else(|| self.routed(kind, it.st.no_av, a, b, &p, &moved))
+            self.kept(kind, free, a, b, &p, bends, &moved)
+                .unwrap_or_else(|| self.routed(kind, free, a, b, &p, &moved))
         } else if is_auto(&written, bends) {
             elbow(&p)
         } else {
@@ -1108,7 +1153,9 @@ impl Scene {
             let others: Vec<[f64; 4]> = self
                 .nodes
                 .iter()
-                .filter(|(n, nd)| nd.kind != BoxKind::Frame && !names.contains(&n.as_str()))
+                .filter(|(n, nd)| {
+                    nd.kind != BoxKind::Frame && !names.contains(&n.as_str()) && self.in_way(n)
+                })
                 .map(|(_, nd)| nd.bb)
                 .collect();
             if !crate::route::clear_of((p[0], p[1]), &q, (p[2], p[3]), &others) {
@@ -1152,12 +1199,17 @@ impl Scene {
             .iter()
             .filter_map(|e| e.as_ref().map(|e| e.n.as_str()))
             .collect();
-        let others: Vec<[f64; 4]> = self
-            .nodes
-            .iter()
-            .filter(|(n, nd)| nd.kind != BoxKind::Frame && !names.contains(&n.as_str()))
-            .map(|(_, nd)| nd.bb)
-            .collect();
+        let others: Vec<[f64; 4]> = if free {
+            Vec::new()
+        } else {
+            self.nodes
+                .iter()
+                .filter(|(n, nd)| {
+                    nd.kind != BoxKind::Frame && !names.contains(&n.as_str()) && self.in_way(n)
+                })
+                .map(|(_, nd)| nd.bb)
+                .collect()
+        };
         crate::route::route(
             kind,
             end(a, (p[0], p[1])),
@@ -1189,7 +1241,14 @@ impl Scene {
     /// frames, and every other line.
     pub fn obstacles_for(&self, id: &str, bw: f64) -> crate::label::Obstacles {
         let mut o = crate::label::Obstacles::default();
-        for (name, nd) in &self.nodes {
+        let at = self.index.get(id).copied();
+        if let Some(own) = at.map(|i| &self.segs[i]) {
+            o.own_w = line_w(own.w, bw, 0.5);
+        }
+        if at.is_some_and(|i| self.late_seg(i)) {
+            return o;
+        }
+        for (name, nd) in self.nodes.iter().filter(|(n, _)| self.in_way(n)) {
             let r = nd.bb.map(|v| v * bw);
             if nd.kind == BoxKind::Frame {
                 o.frames.push((r, name.clone()));
@@ -1197,10 +1256,8 @@ impl Scene {
                 o.solid.push((r, name.clone()));
             }
         }
-        if let Some(own) = self.segs.iter().find(|s| s.id == id) {
-            o.own_w = line_w(own.w, bw, 0.5);
-        }
-        for sg in self.segs.iter().filter(|s| s.id != id) {
+        let early = self.full_segs.unwrap_or(self.segs.len());
+        for sg in self.segs[..early].iter().filter(|s| s.id != id) {
             let mut pl = vec![(sg.p[0] * bw, sg.p[1] * bw)];
             pl.extend(sg.bends.iter().map(|&(x, y)| (x * bw, y * bw)));
             pl.push((sg.p[2] * bw, sg.p[3] * bw));
@@ -1225,10 +1282,15 @@ impl Scene {
                 let Some(lab) = &sg.lab else { continue };
                 let mut m = |s: &str| self.measure.width(lab.0.b, lab.0.i, s);
                 let mut obs = self.obstacles_for(&sg.id, bw);
-                obs.labels = earlier.clone();
+                let late = self.late_seg(i);
+                if !late {
+                    obs.labels = earlier.clone();
+                }
                 let route = sg.route(bw);
                 if let Some(p) = crate::label::on_line(&route, &lab.0, &lab.1, bw, &mut m, &obs) {
-                    earlier.push((p.bounds, sg.id.clone()));
+                    if !late {
+                        earlier.push((p.bounds, sg.id.clone()));
+                    }
                     boxes[i] = Some(p.bounds);
                 }
             }
@@ -1271,6 +1333,17 @@ impl Scene {
             (p.bounds[0] + p.bounds[2]) / 2.0,
             (p.bounds[1] + p.bounds[3]) / 2.0,
         ))
+    }
+
+    /// Whether shape `n` is one that routes and labels keep off.
+    fn in_way(&self, n: &str) -> bool {
+        self.full
+            .is_none_or(|f| self.z.get(n).is_none_or(|&i| i < f))
+    }
+
+    /// Whether line `i` (by line order) is one laid out as if it were alone.
+    fn late_seg(&self, i: usize) -> bool {
+        self.full_segs.is_some_and(|n| i >= n)
     }
 
     pub fn seg(&self, id: &str) -> Option<&Seg> {
@@ -1896,7 +1969,7 @@ pub fn label_of(
             let route = s.route(bw);
             let mut obs = scene.obstacles_for(&it.id, bw);
             // the labels of the arrows before this one are in the way too
-            if let Some(&i) = scene.index.get(&it.id) {
+            if let Some(&i) = scene.index.get(&it.id).filter(|&&i| !scene.late_seg(i)) {
                 let ids = scene.label_cache(bw);
                 obs.labels = (0..i)
                     .filter_map(|j| ids[j].map(|b| (b, scene.segs[j].id.clone())))

@@ -497,7 +497,8 @@ fn stroke_json(
 
 /// Most items one agent read lists (the rest come with `items_from`), and most items the layout
 /// checks look at (A-304: what is left out is always counted in the answer). Exports and pictures
-/// are never cut.
+/// are never cut, but it is only these first items that arrows are routed round and labels keep
+/// off, for that work grows far faster than the board.
 pub const AGENT_READ_MAX: usize = 500;
 
 /// One stored item in plain words for an agent: its id, kind, place, size, label, style and
@@ -1265,7 +1266,7 @@ impl Room {
     /// The live board as one SVG document, drawn by the page's own exporter (A-250). Items are
     /// the stored JSON, in board order: every one of them (A-304).
     pub fn agent_export(&self) -> String {
-        wb_page::svg::export(&self.agent_items(), Some("#ffffff"))
+        wb_page::svg::export_bounded(&self.agent_items(), Some("#ffffff"), AGENT_READ_MAX)
     }
 
     /// The live board as Mermaid text (ADR 0006): every item of it, as a file that is kept must
@@ -1289,7 +1290,7 @@ impl Room {
     /// the box of just those items (x, y, w, h in the SVG's px, a small margin included).
     pub fn agent_render_src(&self, ids: &[String]) -> Result<(String, Option<[f64; 4]>), String> {
         let items = self.agent_items();
-        let svg = wb_page::svg::export(&items, Some("#ffffff"));
+        let svg = wb_page::svg::export_bounded(&items, Some("#ffffff"), AGENT_READ_MAX);
         if ids.is_empty() {
             return Ok((svg, None));
         }
@@ -1301,7 +1302,7 @@ impl Room {
         if part.is_empty() {
             return Err("none of those ids is on the board".into());
         }
-        let head = wb_page::svg::export(&part, None);
+        let head = wb_page::svg::export_bounded(&part, None, AGENT_READ_MAX);
         let vb = head
             .split("viewBox=\"")
             .nth(1)
@@ -1482,16 +1483,7 @@ impl Room {
             .collect();
         removed.sort();
         // an arrow's label box, in page units, so a label can be placed and checked exactly
-        let boxes = {
-            let st = self.st.lock().unwrap();
-            let raw: Vec<Value> = st
-                .strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .collect();
-            crate::lint::label_boxes(&raw)
-        };
+        let boxes = crate::lint::label_boxes(&self.lint_items().0);
         for (id, _, v) in items.iter_mut() {
             if let Some(b) = boxes.get(id.as_str()) {
                 v["label_box"] = json!(b);
@@ -1747,16 +1739,7 @@ impl Room {
         }
         // where each labelled arrow this call added or changed put its label (page units
         // [x0, y0, x1, y1]), so a label can be placed, and checked, in one edit
-        let boxes = {
-            let st = self.st.lock().unwrap();
-            let raw: Vec<serde_json::Value> = st
-                .strokes
-                .iter()
-                .filter(|s| s.state == LIVE)
-                .filter_map(|s| serde_json::from_str(&s.json).ok())
-                .collect();
-            crate::lint::label_boxes(&raw)
-        };
+        let boxes = crate::lint::label_boxes(&self.lint_items().0);
         let label_box: serde_json::Map<String, serde_json::Value> = mine
             .iter()
             .filter_map(|i| {

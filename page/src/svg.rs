@@ -408,9 +408,22 @@ fn font_px(font: &str) -> f64 {
 /// The whole board as an SVG document: `items` in board order, `bg` behind it when given.
 /// Erasers are not applied; ink under one is exported as drawn.
 pub fn export(items: &[Item], bg: Option<&str>) -> String {
+    write(items, bg, Scene::build(items.iter(), |_| false))
+}
+
+/// [`export`] for a server: every item is drawn, and the layout costs little more than that of
+/// the first `full` of them ([`Scene::build_bounded`]).
+pub fn export_bounded(items: &[Item], bg: Option<&str>, full: usize) -> String {
+    write(
+        items,
+        bg,
+        Scene::build_bounded(items.iter(), |_| false, full),
+    )
+}
+
+fn write(items: &[Item], bg: Option<&str>, scene: Scene) -> String {
     let mut view = View::default();
     view.bw = BW;
-    let scene = Scene::build(items.iter(), |_| false);
     let mut ctx = SvgSurface::default();
     let mut bounds = Bounds::default();
     // frames sit behind what they hold, whenever they were drawn
@@ -498,6 +511,26 @@ mod tests {
             }
         }
         stack.is_empty()
+    }
+
+    /// A server's bounded export is the page's own up to the bound; an arrow after it is
+    /// drawn, but goes round nothing.
+    #[test]
+    fn a_bounded_export_is_the_same_up_to_the_bound() {
+        let mut arrow = line("4", "a", "b", None);
+        arrow["sh"]["rt"] = json!("elbow");
+        arrow["sh"]["l"] = json!("calls");
+        let v = items(vec![
+            bx("1", "a", "rect", 0.1, 0.1, 0.2, 0.2),
+            bx("2", "m", "rect", 0.3, 0.1, 0.4, 0.2),
+            bx("3", "b", "rect", 0.5, 0.1, 0.6, 0.2),
+            arrow,
+        ]);
+        let whole = export(&v, None);
+        assert_eq!(export_bounded(&v, None, v.len()), whole);
+        let cut = export_bounded(&v, None, 3);
+        assert_ne!(cut, whole, "the late arrow goes through the middle shape");
+        assert!(cut.contains("calls") && well_formed(&cut), "{cut}");
     }
 
     #[test]
