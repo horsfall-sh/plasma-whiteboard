@@ -2,7 +2,7 @@
 // local relay, on a made-up private board of 49 items and one more off to the right: 4 frames,
 // 21 shapes, 24 labelled arrows. A wheel pan and a Ctrl+wheel zoom are driven one step a frame,
 // so the page never comes to rest; in every such frame the canvases are drawn at the view shown,
-// the shape that was off screen is there as it comes in, and the frame's work is timed (p50, p95).
+// the shape that was off screen is there as it comes in, and the frame's work, input handling and drawing, is timed (p50, p95).
 // After the pan back the picture is the one the page started with, pixel for pixel.
 import { createRequire } from 'module';
 const { chromium } = createRequire(import.meta.url)((process.env.NODE_PATH ? process.env.NODE_PATH + '/' : '') + 'playwright-core');
@@ -84,20 +84,25 @@ const drive = (steps, ev) => p.evaluate(async ([steps, ev]) => {
   const el = document.getElementById('live');
   const base = document.getElementById('base');
   let current = 0;
+  const spent = [];   // per frame: the input handler and whatever the page drew in that frame
   for (let i = 0; i < steps; i++) {
+    const t0 = performance.now();
     el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 640, clientY: 400, ...ev }));
+    const handled = performance.now() - t0;
     // asked for after the page's own frame callback, so it runs after it in the same frame
-    await new Promise(r => window.__raw(r));
+    const ts = await new Promise(r => window.__raw(r));
+    spent.push(handled + (window.__frames.get(ts) || 0));
     if (!base.style.transform) current++;
   }
-  return current;
+  return { current, spent };
 }, [steps, ev]);
+// two drives, one after the other, as one
+const join = (a, b) => ({ current: a.current + b.current, spent: a.spent.concat(b.spent) });
 
-const times = () => p.evaluate(() => [...window.__frames.values()]);
 const pct = (a, q) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
-const report = async (what, steps, current) => {
-  const t = await times();
-  const line = `frames with page work ${t.length}, p50 ${pct(t, 0.5).toFixed(1)} ms, p95 ${pct(t, 0.95).toFixed(1)} ms, worst ${pct(t, 1).toFixed(1)} ms`;
+const report = async (what, steps, { current, spent: t }) => {
+  const drew = await p.evaluate(() => window.__frames.size);
+  const line = `frames drawn in ${drew}, work per frame p50 ${pct(t, 0.5).toFixed(1)} ms, p95 ${pct(t, 0.95).toFixed(1)} ms, worst ${pct(t, 1).toFixed(1)} ms`;
   res.push(`INFO ${what}: drawn at the view in ${current} of ${steps} frames; ${line}`);
   ok(`${what}: the board is drawn at the view shown in every frame`, current === steps, `(${current} of ${steps})`);
   ok(`${what}: frame work p95 under 16 ms`, t.length > 0 && pct(t, 0.95) < 16, `(${pct(t, 0.95).toFixed(1)} ms)`);
@@ -121,21 +126,18 @@ ok('the made-up board is there', there > 0);
 const before = await picture();
 
 await measure();
-let current = await drive(90, { deltaX: 10, deltaY: 0 });
+const first = await drive(90, { deltaX: 10, deltaY: 0 });
 ok('mid-move, what comes into view is drawn: no empty strip at the edge', (await seen(1190, 1270)) > 0);
-current += await drive(30, { deltaX: 10, deltaY: 0 });
-await report('pan', 120, current);
+await report('pan', 120, join(first, await drive(30, { deltaX: 10, deltaY: 0 })));
 
 await measure();
-current = await drive(120, { deltaX: -10, deltaY: 0 });
-await report('pan back', 120, current);
+await report('pan back', 120, await drive(120, { deltaX: -10, deltaY: 0 }));
 await sleep(600);
 ok('at rest after the pan back the picture is the one it started with, pixel for pixel', (await picture()) === before);
 
 await measure();
-current = await drive(20, { deltaY: 4, ctrlKey: true });
-current += await drive(20, { deltaY: -4, ctrlKey: true });
-await report('zoom', 40, current);
+const inward = await drive(20, { deltaY: 4, ctrlKey: true });
+await report('zoom', 40, join(inward, await drive(20, { deltaY: -4, ctrlKey: true })));
 await sleep(600);
 
 // a selected shape and its arrows follow the pointer: held by its left edge and dragged, its
@@ -155,13 +157,10 @@ const live = (x, y, r) => p.evaluate(([x, y, r]) => {
 }, [x, y, r]);
 const [gx, gy] = screen(boxes[0].x, boxes[0].y + boxes[0].h / 2);
 await p.mouse.move(gx, gy); await p.mouse.down(); await sleep(100);
-await measure();
 for (let i = 1; i <= 30; i++) { await p.mouse.move(gx, gy + 3 * i); await sleep(16); }
 await sleep(100);
 // its right edge: a selection rectangle drawn from the press point, had nothing been held, would not reach it
 ok('the dragged shape follows the pointer', (await live(gx + boxes[0].w * at.k, gy + 90, 4)) > 0);
-const t = await times();
-res.push(`INFO drag of a shape: frames with page work ${t.length}, p50 ${pct(t, 0.5).toFixed(1)} ms, p95 ${pct(t, 0.95).toFixed(1)} ms`);
 await p.mouse.up();
 
 ok('no page errors', errs.length === 0, errs.slice(0, 3).join(' | '));
