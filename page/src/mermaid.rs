@@ -443,6 +443,10 @@ enum Step {
     On(usize, usize),
 }
 
+/// The indent of a sequence diagram stops growing here: the importer takes blocks 8 deep, and a
+/// board may hold thousands of frames inside each other, which would square the size of the text.
+const MAX_INDENT: usize = 9;
+
 fn sequence(boxes: &[Bx], lines: &[Ln], left: &mut Left) -> String {
     // the participants, left to right: (id on the board, lifeline)
     let mut who: Vec<(&str, usize)> = boxes
@@ -615,7 +619,12 @@ fn sequence(boxes: &[Bx], lines: &[Ln], left: &mut Left) -> String {
                     kw => kw,
                 };
                 let line = format!("{kw} {t}");
-                let _ = writeln!(body, "{}{}", "  ".repeat(deep), line.trim_end());
+                let _ = writeln!(
+                    body,
+                    "{}{}",
+                    "  ".repeat(deep.min(MAX_INDENT)),
+                    line.trim_end()
+                );
                 deep += 1;
                 continue;
             }
@@ -627,7 +636,7 @@ fn sequence(boxes: &[Bx], lines: &[Ln], left: &mut Left) -> String {
                 "end".to_string()
             }
         };
-        let _ = writeln!(body, "{}{line}", "  ".repeat(deep));
+        let _ = writeln!(body, "{}{line}", "  ".repeat(deep.min(MAX_INDENT)));
     }
 
     let mut o = format!("sequenceDiagram\n{}", said(left));
@@ -960,6 +969,28 @@ mod tests {
              1 shape, 1 activation inside another\n  actor me as A person\n  participant api\n  \
              alt late\n    activate api\n    loop twice\n    end\n  end\n  deactivate api\n"
         );
+    }
+
+    #[test]
+    fn frames_inside_each_other_do_not_square_the_text() {
+        let n = 500;
+        let mut v = vec![msg("31", "seq_me", "seq_api", 0.2, "hello")];
+        for i in 0..n {
+            let id = format!("msq0123456789ab{}", 4000 + i);
+            let d = 0.0005 * f64::from(i);
+            v.push(bx(
+                &id,
+                &id,
+                "frame",
+                [0.0, 0.25 + d, 0.9, 0.85 - d],
+                "alt x",
+            ));
+        }
+        let got = export(&items(seq(v)));
+        assert_eq!(got.matches("alt x\n").count(), n as usize);
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        assert_eq!(got.lines().map(indent).max(), Some(2 * MAX_INDENT));
+        assert!(got.len() < 100 * n as usize, "{}", got.len());
     }
 
     #[test]

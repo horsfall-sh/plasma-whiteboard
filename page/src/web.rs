@@ -466,6 +466,9 @@ struct Glow {
     at: [f64; 4],
     /// Canvas pixels to a screen pixel.
     s: f64,
+    /// The view its line was drawn in: left, top, screen pixels to a board unit. A line that runs
+    /// past both sides of the screen keeps its box when the view moves along it.
+    view: [f64; 3],
     el: HtmlElement,
 }
 
@@ -551,6 +554,7 @@ fn build_glow(
         c,
         at,
         s,
+        view: [corner.0, corner.1, k],
         el,
     })
 }
@@ -1539,7 +1543,8 @@ impl Page {
             let c = self.layer_c(p.l).unwrap_or_else(|| PING_COLOR.into());
             let t0 = p.t0.get();
             let kept = old.iter().position(|g| {
-                Rc::ptr_eq(&g.of, p) && g.t0 == t0 && g.at == at && g.s == s && g.c == c
+                let same = g.at == at && g.s == s && g.view == [v.x, v.y, k] && g.c == c;
+                Rc::ptr_eq(&g.of, p) && g.t0 == t0 && same
             });
             if let Some(i) = kept {
                 self.glows.push(old.swap_remove(i));

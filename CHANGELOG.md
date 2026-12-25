@@ -14,6 +14,7 @@
 - Changed for Mermaid that was taken before: `A(text)` is a rounded box (it was an ellipse), a subgraph is a
   frame with its title, and `A>text]`, `<--` alone and a subgraph in a subgraph are refused.
 - Arrow lints leave out the lifelines and messages of a sequence diagram, which cross by design.
+- A highlighter line that runs past both sides of the screen has its glow drawn again when the view moves along it.
 - No protocol change: the kind and the direction are in the ref of the items (ADR 0006).
 
 ## v0.5.20 (A-281 colour and form advice)
