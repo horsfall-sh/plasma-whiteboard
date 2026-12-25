@@ -9,6 +9,7 @@ pub mod edit;
 pub mod geomlint;
 pub mod history;
 pub mod import;
+pub mod instructions;
 pub mod keys;
 pub mod limits;
 pub mod lint;

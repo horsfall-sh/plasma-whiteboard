@@ -8,14 +8,28 @@ BIN=${1:-relay/target/release/wb-relay}
 [ -x "$BIN" ] || { echo "no wb-relay binary: build it first (make relay)" >&2; exit 2; }
 BIN=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
 T=$(mktemp -d "${TMPDIR:-/tmp}/wb-local-e2e.XXXXXX")
+# the bridge hands the relay the resolved path (no links, no "//"): the pattern below must match it
+T=$(cd "$T" && pwd -P)
 D=$T/.whiteboard
 fails=0
 ok()   { echo "ok   $1"; }
 bad()  { echo "FAIL $1"; fails=$((fails + 1)); }
 has()  { printf '%s' "$1" | grep -q -- "$2"; }
 check() { if has "$2" "$3"; then ok "$1"; else bad "$1"; fi; }
+# pids of the relays serving this run's data folder; /proc where there is no pgrep
+relays() {
+  if command -v pgrep >/dev/null 2>&1; then pgrep -f "local-serve --data $D"; return; fi
+  for f in /proc/[0-9]*/cmdline; do
+    tr '\0' ' ' 2>/dev/null < "$f" | grep -qF -- "local-serve --data $D" && { p=${f%/cmdline}; echo "${p#/proc/}"; }
+  done
+}
+stop_relays() {
+  for p in $(relays); do kill "$p" 2>/dev/null; done
+  n=0
+  while [ -n "$(relays)" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+}
 cleanup() {
-  for p in $(pgrep -f "local-serve --data $D" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  stop_relays
   rm -rf "$T"
 }
 trap cleanup EXIT INT TERM
@@ -49,8 +63,9 @@ check "B4 reopened with no code" "$out" '"id":2'
 check "B4 the drawing is there" "$out" 'Alpha'
 
 # B5: the board reloads identical after the relay is gone.
-for p in $(pgrep -f "local-serve --data $D" 2>/dev/null); do kill "$p" 2>/dev/null; done
-sleep 1
+[ -n "$(relays)" ] && ok "B5 the running relay is found" || bad "B5 the running relay is found"
+stop_relays
+[ -z "$(relays)" ] && ok "B5 the relay is gone" || bad "B5 the relay is gone"
 out=$( { echo "$INIT"; call 2 wb_open '{"name":"demo"}'; call 3 wb_read '{}'; call 4 wb_save '{}'; } | "$BIN" local-mcp --data "$D" )
 check "B5 after a relay restart the drawing is back" "$out" 'Beta'
 after=$(cksum < "$D/boards/demo.wb.json")
@@ -146,5 +161,13 @@ t1=$(now)
 if has "$out" '"isError":true'; then bad "D1 the dense board is built"; else check "D1 the dense board is built" "$out" '"id":3'; fi
 echo "TIMING dense 80 nodes/150 edges/6 frames, create + one wb_diagram, $BIN: $(awk "BEGIN { printf \"%.2f\", $t1 - $t0 }") s"
 
+# the version is printed and nothing starts; anything unknown is refused
+v=$("$BIN" --version); rc=$?
+[ "$rc" -eq 0 ] && has "$v" '^wb-relay [0-9]' && ok "V1 --version prints and leaves" || bad "V1 --version: exit $rc, said $v"
+"$BIN" --verison >"$T/arg.out" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && ok "V2 an unknown argument exits 2" || bad "V2 exit was $rc, wanted 2"
+stop_relays
+[ -z "$(relays)" ] && ok "no local-serve is left running" || bad "no local-serve is left running"
 echo "local-e2e: $fails failure(s)"
 [ "$fails" -eq 0 ]

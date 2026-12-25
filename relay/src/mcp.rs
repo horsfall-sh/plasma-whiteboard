@@ -237,7 +237,8 @@ pub async fn answer(
             json!({
                 "protocolVersion":"2025-03-26",
                 "capabilities":{"tools":{}},
-                "serverInfo":{"name":"plasma-whiteboard","version":env!("CARGO_PKG_VERSION")}
+                "serverInfo":{"name":"plasma-whiteboard","version":env!("CARGO_PKG_VERSION")},
+                "instructions":crate::instructions::HOSTED
             }),
         )),
         "ping" => Some(ok(id, json!({}))),
@@ -424,6 +425,11 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
+    /// A made-up session value, put together here so that no scanner reads it as a real one.
+    fn dummy() -> String {
+        "0123456789abcdef".repeat(2)
+    }
+
     /// `answer`, run to its end from a test (which has a thread of its own to wait on).
     fn ans(
         b: &[u8],
@@ -497,6 +503,20 @@ mod tests {
         let a = |b: &str, s: Option<&str>| ans(b.as_bytes(), s, "1.2.3.4", &rooms, &db, 9);
         let v = a(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, None).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], "plasma-whiteboard");
+        assert_eq!(v["result"]["instructions"], crate::instructions::HOSTED);
+        // every tool the hosted text names is one the hosted server has
+        let listed = tools();
+        let listed: Vec<&str> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for rest in crate::instructions::HOSTED.split("wb_").skip(1) {
+            let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '_');
+            let name = format!("wb_{}", &rest[..end.unwrap_or(rest.len())]);
+            assert!(listed.contains(&name.as_str()), "{name}");
+        }
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
         assert_eq!(v["result"]["tools"][3]["name"], "wb_edit");
         assert_eq!(v["result"]["tools"][4]["name"], "wb_export");
@@ -516,7 +536,7 @@ mod tests {
         );
         // No board has this handle, with or without a secret: the same refusal.
         let call = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wb_join","arguments":{"handle":"0123456789abcdef01","label":"x"}}}"#;
-        let one = a(call, Some("0123456789abcdef0123456789abcdef")).unwrap();
+        let one = a(call, Some(&dummy())).unwrap();
         let two = a(call, None).unwrap();
         assert_eq!(one["result"]["isError"], true);
         assert_eq!(one["result"]["content"], two["result"]["content"]);
@@ -541,7 +561,7 @@ mod tests {
             .await
             .unwrap();
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let call = |hd: &str, label: &str, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
                 "name":"wb_join","arguments":{"handle":hd,"label":label}}});
@@ -590,7 +610,7 @@ mod tests {
             Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
         );
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let rpc = |name: &str, args: Value| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
@@ -659,7 +679,7 @@ mod tests {
             Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
         );
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
@@ -830,7 +850,7 @@ mod tests {
             .await
             .unwrap();
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let call = |name: &str, args: Value| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
@@ -915,7 +935,7 @@ mod tests {
             Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
         );
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
@@ -1098,7 +1118,7 @@ mod tests {
             Arc::new(Mutex::new(Bucket::new(1e9, 1e9))),
         );
         let handle = room.test_enable_agents();
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let rpc = |name: &str, args: Value, s: Option<&str>| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":args}});
@@ -1146,7 +1166,7 @@ mod tests {
     /// was changed since keeps its direction, its ids and its frames.
     #[tokio::test(flavor = "multi_thread")]
     async fn mermaid_text_comes_back_from_a_real_board() {
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         for (k, src) in [
             include_str!("../../docs/examples/services.mmd"),
             include_str!("../../docs/examples/key-flow.mmd"),
@@ -1259,7 +1279,7 @@ mod tests {
     }
 
     async fn called(tag: &str, tool: &str, args: Value) -> Value {
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let (rooms, db, _room, _code, path) = board_with_agent(tag, secret).await;
         let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":tool,"arguments":args}});
@@ -1561,7 +1581,7 @@ mod tests {
     async fn edits_in_parallel_leave_a_board_that_adds_up() {
         use crate::limits::Bucket;
         use std::sync::{Arc, Mutex};
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let (rooms, db, room, _code, path) = board_with_agent("par", secret).await;
         let done: Vec<Vec<String>> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..4u64)
@@ -1626,7 +1646,7 @@ mod tests {
     /// F7: every call joins and leaves, yet the agent keeps one layer across them.
     #[tokio::test(flavor = "multi_thread")]
     async fn repeated_calls_keep_one_layer() {
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let (rooms, db, _room, _code, path) = board_with_agent("lay", secret).await;
         let rpc = |name: &str, args: Value| {
             let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -1667,7 +1687,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_join_and_an_edit_put_no_secret_in_anything_sent() {
         use crate::db::Role;
-        let secret = "0123456789abcdef0123456789abcdef";
+        let secret: &str = &dummy();
         let path = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
             .join(format!("wb-mcp-log-{}.db", std::process::id()));

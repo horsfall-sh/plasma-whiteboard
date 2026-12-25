@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (A-290 small fixes)
+
+- The hosted `/mcp` now sends instructions at `initialize`: the same advice on readable diagrams as the local
+  bridge, from one source (`relay/src/instructions.rs`), with its own first lines on how to get in.
+- `wb-relay --version` prints the version and leaves. An argument it does not know is refused (exit 2); before,
+  it started the server.
+- The local end-to-end script no longer leaves a `local-serve` running where there is no `pgrep`.
+
 ## v0.5.21 (A-290 Mermaid as the diagram language)
 
 - `wb_diagram` and `wb_import` take a diagram as `mermaid` text: a flowchart (seven bracket shapes, both forms

@@ -29,7 +29,16 @@ async fn main() -> std::io::Result<()> {
             };
             return wb_relay::bridge::serve_local(&dir).await;
         }
-        _ => {}
+        Some("--version") => {
+            println!("wb-relay {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(other) => {
+            eprintln!("wb-relay: unknown argument {other:?}");
+            eprintln!("usage: wb-relay [--version | local-mcp ... | local-serve [--data DIR]]");
+            std::process::exit(2);
+        }
+        None => {}
     }
     let addr = env("WB_ADDR").unwrap_or_else(|| "127.0.0.1:8787".into());
     let trust_proxy = env("WB_TRUST_PROXY").is_some_and(|v| v == "1");
