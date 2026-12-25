@@ -4,8 +4,9 @@
 //! [`render::Surface`] trait that the browser's 2D context implements and the tests record.
 //! `tests/parity.rs` checks `geom` and `view` against app.js itself. `names` holds the people
 //! labels' pure helpers, `hold` the timing of a press and hold on the toolbar, and `lag` the pen
-//! lag meter's bookkeeping. `web` (wasm only) is the glue that wires these to the DOM, the socket
-//! and storage; `fx` is the crumple animation's WebGL.
+//! lag meter's bookkeeping. `svg` and `mermaid` write the board as a file to keep. `web` (wasm
+//! only) is the glue that wires these to the DOM, the socket and storage; `fx` is the crumple
+//! animation's WebGL.
 
 pub mod ask;
 pub mod colour;
@@ -22,6 +23,7 @@ pub mod label;
 pub mod lag;
 pub mod lanes;
 pub mod local;
+pub mod mermaid;
 pub mod model;
 pub mod names;
 pub mod net;
@@ -85,5 +87,12 @@ mod markup_tests {
         assert!(menu.contains(r#"role="menuitemcheckbox" id="avoidBtn""#));
         let css = include_str!("../../web/app.css");
         assert!(css.contains(r#".menu button[role="menuitemcheckbox"]"#));
+    }
+
+    #[test]
+    fn the_share_panel_offers_the_board_as_mermaid() {
+        let a = HTML.find(r#"<section id="sharePanel""#).expect("panel");
+        let panel = &HTML[a..a + HTML[a..].find("</section>").unwrap()];
+        assert!(panel.contains(r#"<button type="button" id="saveMmdBtn">"#));
     }
 }

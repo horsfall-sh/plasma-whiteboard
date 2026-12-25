@@ -35,7 +35,7 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
 - Limits: names and groups 1 to 40 letters, digits, `-` or `_`; `wb_diagram` node text 80 characters and 4
   lines, edge label 80; `wb_edit` labels and `add_text` 200; every op that takes ids (`delete`, `move`, `set_style`, `reroute`, `order`) up to 50
   per op; up to 100 ops per `wb_edit` call (a request may be up to 512 KiB on this local relay only; a shared board's
-  stays at 8 KiB); 40 nodes and 80 edges per `wb_diagram`. A group draws
+  stays at 8 KiB); 200 nodes and 400 edges per `wb_diagram`. A group draws
   nothing: draw tier frames as `frame` shapes.
 - A refused `wb_edit` changes nothing and says `op N (name): reason`. The result lists `added` (new),
   `changed` (edited) and `removed`.
@@ -63,8 +63,9 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
   (`pinned` 0 free, 1 side, 2 side and position); it is derived and ignored on load.
 - `wb_open` always returns the live board's link. `wb_load` of a board the relay still holds returns that
   live link and makes no copy.
-- `wb_export` returns the file's absolute path and size; `inline: true` adds the SVG text; `file: NAME`
-  writes and replaces `exports/NAME.svg`.
+- `wb_export` returns the file's absolute path and size; `inline: true` adds the text; `file: NAME`
+  writes and replaces `exports/NAME.svg`, or with `format: "mermaid"` `exports/NAME.mmd`, which
+  `wb_diagram {mermaid}` draws again ([docs/mermaid.md](docs/mermaid.md)).
 - `wb_render {region?: {x,y,w,h} | ids?, scale?, max_px?, file?}` returns the board as a PNG image the session
   can look at (MCP image content) and a line with the pixel size and path; the file is `exports/NAME.png`.
   Use it after a big edit. `region` is in board units (page x -1..2, y -0.5625..1.125), `ids` zooms to

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.5.21 (A-290 Mermaid as the diagram language)
+
+- `wb_diagram` and `wb_import` take a diagram as `mermaid` text: a flowchart (seven bracket shapes, both forms
+  of link text, dotted and thick links, `A & B`, chains, subgraphs as titled frames) or a sequence diagram
+  (participants, actors, six arrows, notes, activations, `alt` / `opt` / `loop` / `par` as labelled frames).
+  It is drawn as ordinary shapes and attached lines. What is not read is refused by name with its line; style
+  lines are passed over and counted. The list is `docs/mermaid.md`.
+- `wb_export {format: "mermaid"}` and **Save as Mermaid** in the Share panel write the board as Mermaid text.
+  Import, export, import gives the same board, and the same board gives the same bytes. Ids, direction and kind
+  stay with an edited board; ink, free text and loose lines are counted in one comment line. The local relay
+  writes `exports/NAME.mmd`.
+- Changed for Mermaid that was taken before: `A(text)` is a rounded box (it was an ellipse), a subgraph is a
+  frame with its title, and `A>text]`, `<--` alone and a subgraph in a subgraph are refused.
+- Arrow lints leave out the lifelines and messages of a sequence diagram, which cross by design.
+- A highlighter line that runs past both sides of the screen has its glow drawn again when the view moves along it.
+- No protocol change: the kind and the direction are in the ref of the items (ADR 0006).
+
 ## v0.5.20 (A-281 colour and form advice)
 
 - The diagram tool's instructions say how to use colour (one thing per board, said on the board, two to five kinds)

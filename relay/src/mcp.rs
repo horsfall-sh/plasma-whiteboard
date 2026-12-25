@@ -146,8 +146,9 @@ fn tools() -> Value {
         }}
     },{
         "name":"wb_diagram",
-        "description":"Draw a whole diagram in one call (tips: server instructions). nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised); colours?: {meaning: colour} (draws a small key). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (whole board: fault counts and ids, `clean`, `readability`; see wb_read) and `notes` when something asked for could not be done. LIMITS (page, names, text, counts): see wb_read.",
+        "description":"Draw a whole diagram in one call (tips: server instructions). Use Mermaid for a diagram: give mermaid, a flowchart (TD|LR|BT|RL; A[t] A(t) A([t]) A[(t)] A{t} A{{t}} A[/t/]; --> --- -.-> ==> <--> with |t|; A & B; subgraph) or sequenceDiagram (participant, actor, ->> -->> -> -->, Note, activate, alt, opt, loop, par); other lines are refused. Or place boxes yourself: nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised); colours?: {meaning: colour} (draws a small key). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (whole board: fault counts and ids, `clean`, `readability`; see wb_read) and `notes` when something asked for could not be done. LIMITS (page, names, text, counts): see wb_read.",
         "inputSchema":{"type":"object","properties":{
+            "mermaid":{"type":"string","maxLength":64000},
             "align":{"type":"string"},
             "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
             "edges":{"type":"array","maxItems":400,"items":{"type":"object"}},
@@ -156,12 +157,12 @@ fn tools() -> Value {
             "group_frames":{"type":"boolean"},
             "groups":{"type":"object"},
             "colours":{"type":"object"}
-        },"required":["nodes"]}
+        }}
     },{
         "name":"wb_import",
-        "description":"Import a diagram as editable shapes. Give mermaid: a flowchart (graph/flowchart TD|LR; nodes A[t] A(t) A([t]) A[(t)] A{t}; links --> --- -.-> ==> with |label|; subgraph) or the same nodes/edges/direction/origin as wb_diagram. align, group_frames, groups, colours apply to both; label_side is per edge, so not with mermaid. Up to 200 nodes and 400 edges; no pictures. Returns the node names drawn.",
+        "description":"Import a diagram as editable shapes: mermaid text, or nodes and edges, as in wb_diagram (a sequence diagram takes origin only). Max 200 nodes, 400 edges; no pictures. Returns node names.",
         "inputSchema":{"type":"object","properties":{
-            "mermaid":{"type":"string","maxLength":8000},
+            "mermaid":{"type":"string","maxLength":64000},
             "nodes":{"type":"array","maxItems":200,"items":{"type":"object"}},
             "edges":{"type":"array","maxItems":400,"items":{"type":"object"}},
             "direction":{"type":"string"},
@@ -179,9 +180,10 @@ fn tools() -> Value {
         },"required":["ops"]}
     },{
         "name":"wb_export",
-        "description":"Export the board you were let into as one SVG picture (text, no scripts, no links). On the local whiteboard it writes the file and returns its absolute path and size, not the picture; give inline: true to get the SVG text as well, and file: NAME (1 to 40 letters, digits, - or _) to write exports/NAME.svg and replace it each time instead of adding a new numbered file. On a shared board it returns the SVG document.",
+        "description":"Export the board you were let into, format svg (default: one picture, no scripts, no links) or mermaid (text to keep in git; importing it gives the same diagram). On the local whiteboard it writes the file and returns its absolute path and size, not the content; inline: true returns the text too, file: NAME (1 to 40 letters, digits, - or _) writes exports/NAME.svg or .mmd and replaces it each time. On a shared board it returns the text.",
         "inputSchema":{"type":"object","properties":{
-            "inline":{"type":"boolean","description":"also return the SVG text (local whiteboard)"},
+            "format":{"type":"string","enum":["svg","mermaid"]},
+            "inline":{"type":"boolean","description":"also return the text (local whiteboard)"},
             "file":{"type":"string","description":"stable file name, replaced on each export (local whiteboard)"}
         }}
     },{
@@ -279,33 +281,18 @@ pub async fn answer(
                     return Some(text(id, NOPE, true));
                 };
                 let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
-                let mut converted = None;
-                if name == Some("wb_import") {
-                    if let Some(src) = args.get("mermaid") {
-                        let Some(src) = src.as_str() else {
-                            return Some(text(id, "mermaid: give text", true));
-                        };
-                        match crate::import::mermaid_to_args(src) {
-                            Ok(mut v) => {
-                                for k in ["origin", "align", "group_frames", "groups", "colours"] {
-                                    if let Some(o) = args.get(k) {
-                                        v[k] = o.clone();
-                                    }
-                                }
-                                converted = Some(v);
-                            }
-                            Err(why) => return Some(text(id, &why, true)),
-                        }
-                    }
-                }
-                let args = converted.as_ref().unwrap_or(args);
                 let mut nonce = [0u8; 6];
                 if getrandom::fill(&mut nonce).is_err() {
                     return Some(text(id, NOPE, true));
                 }
                 let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-                let nonce = format!("d{nonce}");
-                let laid = match crate::diagram::layout(args, &nonce, room.auto_contrast()) {
+                let auto = room.auto_contrast();
+                let laid = match args.get("mermaid").filter(|m| !m.is_null()) {
+                    Some(Value::String(src)) => crate::import::draw(src, args, &nonce, auto),
+                    Some(_) => Err("mermaid: give text".to_string()),
+                    None => crate::diagram::layout(args, &format!("d{nonce}"), auto),
+                };
+                let laid = match laid {
                     Ok(l) => l,
                     Err(why) => return Some(text(id, &why, true)),
                 };
@@ -359,7 +346,15 @@ pub async fn answer(
                 let Some((room, _)) = session(rooms, secret).await else {
                     return Some(text(id, NOPE, true));
                 };
-                return Some(text(id, &room.agent_export(), false));
+                let format = p
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(|a| a.get("format"));
+                return Some(match format {
+                    None | Some(Value::Null) => text(id, &room.agent_export(), false),
+                    Some(f) if f == "svg" => text(id, &room.agent_export(), false),
+                    Some(f) if f == "mermaid" => text(id, &room.agent_export_mermaid(), false),
+                    _ => text(id, "format: svg or mermaid", true),
+                });
             }
             if name == Some("wb_edit") {
                 let args = p.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
@@ -799,7 +794,7 @@ mod tests {
         let _ = read(Some(secret));
         let nope = rpc(
             "wb_import",
-            json!({"mermaid":"sequenceDiagram\nA->>B: hi"}),
+            json!({"mermaid":"classDiagram\nA <|-- B"}),
             Some(secret),
         );
         assert_eq!(nope["result"]["isError"], true);
@@ -1146,6 +1141,71 @@ mod tests {
         assert!(svg.matches("<rect").count() + svg.matches("<path").count() >= 3);
     }
 
+    /// ADR 0006: the example files through a real board, by either tool: drawn, exported, drawn
+    /// again on an empty board, and the second export is the first byte for byte. A board that
+    /// was changed since keeps its direction, its ids and its frames.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mermaid_text_comes_back_from_a_real_board() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        for (k, src) in [
+            include_str!("../../docs/examples/services.mmd"),
+            include_str!("../../docs/examples/key-flow.mmd"),
+            include_str!("../../docs/examples/sign-in.mmd"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut out: Vec<String> = vec![src.to_string()];
+            for tool in ["wb_diagram", "wb_import"] {
+                let tag = format!("mmd-{k}-{tool}");
+                let (rooms, db, _room, _code, path) = board_with_agent(&tag, secret).await;
+                let rpc = |name: &str, args: Value| {
+                    let b = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                        "params":{"name":name,"arguments":args}});
+                    let s = Some(secret);
+                    let v = ans(b.to_string().as_bytes(), s, "127.0.0.1", &rooms, &db, 9).unwrap();
+                    let said = v["result"]["content"][0]["text"].as_str().unwrap();
+                    (said.to_string(), v["result"]["isError"] == true)
+                };
+                let (said, bad) = rpc(tool, json!({"mermaid": out.last()}));
+                assert!(!bad, "{tag}: {said}");
+                let (text, bad) = rpc("wb_export", json!({"format":"mermaid"}));
+                assert!(!bad && !text.contains("Left out"), "{tag}: {text}");
+                if k == 0 {
+                    let (said, bad) = rpc(
+                        "wb_edit",
+                        json!({"ops":[{"op":"move","id":"cart","dx":0.0,"dy":0.01},
+                            {"op":"add_shape","name":"extra","text":"New","x":-0.9,"y":-0.5}]}),
+                    );
+                    assert!(!bad, "{said}");
+                    let (after, _) = rpc("wb_export", json!({"format":"mermaid"}));
+                    assert!(after.starts_with("flowchart LR\n"), "{after}");
+                    let lines = |t: &str| {
+                        // the new shape may land inside a frame: then it is only further in
+                        let mut v: Vec<String> = t.lines().map(|l| l.trim().into()).collect();
+                        v.sort_unstable();
+                        v
+                    };
+                    assert_eq!(lines(&after), lines(&format!("{text}  extra[\"New\"]\n")));
+                }
+                out.push(text);
+                for (tool, args) in [
+                    ("wb_export", json!({"format":"png"})),
+                    ("wb_diagram", json!({"mermaid":7})),
+                    (
+                        "wb_diagram",
+                        json!({"mermaid":"flowchart TD\nA","nodes":[]}),
+                    ),
+                    ("wb_diagram", json!({"mermaid":"gantt\ntitle x"})),
+                ] {
+                    assert!(rpc(tool, args.clone()).1, "{tool} {args}");
+                }
+                let _ = std::fs::remove_file(path);
+            }
+            assert_eq!(out[1], out[2]);
+        }
+    }
+
     /// The log check (A-248 step 12): the agent code writes no log line at all, and no line the
     /// relay does write names a secret, handle, code or label.
     #[test]
@@ -1156,6 +1216,7 @@ mod tests {
             ("edit.rs", include_str!("edit.rs")),
             ("diagram.rs", include_str!("diagram.rs")),
             ("import.rs", include_str!("import.rs")),
+            ("seq.rs", include_str!("seq.rs")),
         ] {
             // The test module's own text is after the first `#[cfg(test)]`.
             let code = src.split("#[cfg(test)]").next().unwrap();

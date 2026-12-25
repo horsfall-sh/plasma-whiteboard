@@ -336,6 +336,26 @@ fn closest(e: &Event, sel: &str) -> Option<Element> {
     e.target()?.dyn_into::<Element>().ok()?.closest(sel).ok()?
 }
 
+/// Offer `text` as a file to keep.
+fn download(name: &str, mime: &str, text: &str) {
+    let parts = Array::of1(&JsValue::from_str(text));
+    let bag = BlobPropertyBag::new();
+    bag.set_type(mime);
+    let Ok(blob) = Blob::new_with_str_sequence_and_options(&parts, &bag) else {
+        return;
+    };
+    let Ok(url) = Url::create_object_url_with_blob(&blob) else {
+        return;
+    };
+    let a = el("a", None, None);
+    if let Some(a) = a.dyn_ref::<HtmlAnchorElement>() {
+        a.set_href(&url);
+        a.set_download(name);
+        a.click();
+    }
+    let _ = Url::revoke_object_url(&url);
+}
+
 fn ctx2d(c: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d> {
     c.get_context("2d").ok()??.dyn_into().ok()
 }
@@ -446,6 +466,9 @@ struct Glow {
     at: [f64; 4],
     /// Canvas pixels to a screen pixel.
     s: f64,
+    /// The view its line was drawn in: left, top, screen pixels to a board unit. A line that runs
+    /// past both sides of the screen keeps its box when the view moves along it.
+    view: [f64; 3],
     el: HtmlElement,
 }
 
@@ -531,6 +554,7 @@ fn build_glow(
         c,
         at,
         s,
+        view: [corner.0, corner.1, k],
         el,
     })
 }
@@ -1519,7 +1543,8 @@ impl Page {
             let c = self.layer_c(p.l).unwrap_or_else(|| PING_COLOR.into());
             let t0 = p.t0.get();
             let kept = old.iter().position(|g| {
-                Rc::ptr_eq(&g.of, p) && g.t0 == t0 && g.at == at && g.s == s && g.c == c
+                let same = g.at == at && g.s == s && g.view == [v.x, v.y, k] && g.c == c;
+                Rc::ptr_eq(&g.of, p) && g.t0 == t0 && same
             });
             if let Some(i) = kept {
                 self.glows.push(old.swap_remove(i));
@@ -1763,32 +1788,25 @@ impl Page {
     }
 
     /// "Save as SVG" (A-250): the visible board as one file, built here and offered as a download.
-    fn save_svg(&mut self) {
-        let hidden = &self.hidden;
-        let items: Vec<Item> = self
-            .board
+    fn save_svg(&self) {
+        let svg = crate::svg::export(&self.shown(), Some("#ffffff"));
+        download("whiteboard.svg", "image/svg+xml", &svg);
+    }
+
+    /// "Save as Mermaid" (ADR 0006): the same for the board as a Mermaid diagram.
+    fn save_mermaid(&self) {
+        let text = crate::mermaid::export(&self.shown());
+        download("whiteboard.mmd", "text/plain;charset=utf-8", &text);
+    }
+
+    /// The items of the layers that are not hidden here.
+    fn shown(&self) -> Vec<Item> {
+        self.board
             .strokes
             .iter()
-            .filter(|s| !s.l.is_some_and(|l| hidden.contains(&l)))
+            .filter(|s| !s.l.is_some_and(|l| self.hidden.contains(&l)))
             .cloned()
-            .collect();
-        let svg = crate::svg::export(&items, Some("#ffffff"));
-        let parts = Array::of1(&JsValue::from_str(&svg));
-        let bag = BlobPropertyBag::new();
-        bag.set_type("image/svg+xml");
-        let Ok(blob) = Blob::new_with_str_sequence_and_options(&parts, &bag) else {
-            return;
-        };
-        let Ok(url) = Url::create_object_url_with_blob(&blob) else {
-            return;
-        };
-        let a = el("a", None, None);
-        if let Some(a) = a.dyn_ref::<HtmlAnchorElement>() {
-            a.set_href(&url);
-            a.set_download("whiteboard.svg");
-            a.click();
-        }
-        let _ = Url::revoke_object_url(&url);
+            .collect()
     }
 
     // ---- toasts and messages ----
@@ -4843,6 +4861,10 @@ fn wire(page: &Page) {
         });
     });
     listen_id("sharePanel", "click", |e| {
+        if closest(&e, "#saveMmdBtn").is_some() {
+            with(|a| a.page.save_mermaid());
+            return;
+        }
         let Some(b) = closest(&e, "button[data-copy]") else {
             return;
         };

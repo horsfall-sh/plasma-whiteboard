@@ -363,7 +363,7 @@ fn rerouted(before: &[Value], after: &[Value]) -> usize {
 pub fn side_moves(items: &[Value], names: &[String]) -> Vec<Value> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !crate::lint::drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let scene = Scene::build(its.iter(), |_| false);
@@ -470,7 +470,7 @@ fn boxes_of<'a>(its: &'a [Item], names: &HashMap<String, String>) -> Vec<Bx<'a>>
 pub(crate) fn contrast_faults(items: &[Value]) -> Vec<Value> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !crate::lint::drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let names = names_of(&its);
@@ -483,7 +483,7 @@ pub(crate) fn contrast_faults(items: &[Value]) -> Vec<Value> {
 pub fn readability(items: &[Value]) -> Vec<Value> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !crate::lint::drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let scene = Scene::build(its.iter(), |_| false);
@@ -1453,7 +1453,7 @@ fn flow_backward(boxes: &[Bx], lines: &[Arrow], out: &mut Vec<Value>) {
 pub(crate) fn flow_forward_of(items: &[Value]) -> Option<(usize, usize, usize)> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !crate::lint::drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let scene = Scene::build(its.iter(), |_| false);

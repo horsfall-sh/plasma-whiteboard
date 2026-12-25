@@ -1560,6 +1560,27 @@ fn colours_draw_a_key_off_the_diagram() {
 }
 
 #[test]
+fn a_wide_key_at_the_page_edge_moves_left() {
+    // one box at the far right: a long meaning would run past the page from the box's left edge
+    let args = json!({"nodes":[{"name":"a","x":1.7,"y":0.0,"w":0.2}],
+        "colours":{"a meaning that is forty characters long!":"light-safe-sky"}});
+    let laid = diagram::layout(&args, "k", true).unwrap();
+    let key = chips(&laid.frames);
+    assert_eq!(key.len(), 1);
+    assert!(key[0]["pts"][3].as_f64().unwrap() <= crate::edit::PAGE_X.1 + 1e-9);
+    crate::edit::check_bounds(&laid.frames).unwrap();
+}
+
+#[test]
+fn mermaid_takes_the_key_in_either_spelling() {
+    for word in ["colours", "colors"] {
+        let given = json!({word:{"a store":"light-safe-sky"}});
+        let laid = crate::import::draw("graph TD\nA --> B", &given, "0", true).unwrap();
+        assert_eq!(chips(&laid.frames).len(), 1, "{word}");
+    }
+}
+
+#[test]
 fn two_fills_and_no_words_are_advised_about() {
     assert!(unexplained(&coloured(2, None).frames));
     assert!(!unexplained(&coloured(1, None).frames));

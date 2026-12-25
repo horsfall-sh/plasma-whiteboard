@@ -1,0 +1,45 @@
+%% The services of a small web shop and how they talk. Every name in it is made up.
+flowchart LR
+  subgraph edge["Edge"]
+    web["Web shop"]
+    app["Phone app"]
+    gate(["Gateway"])
+  end
+  subgraph core["Core services"]
+    cart("Cart")
+    orders("Orders")
+    prices("Prices")
+    stock("Stock")
+  end
+  subgraph back["Back office"]
+    search("Search")
+    billing("Billing")
+    mail("Mail sender")
+    reports["Reports<br/>(nightly)"]
+  end
+  subgraph data["Data"]
+    cache[("Cache")]
+    main-db[("Main store")]
+    events{{"Event queue"}}
+    files[("Files")]
+  end
+
+  web & app -->|"HTTPS"| gate
+  gate -->|"read, change"| cart
+  gate -->|"place order"| orders
+  gate -->|"find"| search
+  cart -->|"ask price"| prices
+  cart <-->|"keep 1 h"| cache
+  orders -->|"reserve"| stock
+  orders ==>|"take payment"| billing
+  orders -->|"order placed"| events
+  orders -->|"save"| main-db
+  prices -->|"read"| main-db
+  stock -->|"save"| main-db
+  billing -->|"invoice"| files
+  billing -. "paid" .-> events
+  search -->|"look up"| cache
+  events -. "order placed" .-> mail
+  events -. "all events" .-> reports
+  files -->|"attach"| mail
+  files -->|"sums"| reports

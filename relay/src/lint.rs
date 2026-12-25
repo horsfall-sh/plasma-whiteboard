@@ -80,6 +80,12 @@ pub fn label_boxes(items: &[Value]) -> std::collections::HashMap<String, [f64; 4
         .collect()
 }
 
+/// The lines the arrow lints leave out, for they are not the arrows of a graph: the strands of a
+/// ribbon and what a sequence diagram is drawn with (its messages, lifelines and activations).
+pub(crate) fn drawn_apart(v: &Value) -> bool {
+    crate::ribbon::is_ribbon_line(v) || crate::seq::is_seq_part(v)
+}
+
 /// The faults in `items` (stored item JSON), at most `max`, every kind.
 pub fn lint(items: &[Value], max: usize) -> Vec<Value> {
     lint_with(items, max, true)
@@ -92,7 +98,7 @@ pub(crate) type TitleRun = ([f64; 4], (f64, f64), (f64, f64));
 pub(crate) fn title_run(items: &[Value], id: &str) -> Option<TitleRun> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let scene = Scene::build(its.iter(), |_| false);
@@ -464,7 +470,7 @@ fn wider_than_shape(it: &Item, p: &wb_page::label::Placed) -> bool {
 pub fn lint_with(items: &[Value], max: usize, page_lines: bool) -> Vec<Value> {
     let its: Vec<Item> = items
         .iter()
-        .filter(|v| !crate::ribbon::is_ribbon_line(v))
+        .filter(|v| !drawn_apart(v))
         .filter_map(Item::from_value)
         .collect();
     let scene = Scene::build(its.iter(), |_| false);

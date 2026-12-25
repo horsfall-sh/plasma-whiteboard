@@ -1,0 +1,37 @@
+%% A sign-in with a second step. Every name in it is made up.
+sequenceDiagram
+  actor user as Person
+  participant page as Web page
+  participant gate as Gateway
+  participant auth as Sign-in service
+  participant codes as Code sender
+  participant store as Session store
+
+  user->>page: open the page
+  page->>gate: GET /start
+  gate->>store: is there a session?
+  store-->>gate: none
+  gate-->>page: show the sign-in form
+  user->>page: name and password
+  page->>+gate: POST /sign-in
+  gate->>+auth: check the password
+  Note over auth: compares hashes,<br/>never the password
+  alt password is right
+    auth->>codes: send a code
+    codes-->>user: code by message
+    auth-->>gate: ask for the code
+    loop up to 3 times
+      user->>page: type the code
+      page->>gate: POST /code
+      gate->>auth: check the code
+    end
+    auth->>auth: sign a token
+    auth-->>gate: token
+    gate->>store: keep the session
+    store-->>gate: kept
+  else password is wrong
+    auth-->>gate: refused
+  end
+  deactivate auth
+  gate-->>-page: welcome, or try again
+  Note right of store: a session ends<br/>after 8 hours
