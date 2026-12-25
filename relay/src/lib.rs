@@ -139,7 +139,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release: `--version` prints it and the about panel in `web/index.html` shows it (a test
 /// keeps the two equal).
-pub const RELEASE: &str = "0.5.23";
+pub const RELEASE: &str = "0.5.24";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [

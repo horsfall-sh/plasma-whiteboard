@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.24 (A-278: moving and zooming)
 
 - The board stays drawn while you move or zoom it: what comes into view appears as you go, not only after you
   stop. The finished picture is the same as before.
