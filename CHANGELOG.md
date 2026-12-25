@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (A-290 small fixes)
+## v0.5.22 (A-290 small fixes)
 
 - The hosted `/mcp` now sends instructions at `initialize`: the same advice on readable diagrams as the local
   bridge, from one source (`relay/src/instructions.rs`), with its own first lines on how to get in.
