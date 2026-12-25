@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The board stays drawn while you move or zoom it: what comes into view appears as you go, not only after you
+  stop. The finished picture is the same as before.
+- For contributors: `scripts/scrub-check.sh` takes a commit range (`scrub-check.sh origin/main..HEAD`), and fails
+  when it read no line or finds no private patterns. A commit through the hook now needs the patterns file.
+
 ## v0.5.23 (A-304: large boards whole)
 
 - A board with more than 500 items now exports, renders and reads in full. Before, all of those stopped at
