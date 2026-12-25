@@ -14,7 +14,8 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ---- the made-up board
 const items = [];
-const item = (id, pts, sh) => items.push({ id, l: 1, c: '#111111', w: 0.004, pts, sh });   // w: board units, the page's own pen
+// a stored point is x, y, pressure; w is in board units, the page's own pen
+const item = (id, [x0, y0, x1, y1], sh) => items.push({ id, l: 1, c: '#111111', w: 0.004, pts: [x0, y0, 0.5, x1, y1, 0.5], sh });
 const boxes = [];
 const box = (kind, x, y, w, h, extra = {}) => {
   const n = `n${boxes.length}`;
