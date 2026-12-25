@@ -137,9 +137,9 @@ fn version(assets: &[Asset]) -> String {
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
 connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// The release the about panel in `web/index.html` shows; a test keeps the two equal.
-#[cfg(test)]
-const RELEASE: &str = "0.5.22";
+/// The release: `--version` prints it and the about panel in `web/index.html` shows it (a test
+/// keeps the two equal).
+pub const RELEASE: &str = "0.5.22";
 
 fn assets() -> Vec<Asset> {
     let raw: [(&str, &str, &str, &[u8]); 7] = [

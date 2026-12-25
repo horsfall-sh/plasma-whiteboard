@@ -30,7 +30,7 @@ async fn main() -> std::io::Result<()> {
             return wb_relay::bridge::serve_local(&dir).await;
         }
         Some("--version") => {
-            println!("wb-relay {}", env!("CARGO_PKG_VERSION"));
+            println!("wb-relay {}", wb_relay::RELEASE);
             return Ok(());
         }
         Some(other) => {
