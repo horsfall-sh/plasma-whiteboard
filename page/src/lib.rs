@@ -32,6 +32,7 @@ pub mod render;
 pub mod route;
 pub mod shape;
 pub mod svg;
+pub mod unsent;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

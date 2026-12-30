@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.25 (A-301: nothing drawn is lost without a word)
+
+- Strokes and imports that have not reached the server yet are kept in the browser, and sent again after you
+  close the tab or reload.
+- A stroke you undid stays undone, even if the browser sends it again.
+- If a board cannot be saved to its file, the agent is told. A save no longer writes over a file that could
+  not be read, or one it could not first keep a copy of.
+- If a clear, undo, save or layer restore is refused, the person who asked is told.
+- Agent edits: two `order` steps in one call both take effect, an arrow pointed somewhere new on a crowded board
+  no longer keeps its old route, and when a call asks for a route twice the last one is drawn.
+- The SVG export stacks items as the board does, with handwriting above shapes.
+- `wb_ribbon`: a `weight` given without a `mark` now sizes the bands, and a tall left-to-right chart keeps its
+  title clear.
+- Mermaid export: one activation bar squashed flat no longer drops the ones after it.
+
 ## v0.5.24 (A-278: moving and zooming)
 
 - The board stays drawn while you move or zoom it: what comes into view appears as you go, not only after you

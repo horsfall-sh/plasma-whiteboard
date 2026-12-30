@@ -574,6 +574,8 @@ pub struct Bridge {
     claude_hash: Option<String>,
     /// The hash of the file bytes this bridge last wrote, by board, to tell an outside change.
     written: std::collections::HashMap<String, String>,
+    /// Why a save nobody asked for failed, by board: told with every answer until one works.
+    unsaved: std::collections::BTreeMap<String, String>,
 }
 
 fn ok(id: &Value, result: Value) -> Value {
@@ -625,6 +627,7 @@ impl Bridge {
             read_only: None,
             claude_hash: None,
             written: std::collections::HashMap::new(),
+            unsaved: std::collections::BTreeMap::new(),
         }
     }
 
@@ -764,7 +767,18 @@ impl Bridge {
         identity(&doc, &name)?;
         let mut note = String::new();
         let file = self.dirs.board_file(&name);
-        if let Ok(old) = std::fs::read(&file) {
+        // only a file that is not there may be written without a copy
+        let old = match std::fs::read(&file) {
+            Ok(old) => Some(old),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(format!(
+                    "not saved: {} cannot be read ({e}), so no copy of it can be kept; nothing was overwritten",
+                    file.display()
+                ))
+            }
+        };
+        if let Some(old) = old {
             let theirs: Value = serde_json::from_slice(&old).unwrap_or(Value::Null);
             // a file that names another board, or was written by a newer bridge, is not ours
             if let Some(n) = theirs.pointer("/board/name").and_then(Value::as_str) {
@@ -797,10 +811,17 @@ impl Bridge {
                 } else {
                     "the file as it was before this save"
                 };
-                if !theirs.is_null() {
+                let kept = if theirs.is_null() {
+                    // nothing a snapshot can hold: the bytes go beside the file
+                    let aside = file.with_extension(format!("unreadable-{}", keys::random_key()));
+                    write_private(&aside, &old)
+                } else {
                     let h = self.dirs.history(&name);
-                    let _ = h.take(&theirs, who, what, None, now_secs());
-                }
+                    h.take(&theirs, who, what, None, now_secs()).map(|_| ())
+                };
+                kept.map_err(|e| {
+                    format!("not saved: the file as it is could not be kept first ({e}); nothing was overwritten")
+                })?;
                 let (was, now) = (
                     crate::history::live_items(&theirs),
                     crate::history::live_items(&doc),
@@ -818,6 +839,7 @@ impl Bridge {
             .map(|b| format!("{b:02x}"))
             .collect();
         self.written.insert(name.clone(), hex);
+        self.unsaved.remove(&name);
         self.changed = None;
         self.write_index();
         Ok(format!("{}{note}", file.display()))
@@ -837,9 +859,24 @@ impl Bridge {
         );
     }
 
+    /// A save nobody asked for. A failure is logged and kept for the next answers; a bridge that
+    /// only reads the board has nothing to fail at. `false`: not saved.
+    async fn autosave(&mut self) -> bool {
+        let name = self.open_name().unwrap_or_default().to_string();
+        let Err(e) = self.save().await else {
+            return true;
+        };
+        if self.read_only.is_none() {
+            let why = format!("warning: board {name} was not saved to its file: {e}");
+            eprintln!("{why}");
+            self.unsaved.insert(name, why);
+        }
+        false
+    }
+
     /// Called on a timer: save once a change has been quiet for [`DEBOUNCE`].
     pub async fn tick(&mut self) {
-        if self.changed.is_some_and(|t| t.elapsed() >= DEBOUNCE) && self.save().await.is_err() {
+        if self.changed.is_some_and(|t| t.elapsed() >= DEBOUNCE) && !self.autosave().await {
             // a refused save is tried again after the pause, not every tick
             self.changed = Some(Instant::now());
         }
@@ -848,7 +885,7 @@ impl Bridge {
     /// Called when the session ends.
     pub async fn finish(&mut self) {
         if self.changed.is_some() {
-            let _ = self.save().await;
+            self.autosave().await;
         }
     }
 
@@ -1018,7 +1055,17 @@ impl Bridge {
                 }
                 Some(ok(id, json!({"tools":tools})))
             }
-            "tools/call" => Some(self.call(id, &req).await),
+            "tools/call" => {
+                let mut r = self.call(id, &req).await;
+                if let Some(c) = r["result"]["content"].as_array_mut() {
+                    c.extend(
+                        self.unsaved
+                            .values()
+                            .map(|w| json!({"type":"text","text":w})),
+                    );
+                }
+                Some(r)
+            }
             _ => Some(rpc_err(id, -32601, "method not found")),
         }
     }
@@ -1130,7 +1177,10 @@ impl Bridge {
             Ok(None) => h.same_as(&doc).map(|n| {
                 format!("automatic snapshot skipped: the board before this call is identical to snapshot {n}")
             }),
-            _ => None,
+            Err(e) => Some(format!(
+                "warning: no automatic snapshot of the board before this call could be kept: {e}"
+            )),
+            Ok(Some(_)) => None,
         }
     }
 
@@ -1184,7 +1234,7 @@ impl Bridge {
         }
         let prev = self.cur.clone();
         if prev.is_some() && self.read_only.is_none() {
-            let _ = self.save().await;
+            self.autosave().await;
         }
         self.open(name).await?;
         Ok(Some(prev.unwrap_or(Cur {

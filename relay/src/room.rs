@@ -2552,7 +2552,11 @@ impl Room {
                 }
             }
             In::Crumple {} => {
-                if st.strokes.is_empty() || !heavy.take() {
+                if st.strokes.is_empty() {
+                    return;
+                }
+                if !heavy.take() {
+                    self.only(conn, not_done("cr", TOO_MANY));
                     return;
                 }
                 st.snap = None;
@@ -2590,6 +2594,7 @@ impl Room {
                 };
                 let size = sheet_size(st.shelf[i].strokes.iter().filter(|s| s.state == LIVE));
                 if !heavy.take() || !may_broadcast(&mut st.sheets, budget, size) {
+                    self.only(conn, not_done("un", TOO_MANY));
                     return;
                 }
                 st.snap = None;
@@ -2632,6 +2637,7 @@ impl Room {
                 };
                 // A cached preview costs as much to send as a new one.
                 if !heavy.take() {
+                    self.only(conn, not_done("sv", TOO_MANY));
                     return;
                 }
                 if sheet.view.is_none() {
@@ -2645,6 +2651,7 @@ impl Room {
                 }
                 let text = sheet.view.clone().expect("just built");
                 if !budget.send(text.len()) {
+                    self.only(conn, not_done("sv", TOO_MANY));
                     return;
                 }
                 let _ = self.tx.send(Out {
@@ -2675,6 +2682,8 @@ impl Room {
                             .is_some_and(|n| node_taken(&st, n, l, &[]))
                     });
                 if taken {
+                    let why = "Layer not restored: a shape now on the board has one of its names.";
+                    self.only(conn, not_done("lr", why));
                     return;
                 }
                 let size = sheet_size(
@@ -2683,6 +2692,7 @@ impl Room {
                         .filter(|s| s.layer == l && s.state == DELETED),
                 );
                 if !heavy.take() || !may_broadcast(&mut st.sheets, budget, size) {
+                    self.only(conn, not_done("lr", TOO_MANY));
                     return;
                 }
                 st.snap = None;
@@ -3173,6 +3183,14 @@ fn shelf_json(st: &State) -> String {
 fn refusal(id: &str, why: &str) -> String {
     format!(r#"{{"t":"no","id":"{id}","m":"{why}"}}"#)
 }
+
+/// A whole-board request `op` that was not done: about no item, so no `id`.
+fn not_done(op: &str, why: &str) -> String {
+    format!(r#"{{"t":"no","id":"","op":"{op}","m":"{why}"}}"#)
+}
+
+const TOO_MANY: &str =
+    "Not done: too many whole-board actions at once. Try again in a few seconds.";
 
 fn strokes_msg<'a>(head: &str, items: impl Iterator<Item = &'a str>) -> String {
     let mut s = String::from(head);

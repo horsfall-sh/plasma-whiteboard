@@ -45,6 +45,7 @@ use crate::net::{self, Conn, Made, Then, Timer};
 use crate::proto::{In, Item, Layer, LayerInfo, Out, ShelfEntry};
 use crate::render::{self, Bounds, Redraw, Step, BUDGET_MS, MOVE_BUDGET_MS};
 use crate::shape::{BoxKind, Dash, Heads, Scene, Shape, Style};
+use crate::unsent;
 use crate::view::{Grid, View, V, WW, WX, WY};
 
 /// How long a ping from someone else lights the people button.
@@ -709,6 +710,11 @@ pub struct Page {
     /// Resolves the never-ending lock callback, which lets the lock go.
     lock_release: Option<Function>,
     damaged_shown: bool,
+    /// Where this shared board's unsent strokes are kept; `None` on the private board.
+    unsent_key: Option<String>,
+    /// The kept strokes this tab answers for ([`unsent::keep`]).
+    unsent_held: HashSet<String>,
+    unsent_warned: bool,
 
     ws: Option<WebSocket>,
     /// When the current socket was made, and whether the board has arrived once: until it
@@ -894,6 +900,9 @@ impl Page {
             writer: false,
             lock_release: None,
             damaged_shown: false,
+            unsent_key: None,
+            unsent_held: HashSet::new(),
+            unsent_warned: false,
             ws: None,
             sock_at: 0.0,
             join_done: false,
@@ -2877,6 +2886,60 @@ fn ping_tick() {
 impl net::Host for Page {
     type Paper = Paper;
 
+    fn unsent(&mut self) -> Vec<Item> {
+        let Some(key) = self.unsent_key.clone() else {
+            return Vec::new();
+        };
+        let items = unsent::take(self.ls_get(&key).as_deref(), &mut self.unsent_held);
+        for s in &items {
+            if !self.mine.contains(&s.id) {
+                self.mine.push(s.id.clone()); // drawn here, so undo takes it
+            }
+        }
+        items
+    }
+
+    fn forget_import(&mut self) {
+        if let Some(key) = self.import_key.take() {
+            self.ls_remove(&key);
+        }
+    }
+
+    fn release_unsent(&mut self) {
+        self.unsent_held.clear();
+    }
+
+    fn keep_unsent(&mut self) -> bool {
+        let Some(key) = self.unsent_key.clone() else {
+            return true;
+        };
+        if self.board.pending.is_empty() && self.unsent_held.is_empty() {
+            return true;
+        }
+        let stored = storage().and_then(|s| s.get_item(&key).ok().flatten());
+        match unsent::keep(
+            stored.as_deref(),
+            &self.board.pending,
+            &mut self.unsent_held,
+        ) {
+            None => self.ls_remove(&key),
+            Some(text) if Some(&text) == stored.as_ref() => {}
+            Some(text) => {
+                let ok = storage().is_some_and(|s| s.set_item(&key, &text).is_ok());
+                if !ok && !(self.online && self.ready) && !self.unsent_warned {
+                    self.unsent_warned = true;
+                    self.show_toast(
+                        "This browser cannot keep unsent strokes: leave the page open until it is connected.",
+                        None,
+                        8000,
+                    );
+                }
+                return ok;
+            }
+        }
+        true
+    }
+
     fn board(&mut self) -> &mut Board {
         &mut self.board
     }
@@ -3370,10 +3433,7 @@ impl App {
         let items = std::mem::take(&mut self.page.import);
         let App { conn, inp, page } = self;
         let ids = inp.add_items(page, items);
-        conn.upload(page, ids);
-        if let Some(key) = page.import_key.take() {
-            page.ls_remove(&key);
-        }
+        conn.upload_import(page, ids);
     }
 
     /// `localSend` for each frame in the outbox.
@@ -3501,6 +3561,10 @@ impl App {
             Ok("127.0.0.1" | "localhost" | "[::1]")
         );
         page.join_log(&format!("page loaded, wasm running at {:.0} ms", now()));
+        let first = page.unsent_key.replace(unsent::storage_key(k)).is_none();
+        if first {
+            keep_unsent_on_a_timer();
+        }
         if let Some(n) = conn.start(page, k) {
             page.open_socket(n);
         }
@@ -4213,6 +4277,26 @@ fn share_now() {
             a.start(edit);
         });
     });
+}
+
+/// Keep the shared board's unsent strokes as the private board is saved: on the timer and when
+/// the page goes. Not while a share uploads (the private board still holds those), and not for a
+/// viewer, whose board has forgotten them.
+fn keep_unsent_on_a_timer() {
+    fn keep() {
+        with(|a| {
+            if a.page.edit && !a.conn.uploading {
+                net::Host::keep_unsent(&mut a.page);
+            }
+        });
+    }
+    let _ = win().set_interval_with_callback_and_timeout_and_arguments_0(
+        Closure::<dyn FnMut()>::new(keep)
+            .into_js_value()
+            .unchecked_ref(),
+        SAVE_MS,
+    );
+    listen(&win(), "pagehide", |_| keep());
 }
 
 /// A-250 (ADR 0004): the file picked under "Import a diagram". It is read and checked whole

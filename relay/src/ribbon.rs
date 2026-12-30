@@ -284,7 +284,9 @@ pub fn build(a: &Value) -> Result<Built, String> {
     }
     let mark = match o.get("mark").and_then(Value::as_str) {
         None => {
-            if rv.len() <= 150 {
+            // only bands are sized by weight: a caller who names one means those
+            let weighed = o.get("weight").is_some_and(|w| !w.is_null());
+            if rv.len() <= 150 && !weighed {
                 "lines"
             } else {
                 "bands"
@@ -557,8 +559,13 @@ pub fn build(a: &Value) -> Result<Built, String> {
         let mut at = vec![(0.0, 0.0, 0.0, 0.0); nb[s]];
         let mut cur = if down {
             0.5 - lens[s] / 2.0
-        } else {
+        } else if title.is_none() {
             0.28125 - lens[s] / 2.0
+        } else {
+            // a tall stage moves down to leave the title and header room, as far as the page
+            // below (and a footer there) allows
+            let low = if footer.is_some() { 1.06 } else { 1.12 };
+            (0.28125 - lens[s] / 2.0).max((low - lens[s]).min(-0.47))
         };
         for b in by_pos {
             let al = alongs[s][b];
@@ -712,8 +719,15 @@ pub fn build(a: &Value) -> Result<Built, String> {
         );
     }
     if let Some(t) = &title {
+        let ytop = rect.iter().flatten().map(|r| r.1).fold(f64::MAX, f64::min);
+        // above the headers, which in a right flow sit on top of their own boxes
+        let ty = if down {
+            -0.5
+        } else {
+            (ytop - 0.09).min(-0.5).max(crate::edit::PAGE_Y.0)
+        };
         ops.push(
-            json!({"op":"add_text","x":r4(0.5 - chart_len / 2.0),"y":-0.5,"text":t,
+            json!({"op":"add_text","x":r4(0.5 - chart_len / 2.0),"y":r4(ty),"text":t,
             "group":group,"font_size":0.025,"bold":true}),
         );
     }
@@ -990,6 +1004,46 @@ mod tests {
         assert_eq!(b.out["totals"][0]["total"], b.out["totals"][1]["total"]);
         let e = build(&call(5, json!({"mark":"bands","weight":"a"}))).unwrap_err();
         assert!(e.contains("number"), "{e}");
+    }
+
+    #[test]
+    fn a_weight_given_without_a_mark_sizes_the_flows() {
+        let b = build(&call(10, json!({"weight":"w"}))).unwrap();
+        // the rows weigh 1..7 and then 1, 2, 3: not ten rows of one
+        assert_eq!(b.out["totals"][0]["total"], 34.0);
+    }
+
+    #[test]
+    fn the_title_of_a_tall_right_flow_is_clear_of_its_headers_and_boxes() {
+        let rows: Vec<Value> = (0..12)
+            .map(|i| json!({"a":format!("v{i}"),"b":"all"}))
+            .collect();
+        let b = build(
+            &json!({"name":"tall","title":"A finding","direction":"right",
+            "stages":[{"key":"a"},{"key":"b"}],"rows":rows}),
+        )
+        .unwrap();
+        let y = |o: &Value| o["y"].as_f64().unwrap();
+        let title = b.ops.iter().find(|o| o["text"] == "A finding").unwrap();
+        let top = b
+            .ops
+            .iter()
+            .filter(|o| o["op"] == "add_shape")
+            .map(y)
+            .fold(f64::MAX, f64::min);
+        let head = b
+            .ops
+            .iter()
+            .filter(|o| o["op"] == "add_text" && o["text"] != "A finding")
+            .map(y)
+            .fold(f64::MAX, f64::min);
+        // a line of text is about 1.2 of its size tall
+        assert!(
+            y(title) + 0.03 <= head && head + 0.016 <= top,
+            "{} {head} {top}",
+            y(title)
+        );
+        assert!(y(title) >= crate::edit::PAGE_Y.0, "{}", y(title));
     }
 
     #[test]

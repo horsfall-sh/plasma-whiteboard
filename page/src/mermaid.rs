@@ -534,6 +534,11 @@ fn sequence(boxes: &[Bx], lines: &[Ln], left: &mut Left) -> String {
                 _ => left[SHAPE] += 1,
             }
         } else if b.is_bar() {
+            // one squashed flat would end before it begins, and hold its participant for good
+            if b.bb[3] <= b.bb[1] {
+                left[SHAPE] += 1;
+                continue;
+            }
             let p = part.get(&i).copied().unwrap_or(0);
             steps.push((b.bb[1], 4, p, Step::On(p, i)));
             steps.push((b.bb[3], 1, p, Step::Off(p, i)));
@@ -936,6 +941,21 @@ mod tests {
              else too big\n    api-->>me: no#59; sorry\n    deactivate api\n  end\n  \
              Note over me,api: both\n"
         );
+    }
+
+    #[test]
+    fn a_bar_squashed_flat_does_not_drop_the_bars_after_it() {
+        let id = |k: &str| format!("msq0123456789ab{k}");
+        let v = seq(vec![
+            bx(&id("44"), "act_1", "rect", [0.59, 0.2, 0.61, 0.2], ""),
+            bx(&id("45"), "act_2", "rect", [0.59, 0.3, 0.61, 0.4], ""),
+        ]);
+        let said = export(&items(v));
+        assert!(
+            said.contains("\n  activate api\n  deactivate api\n"),
+            "{said}"
+        );
+        assert_eq!(said.matches("deactivate api").count(), 1, "{said}");
     }
 
     #[test]

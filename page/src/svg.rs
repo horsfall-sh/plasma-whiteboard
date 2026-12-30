@@ -7,9 +7,10 @@
 //! `foreignObject` and no external `href`.
 
 use crate::geom::Op;
+use crate::model::by_q;
 use crate::proto::Item;
 use crate::render::{draw_full, Bounds, Surface};
-use crate::shape::{is_colour, Align, BoxKind, Scene, Shape};
+use crate::shape::{is_colour, Align, Scene};
 use crate::view::View;
 use std::fmt::Write;
 
@@ -426,24 +427,11 @@ fn write(items: &[Item], bg: Option<&str>, scene: Scene) -> String {
     view.bw = BW;
     let mut ctx = SvgSurface::default();
     let mut bounds = Bounds::default();
-    // frames sit behind what they hold, whenever they were drawn
-    let frame = |it: &Item| {
-        matches!(
-            it.sh,
-            Some(Shape::Box {
-                kind: BoxKind::Frame,
-                ..
-            })
-        )
-    };
-    for it in items
-        .iter()
-        .filter(|i| frame(i))
-        .chain(items.iter().filter(|i| !frame(i)))
-    {
-        if it.eraser().is_some() {
-            continue;
-        }
+    // the stack as the page shows it: board order (an edited item at its `z`, frames behind what
+    // they hold), and handwriting on its own canvas above the shapes and text
+    let mut stack: Vec<&Item> = items.iter().filter(|i| i.eraser().is_none()).collect();
+    stack.sort_by(|a, b| a.is_ink().cmp(&b.is_ink()).then_with(|| by_q(a, b)));
+    for it in stack {
         draw_full(&mut ctx, it, &view, None, &mut bounds, &scene);
     }
     ctx.finish(bg)
@@ -515,6 +503,26 @@ mod tests {
 
     /// A server's bounded export is the page's own up to the bound; an arrow after it is
     /// drawn, but goes round nothing.
+    #[test]
+    fn the_export_stacks_items_as_the_board_does() {
+        let item = |id: &str, colour: &str, q: f64| {
+            let mut v = bx(id, id, "rect", 0.1, 0.1, 0.3, 0.3);
+            v["c"] = json!(colour);
+            v["q"] = json!(q);
+            v
+        };
+        // stored order is not stack order: the edited copy `low` keeps its old place (`z`), and
+        // handwriting lies above the shapes
+        let mut pen = item("pen", "#aa0000", 1.0);
+        pen.as_object_mut().expect("an object").remove("sh");
+        let mut low = item("low", "#0000cc", 4.0);
+        low["sh"]["z"] = json!(2.0);
+        let svg = export(&items(vec![pen, item("top", "#00bb00", 3.0), low]), None);
+        let at = |c: &str| svg.find(c).unwrap_or_else(|| panic!("{c}: {svg}"));
+        assert!(at("#0000cc") < at("#00bb00"), "{svg}");
+        assert!(at("#00bb00") < at("#aa0000"), "{svg}");
+    }
+
     #[test]
     fn a_bounded_export_is_the_same_up_to_the_bound() {
         let mut arrow = line("4", "a", "b", None);

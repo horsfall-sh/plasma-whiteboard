@@ -111,6 +111,17 @@ pub trait Host {
     /// `LOCAL_KEY` as it is (council pass 3, P3-A). The page stays put to show why.
     fn share_refused(&mut self);
 
+    /// The strokes this browser kept for this board because the relay had not confirmed them
+    /// ([`crate::unsent::take`]).
+    fn unsent(&mut self) -> Vec<Item>;
+    /// Keep what is pending now ([`crate::unsent::keep`]). `false`: the browser would not.
+    fn keep_unsent(&mut self) -> bool;
+    /// This tab no longer answers for the kept strokes: it forgot them, and
+    /// [`Host::unsent`] gives them out again.
+    fn release_unsent(&mut self);
+    /// Remove the copy of the imported file this board was made from.
+    fn forget_import(&mut self);
+
     /// The share is done with the private board (its last write is made, or it is lost):
     /// let another tab take the writer's lock now and not before (council G5).
     fn writer_done(&mut self);
@@ -378,12 +389,18 @@ impl Conn {
                 h.board().confirm(&id, q, self.uploading);
                 self.upload_check(h);
             }
+            // a request about no item: the relay's words say what was not done
+            In::No {
+                m: Some(m),
+                op: Some(_),
+                ..
+            } => h.toast(&m, None, 4000),
             // no id: a ping was refused; it was never on the board
-            In::No { id, m } if id.is_empty() => {
+            In::No { id, m, .. } if id.is_empty() => {
                 let text = m.map_or("Ping not shown".into(), |m| format!("Ping not shown: {m}"));
                 h.toast(&text, None, 4000);
             }
-            In::No { id, m } => {
+            In::No { id, m, .. } => {
                 if self.uploading {
                     if let Some(i) = h.board().pending.get(&id) {
                         self.kept.push(i.clone());
@@ -560,6 +577,23 @@ impl Conn {
             );
             return;
         }
+        if me.is_none() {
+            let n = h.board().pending.len();
+            h.keep_unsent(); // before `ready(None)` forgets them
+            h.release_unsent(); // the next editing seat takes them up from the store
+            if n > 0 {
+                let s = if n == 1 { "stroke is" } else { "strokes are" };
+                h.toast(
+                    &format!(
+                        "You can only view this board now: {n} unsent {s} kept in this browser."
+                    ),
+                    None,
+                    8000,
+                );
+            }
+        } else {
+            self.put_back(h);
+        }
         let r = h.board().ready(me);
         if me.is_none() {
             return;
@@ -578,6 +612,27 @@ impl Conn {
         self.todo = r.todo;
         self.bite(h, self.sock);
         self.upload_check(h); // a share of an empty board is done at once
+    }
+
+    /// What an earlier tab of this board could not send goes back among the pending items, so
+    /// [`Board::ready`] seats it and sends it. One the relay already has is left alone.
+    fn put_back(&mut self, h: &mut impl Host) {
+        let mut n = 0;
+        for s in h.unsent() {
+            let b = h.board();
+            if !b.has(&s.id) && !b.pending.contains_key(&s.id) {
+                b.pending.insert(s.id.clone(), s);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            let s = if n == 1 {
+                "stroke that had not reached the board is"
+            } else {
+                "strokes that had not reached the board are"
+            };
+            h.toast(&format!("{n} {s} being sent now."), None, 6000);
+        }
     }
 
     /// The one place a share finishes: every item of the board that was private has been
@@ -618,6 +673,21 @@ impl Conn {
         self.todo.extend(ids);
         if idle {
             self.bite(h, self.sock);
+        }
+    }
+
+    /// Upload the items of an imported file. From here they are pending items, so they are kept
+    /// with the unsent strokes and the copy of the file goes (first, to give them its room). A
+    /// reload takes up what is left without drawing the file twice.
+    pub fn upload_import(&mut self, h: &mut impl Host, ids: Vec<String>) {
+        self.upload(h, ids);
+        h.forget_import();
+        if !h.keep_unsent() {
+            h.toast(
+                "The import is still going up: leave this page open until it is done.",
+                None,
+                8000,
+            );
         }
     }
 
@@ -894,6 +964,11 @@ mod tests {
     #[derive(Default)]
     struct Rec {
         b: Board,
+        /// What the browser kept for this board, and the ids this tab answers for.
+        stored: Option<String>,
+        held: HashSet<String>,
+        /// The browser will not keep anything more.
+        keep_fails: bool,
         log: Vec<String>,
         sent: Vec<String>,
         pings: bool,
@@ -909,6 +984,27 @@ mod tests {
         type Paper = &'static str;
         fn board(&mut self) -> &mut Board {
             &mut self.b
+        }
+        fn unsent(&mut self) -> Vec<Item> {
+            crate::unsent::take(self.stored.as_deref(), &mut self.held)
+        }
+        fn keep_unsent(&mut self) -> bool {
+            if self.b.pending.is_empty() && self.held.is_empty() {
+                return true;
+            }
+            let ids: Vec<&str> = self.b.pending.keys().map(String::as_str).collect();
+            self.log.push(format!("keep_unsent {}", ids.join(",")));
+            let text = crate::unsent::keep(self.stored.as_deref(), &self.b.pending, &mut self.held);
+            if !self.keep_fails {
+                self.stored = text;
+            }
+            !self.keep_fails
+        }
+        fn release_unsent(&mut self) {
+            self.held.clear();
+        }
+        fn forget_import(&mut self) {
+            self.log.push("forget_import".into());
         }
         fn send(&mut self, o: Out) {
             self.sent.push(o.frame());
@@ -1405,6 +1501,85 @@ mod tests {
         assert!(h.take().is_empty() || c.todo.is_empty());
     }
 
+    /// The store as an earlier tab of this board left it.
+    fn stored(items: &[Item]) -> Option<String> {
+        let pending = items.iter().map(|s| (s.id.clone(), s.clone())).collect();
+        crate::unsent::keep(None, &pending, &mut HashSet::new())
+    }
+
+    /// An item undone with no connection stays undone, though the store still had it when
+    /// `ready` came.
+    #[test]
+    fn an_item_undone_offline_is_not_sent_again_from_the_store() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = online(&mut h, &mut inp, false);
+        h.b.insert(it("u", 2, None));
+        h.b.pending.insert("u".into(), it("u", 2, None));
+        assert!(h.keep_unsent());
+        // the undo, as `Input::undo` makes it offline, before the store is written again
+        h.b.remove("u");
+        h.b.pending.shift_remove("u");
+        h.b.undo_queue.push("u".into());
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
+        let again = h.sent.iter().any(|f| f.starts_with(r#"{"t":"s","#));
+        assert!(!again && !h.b.has("u"), "{:?}", h.sent);
+    }
+
+    /// What a view-only seat forgot is still there for the next editing seat.
+    #[test]
+    fn what_a_view_only_seat_forgot_comes_back_at_the_next_editing_seat() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = Conn::default();
+        c.start(&mut h, "KEY");
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"hello","role":"view"}"#);
+        h.b.insert(it("p", 2, None));
+        h.b.pending.insert("p".into(), it("p", 2, None));
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
+        c.frame(&mut h, &mut inp, 1, HELLO_EDIT);
+        assert!(h.keep_unsent()); // the timer, before `ready` comes
+        h.sent.clear();
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
+        let back = h.sent.iter().any(|f| f.starts_with(r#"{"t":"s","id":"p""#));
+        assert!(back && h.b.has("p"), "{:?}", h.sent);
+    }
+
+    /// A closed tab loses nothing: what this browser kept for the board goes up at `ready`.
+    #[test]
+    fn strokes_this_browser_kept_are_sent_at_ready() {
+        let (mut h, mut inp) = (Rec::default(), Input::default());
+        let mut c = online(&mut h, &mut inp, false);
+        h.b.insert(it("there", 2, Some(1.0)));
+        h.stored = stored(&[it("kept", 2, None), it("there", 2, None)]);
+        c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
+        assert_eq!(h.sent.len(), 1, "only the one the relay does not have");
+        assert!(h.sent[0].starts_with(r#"{"t":"s","id":"kept""#));
+        assert!(h.b.pending.contains_key("kept") && h.b.has("kept"));
+        assert!(h.take().contains(
+            &"toast 1 stroke that had not reached the board is being sent now. None 6000"
+                .to_string()
+        ));
+    }
+
+    /// The imported file's copy goes only when the pending items are kept, and a browser that
+    /// will not keep them says so.
+    #[test]
+    fn an_import_is_kept_until_the_relay_has_it() {
+        for keep_fails in [false, true] {
+            let (mut h, mut inp) = (Rec::default(), Input::default());
+            let mut c = online(&mut h, &mut inp, true);
+            h.keep_fails = keep_fails;
+            h.b.pending.insert("i1".into(), it("i1", 2, None));
+            c.upload_import(&mut h, vec!["i1".into()]);
+            let said = "toast The import is still going up: leave this page open until it is done. None 8000";
+            let mut want = vec!["forget_import", "keep_unsent i1"];
+            if keep_fails {
+                want.push(said);
+            }
+            assert_eq!(h.take(), want);
+            assert_eq!(h.sent.len(), 1);
+        }
+    }
+
     #[test]
     fn a_viewer_forgets_its_pending_items_at_ready() {
         let (mut h, mut inp) = (Rec::default(), Input::default());
@@ -1415,7 +1590,15 @@ mod tests {
         h.take();
         c.frame(&mut h, &mut inp, 1, r#"{"t":"ready"}"#);
         assert!(c.ready && h.b.pending.is_empty() && h.sent.is_empty());
-        assert_eq!(h.take(), ["schedule 30000 Settled(1)"]);
+        // forgotten here, kept in the browser for the next editing seat, and said
+        assert_eq!(
+            h.take(),
+            [
+                "schedule 30000 Settled(1)",
+                "keep_unsent p",
+                "toast You can only view this board now: 1 unsent stroke is kept in this browser. None 8000"
+            ]
+        );
     }
 
     #[test]
@@ -1536,6 +1719,14 @@ mod tests {
         // a refused ping has no id: the page says so and the board stays as it is
         c.frame(&mut h, &mut inp, 1, r#"{"t":"no","id":"","m":"too soon"}"#);
         assert_eq!(h.take(), ["toast Ping not shown: too soon None 4000"]);
+        // a whole-board action the relay did not do is told in the relay's words
+        c.frame(
+            &mut h,
+            &mut inp,
+            1,
+            r#"{"t":"no","id":"","op":"lr","m":"Layer not restored"}"#,
+        );
+        assert_eq!(h.take(), ["toast Layer not restored None 4000"]);
 
         inp.cur = Some(cur("mine"));
         h.b.begin("mine", Some(2), "#111111", 0.004);

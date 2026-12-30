@@ -164,6 +164,8 @@ pub enum In {
     No {
         id: String,
         m: Option<String>,
+        /// The request that was not done, when it was not about an item.
+        op: Option<String>,
     },
     Undo {
         id: String,
@@ -261,6 +263,7 @@ impl In {
             "no" => In::No {
                 id: id(),
                 m: str_of(m, "m").filter(|s| !s.is_empty()),
+                op: str_of(m, "op"),
             },
             "u" => In::Undo { id: id() },
             // Only removals and new items: a batch holds nothing else.
@@ -767,7 +770,8 @@ mod tests {
             In::parse(r#"{"t":"no","id":"a","m":""}"#),
             Some(In::No {
                 id: "a".into(),
-                m: None
+                m: None,
+                op: None
             })
         );
     }

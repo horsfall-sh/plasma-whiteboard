@@ -689,8 +689,10 @@ async fn a_restore_cannot_take_a_node_name_another_layer_holds() {
     b.want("ok").await;
     a.want("e").await;
 
-    // Restoring A's layer would put a second live nA on the board: refused, nothing is sent.
+    // Restoring A's layer would put a second live nA on the board: refused, and A is told.
     a.send(json!({"t": "lr", "l": 1})).await;
+    let no = a.want("no").await;
+    assert_eq!((&no["id"], &no["op"]), (&json!(""), &json!("lr")));
     a.quiet().await;
     b.quiet().await;
 
@@ -1252,14 +1254,16 @@ async fn whole_sheets_sent_to_everyone_are_charged_to_the_board_and_the_address(
         }
     }
     // Bring the sheet back, then crumple it again, until refused. A refused
-    // bring-back is ignored, so the next thing heard is the `ok` for a stroke.
+    // bring-back is answered with `no`, then the stroke's `ok`.
     async fn cycles(c: &mut Client, k: &mut u64, tag: &str) -> u32 {
         let mut n = 0;
         loop {
             c.send(json!({"t": "un", "k": *k})).await;
             c.send(json!({"t": "s", "id": format!("{tag}{n}"), "c": "#112233", "w": 0.004, "pts": [0.1, 0.1, 0.5]})).await;
             let m = c.next().await;
-            if m["t"] == "ok" {
+            if m["t"] == "no" {
+                assert_eq!(m["op"], "un", "{m}");
+                c.expect("ok").await;
                 return n;
             }
             assert_eq!(m["t"], "un", "{m}");
@@ -1548,16 +1552,21 @@ async fn previews_draw_on_the_heavy_budget_even_when_cached() {
     for _ in 0..30 {
         a.send(json!({"t": "sv", "k": 1})).await;
     }
-    let mut got = 0;
+    let (mut got, mut refused) = (0, 0);
     while let Some(m) = a.raw().await {
         if m["t"] == "sv" {
             got += 1;
+        }
+        if m["t"] == "no" {
+            assert_eq!(m["op"], "sv", "{m}");
+            refused += 1;
         }
         if got > 12 {
             break;
         }
     }
     assert!((11..=12).contains(&got), "{got} previews answered");
+    assert_eq!(got + refused, 30, "every request is answered");
     s.stop().await;
 }
 
@@ -2534,6 +2543,117 @@ mod bridge_tests {
 
     fn draw() -> Value {
         json!({"nodes":[{"name":"a","text":"Alpha"},{"name":"b","text":"Beta"}],"edges":[{"from":"a","to":"b"}]})
+    }
+
+    /// Every text of a tool's answer.
+    async fn answer(b: &mut Bridge, name: &str, args: Value) -> String {
+        let r = b
+            .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+            .await
+            .unwrap();
+        r["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A save nobody asked for that fails is told with the next answers, until one works.
+    #[tokio::test]
+    async fn a_failed_save_is_told_with_the_next_answers() {
+        let root = store_dir("savefail");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge-savefail"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b, "wb_create", json!({"name":"plan"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        // a folder stands where the file goes: no save can work
+        let file = root.join("boards/plan.wb.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        b.finish().await; // the autosave of the diagram
+        for _ in 0..2 {
+            let said = answer(&mut b, "wb_read", json!({})).await;
+            assert!(said.contains("was not saved to its file"), "{said}");
+        }
+        std::fs::remove_dir(&file).unwrap();
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        let said = answer(&mut b, "wb_read", json!({})).await;
+        assert!(!said.contains("was not saved"), "{said}");
+        s.stop().await;
+    }
+
+    /// What cannot be kept first is not written over: a file nobody can read is set aside, and a
+    /// copy that fails stops the save.
+    #[tokio::test]
+    async fn a_save_never_writes_over_what_it_could_not_keep() {
+        let root = store_dir("keepfirst");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge-keepfirst"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b, "wb_create", json!({"name":"plan"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        // something else left half a file
+        let file = root.join("boards/plan.wb.json");
+        std::fs::write(&file, "{ half").unwrap();
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        let aside: Vec<String> = std::fs::read_dir(root.join("boards"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("unreadable"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert_eq!(aside, ["{ half"]);
+        // the history cannot be written
+        let _ = std::fs::remove_dir_all(root.join("history"));
+        std::fs::write(root.join("history"), "in the way").unwrap();
+        let theirs = r#"{"strokes":[]}"#;
+        std::fs::write(&file, theirs).unwrap();
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(bad && t.contains("nothing was overwritten"), "{t}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        // other names than the first drawing's: a name the board has is refused
+        let more = json!({"nodes":[{"name":"c","text":"Gamma"}]});
+        let said = answer(&mut b, "wb_diagram", more).await;
+        assert!(said.contains("no automatic snapshot"), "{said}");
+        s.stop().await;
+    }
+
+    /// A board file that is there but cannot be read is not the same as no file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_leaves_a_file_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = store_dir("noread");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("bridge-noread"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let (t, bad) = tool(&mut b, "wb_create", json!({"name":"plan"})).await;
+        assert!(!bad, "{t}");
+        let (t, bad) = tool(&mut b, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let file = root.join("boards/plan.wb.json");
+        let theirs = r#"{"strokes":[]}"#;
+        std::fs::write(&file, theirs).unwrap();
+        let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        assert!(
+            std::fs::read(&file).is_err(),
+            "this test needs a user that file permissions bind"
+        );
+        let (t, bad) = tool(&mut b, "wb_save", json!({})).await;
+        assert!(bad && t.contains("nothing was overwritten"), "{t}");
+        mode(0o600);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        s.stop().await;
     }
 
     #[tokio::test]

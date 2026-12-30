@@ -1366,6 +1366,61 @@ fn an_overfull_frame_has_ops_that_split_it() {
     );
 }
 
+/// The plan of a split of twelve boxes in a frame whose stable reference is `name`. It runs on
+/// its own thread, and the test waits for it only so long.
+fn split_named(name: &str) -> Result<Vec<Value>, String> {
+    let nodes: Vec<Value> = (0..12)
+        .map(|i| {
+            let (col, row) = (i % 6, i / 6);
+            json!({"name":format!("n{i}"),"text":format!("Step {i}"),
+                "x":0.05 + 0.13 * f64::from(col),"y":0.1 + 0.11 * f64::from(row),
+                "w":0.1,"h":0.08,"group":"work"})
+        })
+        .collect();
+    let mut edges: Vec<Value> = [0, 1, 3, 4, 6, 7, 9, 10]
+        .iter()
+        .map(|i| json!({"from":format!("n{i}"),"to":format!("n{}", i + 1)}))
+        .collect();
+    edges.push(json!({"from":"n2","to":"n3"}));
+    let mut items = settle(json!({"nodes":nodes,"edges":edges,"group_frames":true})).unwrap();
+    let frame = items.iter_mut().find(|i| i["sh"]["k"] == "frame").unwrap();
+    frame["id"] = json!(name);
+    frame["sh"]["rf"] = json!(name);
+    let stored: Vec<Item> = items
+        .iter()
+        .map(|v| Item {
+            id: v["id"].as_str().unwrap().into(),
+            json: v.to_string(),
+        })
+        .collect();
+    let ops = json!([{"op":"split_frame","id":name,"by":"arrows"}]);
+    let w = crate::readability::nonce(&items, 'w');
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(plan(&stored, &ops, &w, &Last::default(), true).map(|p| p.frames));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(60))
+        .expect("no plan in time")
+}
+
+#[test]
+fn split_frame_names_its_new_frames() {
+    for long in [39, 40] {
+        let frames = split_named(&"a".repeat(long)).unwrap();
+        let want = format!("{}-2", "a".repeat(38));
+        assert!(
+            frames.iter().any(|f| f["sh"]["n"] == want.as_str()),
+            "{long}: {frames:?}"
+        );
+    }
+}
+
+#[test]
+fn split_frame_checks_the_frame_it_is_given() {
+    let e = split_named("cyl_1").unwrap_err();
+    assert!(e.contains("may not start with cyl_"), "{e}");
+}
+
 /// Item 137: the frame_size fix is an op that applies, and cuts the frame where the fewest
 /// arrows cross.
 #[test]

@@ -864,6 +864,11 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let base = reported(&c.es[f].v).to_string();
+    if base.starts_with("cyl_") {
+        return Err(format!(
+            "frame {base}: the new frames are named after it, and a name may not start with cyl_"
+        ));
+    }
     let title = c.es[f]
         .v
         .pointer("/sh/l")
@@ -881,10 +886,8 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
             fits.push(json!({"op":"fit_frame","id":base,"members":members}));
             continue;
         }
-        while c.name_free(&format!("{base}-{number}")).is_err() {
-            number += 1;
-        }
-        let name = format!("{base}-{number}");
+        let name;
+        (number, name) = numbered_name(c, &base, number)?;
         let at = corner(c, leaf);
         let mut add = json!({"op":"add_shape","name":name,"kind":"frame","x":r(at.0),"y":r(at.1)});
         if !title.is_empty() {
@@ -898,6 +901,22 @@ fn split_frame(c: &mut Ctx, o: &Value) -> Result<(), String> {
         one(c, op)?;
     }
     Ok(())
+}
+
+/// The first free name `base-N` from `from` on, and its `N`. `base` is cut so that the whole
+/// stays within the 40 characters of a name. An item holds at most two names, so a free one is
+/// among that many numbers and one; none means `base` cannot be numbered at all.
+fn numbered_name(c: &Ctx, base: &str, from: usize) -> Result<(usize, String), String> {
+    (from..=from + 2 * c.es.len())
+        .map(|n| {
+            let tail = format!("-{n}");
+            let head: String = base.chars().take(40 - tail.len()).collect();
+            (n, head + &tail)
+        })
+        .find(|(_, name)| c.name_free(name).is_ok())
+        .ok_or(format!(
+            "frame {base}: no free name for a new frame after it"
+        ))
 }
 
 /// Make entry `i`'s wrapped text fit its box. A box that would grow over a neighbour (another
@@ -1938,10 +1957,33 @@ fn reroute_score(items: &[Value]) -> (u64, std::collections::HashMap<String, u64
     (crossings, hug)
 }
 
+/// Whether the call itself changed which shape an end of this arrow is on, a pinned end's place,
+/// or its kind of route: its old route then belongs to an arrow the caller no longer asks for.
+fn asked_anew(e: &E) -> bool {
+    let Some(was) = e
+        .old
+        .as_deref()
+        .and_then(|o| serde_json::from_str::<Value>(o).ok())
+    else {
+        return false;
+    };
+    let differs = |k: String| was.pointer(&k) != e.v.pointer(&k);
+    differs("/sh/rt".into())
+        || ["a", "b"].iter().any(|end| {
+            let pinned = e.v.pointer(&format!("/sh/{end}/p")).is_some();
+            differs(format!("/sh/{end}/n"))
+                || (pinned
+                    && ["s", "t", "p"]
+                        .iter()
+                        .any(|k| differs(format!("/sh/{end}/{k}"))))
+        })
+}
+
 /// A reroute is scored (item 134): an arrow it redrew whose route now runs along an outline it
 /// did not run along before goes back to the route it had, and when the board still has more
 /// crossings than before, every arrow whose shapes did not move in this call goes back. Arrows
-/// whose shapes moved must follow them and are never put back.
+/// whose shapes moved must follow them and are never put back, and neither is one whose end or
+/// route this call changed.
 fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
     if snap.len() != c.es.len() {
         return;
@@ -1974,7 +2016,10 @@ fn keep_reroute_honest(c: &mut Ctx, snap: &[(Value, bool)]) {
                 .is_none_or(|j| !c.es[j].dirty)
         })
     };
-    let back: Vec<usize> = moved.into_iter().filter(|&i| free(c, i)).collect();
+    let back: Vec<usize> = moved
+        .into_iter()
+        .filter(|&i| free(c, i) && !asked_anew(&c.es[i]))
+        .collect();
     if back.is_empty() {
         return;
     }
@@ -2138,7 +2183,12 @@ fn reroute(c: &mut Ctx) {
         }
     }
     // the routes asked for, and every routed line again (anything it keeps off may have moved)
-    let mut todo: Vec<(usize, String)> = std::mem::take(&mut c.routes);
+    let mut todo: Vec<(usize, String)> = Vec::new();
+    for (i, how) in std::mem::take(&mut c.routes) {
+        // asked twice in one call, the later word holds
+        todo.retain(|(j, _)| *j != i);
+        todo.push((i, how));
+    }
     let asked = todo.len();
     for (i, e) in c.es.iter().enumerate() {
         if !e.dead && kind(&e.v) == Some("line") && !todo.iter().any(|(j, _)| *j == i) {
@@ -2413,7 +2463,9 @@ fn rt_write(c: &mut Ctx, i: usize, how: &str, w: Vec<(f64, f64)>) {
 /// stored again after the ones it now sits in front of. Arrows follow their shapes' layer, and
 /// frames stay behind everything whatever the order says.
 fn apply_orders(c: &mut Ctx) {
-    for (sel, to) in std::mem::take(&mut c.orders) {
+    let mut orders = std::mem::take(&mut c.orders);
+    for n in 0..orders.len() {
+        let (sel, to) = orders[n].clone();
         let live: Vec<usize> = (0..c.es.len()).filter(|&i| !c.es[i].dead).collect();
         let picked = |i: &usize| sel.contains(i);
         let mut order = live.clone();
@@ -2445,6 +2497,12 @@ fn apply_orders(c: &mut Ctx) {
         let moved: Vec<E> = order.iter().map(|&i| c.es[i].clone()).collect();
         for (k, e) in moved.into_iter().enumerate() {
             c.es[live[k]] = e;
+        }
+        // the later ops name items by where they were: follow them
+        for i in orders[n + 1..].iter_mut().flat_map(|o| o.0.iter_mut()) {
+            if let Some(k) = order.iter().position(|&was| was == *i) {
+                *i = live[k];
+            }
         }
         // everything from the first change on is stored again, in the new order
         for &i in &live[first..] {
@@ -2887,6 +2945,83 @@ mod tests {
     }
 
     #[test]
+    fn a_repointed_arrow_on_a_crowded_board_is_not_put_back_to_its_old_route() {
+        let line = |id: &str, to: &str, a: (f64, f64), b: (f64, f64)| {
+            json!({"id":id,"c":INK,"w":LINE_W,"pts":[a.0,a.1,0.5,b.0,b.1,0.5],
+                "sh":{"k":"line","h":"end","a":{"n":format!("from_{id}"),"s":1,"t":0.5},
+                    "b":{"n":to,"s":3,"t":0.5}}})
+        };
+        // twelve arrows whose ends are in reverse order cross each other 66 times
+        let crowd: Vec<Value> = (0..12)
+            .map(|i| {
+                let (from, to) = (0.1 + 0.02 * i as f64, 0.32 - 0.02 * i as f64);
+                line(&format!("l{i}"), "crowd", (0.3, from), (0.6, to))
+            })
+            .collect();
+        // the repointed arrow before the reroute runs clear of them, after it through them
+        let before_call = line("x", "old", (0.3, 0.5), (0.6, 0.5));
+        let repointed = line("x", "new", (0.3, 0.5), (0.6, 0.5));
+        let mut redrawn = repointed.clone();
+        redrawn["pts"] = json!([0.45, 0.05, 0.5, 0.45, 0.4, 0.5]);
+        let guard = |original: &Value| {
+            let e = |v: &Value, old: &Value| E {
+                orig: v["id"].as_str().map(String::from),
+                old: Some(old.to_string()),
+                v: v.clone(),
+                dirty: false,
+                dead: false,
+                placed: false,
+            };
+            let mut c = Ctx {
+                es: crowd
+                    .iter()
+                    .map(|v| e(v, v))
+                    .chain([e(&redrawn, original)])
+                    .collect(),
+                nonce: "n".into(),
+                k: 0,
+                routes: Vec::new(),
+                orders: Vec::new(),
+                auto: true,
+                forced: Default::default(),
+            };
+            let snap: Vec<(Value, bool)> = crowd
+                .iter()
+                .chain([&repointed])
+                .map(|v| (v.clone(), false))
+                .collect();
+            keep_reroute_honest(&mut c, &snap);
+            c.es[crowd.len()].v.clone()
+        };
+        // its ends are where they were before the call: the guard may take the route back
+        assert_eq!(guard(&repointed), repointed);
+        // the call moved an end: the arrow follows it, whatever it crosses
+        assert_eq!(guard(&before_call), redrawn);
+    }
+
+    #[test]
+    fn the_last_route_asked_for_in_a_call_is_the_one_drawn() {
+        let drawn = |routes: &[&str]| {
+            let mut ops = vec![
+                json!({"op":"add_shape","name":"s","x":0.1,"y":0.1}),
+                json!({"op":"add_shape","name":"t","x":0.6,"y":0.4}),
+                json!({"op":"add_line","from":"s","to":"t"}),
+            ];
+            ops.extend(
+                routes
+                    .iter()
+                    .map(|r| json!({"op":"set_style","id":"s>t","style":{"route":r}})),
+            );
+            let p = run(Value::Array(ops)).expect("planned");
+            let line = p.frames.iter().find(|f| f["sh"]["k"] == "line").unwrap();
+            (line["sh"]["rt"].clone(), line["sh"]["w"].clone())
+        };
+        assert_eq!(drawn(&["elbow", "straight"]), (Value::Null, Value::Null));
+        // asked twice, it is still one arrow: not two runs pulled apart
+        assert_eq!(drawn(&["elbow", "elbow"]), drawn(&["elbow"]));
+    }
+
+    #[test]
     fn order_moves_items_in_the_stack_and_stores_them_again_in_that_order() {
         let ids = |p: &Plan| -> Vec<String> {
             p.frames
@@ -2927,6 +3062,15 @@ mod tests {
             "already in front: nothing changed"
         );
         assert!(go("sideways", &a).is_err());
+        // a second order op means its own item, not whatever now stands where that item was
+        let two = plan(
+            &items,
+            &json!([{"op":"order","id":a,"to":"front"},{"op":"order","id":items[1].id,"to":"front"}]),
+            "z",
+            &Last::default(),
+            true,
+        );
+        assert_eq!(ids(&two.unwrap()), ["c", "a", "b"]);
     }
 
     #[test]
