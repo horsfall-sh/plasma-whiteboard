@@ -74,6 +74,11 @@ export tools. Changes are saved a moment after you stop; `wb_save` saves at once
   restart the MCP server (`/mcp` reconnect).
 - The `crosses_page_line` lint is off; `set_board {lint_page_lines: true}` turns it on for a board.
 
+- `wb_guide {use_case?}` returns the guidance for one use case whole, and without `use_case` the list of them.
+  It needs no open board. With `fit: "content"` `wb_render` crops to what is drawn and writes `exports/NAME.png`;
+  with that or `width_in` (inches) it also says how tall the picture is and how small its smallest text is on a
+  page that wide.
+
 ### How to get a clean diagram
 
 1. Start from the page bounds; leave the top free for frame titles.

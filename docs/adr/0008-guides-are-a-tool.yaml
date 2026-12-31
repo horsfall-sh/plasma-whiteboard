@@ -1,0 +1,33 @@
+status: accepted
+id: 0008
+title: The guidance for a use case is a tool the agent calls, not more server instructions
+context: >
+  A client may pass on only the first 4096 characters of the server instructions, and ours were
+  longer: the six steps for a clean diagram were cut off. A tool result arrives whole.
+decision:
+  text: >
+    wb_guide, on both kinds of board and with no board open: without use_case it lists the use
+    cases, one line on when to take each; with use_case it returns that guide whole. One file per
+    guide under relay/guides, built into the program, so a new use case is one new file. The
+    hosted server answers it before a caller is let in, as it does tools/list: the text is public
+    and holds nothing of any board. A guide file names
+    no tool that one kind of board lacks; on this computer's boards the program adds one line naming
+    the render tool after a guide that draws.
+  instructions: >
+    Under 4096 characters for both kinds of board, with wb_guide named in the first three lines;
+    a test fails when they grow past it. wb_diagram, wb_ribbon and wb_render each point to their
+    guide.
+  page: >
+    wb_render takes fit: "content" (cropped to what is drawn, plain file name) and width_in, and
+    answers with the height in inches and the smallest text in points at that width. It warns
+    above 9 inches and under 8 points. Calls without them answer as before.
+  writing: >
+    The writing guide is our own words after Strunk, The Elements of Style (1918, public domain),
+    with rules for labels and a list of what an edit never changes.
+  undo: >
+    set_text then undo gives the item a new stroke id, on the layer of whoever undid it. This is
+    kept: a stroke id is never used twice, and a new stroke is drawn on its sender's layer. The
+    name an agent knows the item by holds. A test pins it.
+consequences:
+  - An agent that does not call wb_guide is told less than before, since the six steps moved out of the instructions.
+  - Each guide stays within one screen; a test fails at more than 4096 characters.

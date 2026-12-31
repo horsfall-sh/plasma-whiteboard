@@ -136,6 +136,65 @@ fn png_with(
     Ok((bytes, pw, ph))
 }
 
+/// A page holds a picture this tall with little room left for words.
+const PAGE_TALL_IN: f64 = 9.0;
+
+/// What the picture of `svg` (the `view` box of it, else all of it) is like on paper at
+/// `width_in` inches wide: its height, its smallest text, and a warning for each that is off.
+pub fn page_note(svg: &str, view: Option<[f64; 4]>, width_in: f64) -> String {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let a = tag.find(name)? + name.len();
+        tag[a..].split('"').next().map(String::from)
+    };
+    let own = || -> Option<[f64; 4]> {
+        let v: Vec<f64> = attr(svg, "viewBox=\"")?
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        v.try_into().ok()
+    };
+    let Some([x, y, w, h]) = view.or_else(own).filter(|v| v[2] > 0.0 && v[3] > 0.0) else {
+        return "its size on a page could not be measured".into();
+    };
+    let smallest = svg
+        .split("<text ")
+        .skip(1)
+        .filter_map(|t| {
+            let (tag, rest) = t.split_once('>')?;
+            if rest.split("</text>").next()?.trim().is_empty() {
+                return None;
+            }
+            let at = |name: &str| attr(tag, name)?.parse::<f64>().ok();
+            let (tx, ty) = (at("x=\"")?, at("y=\"")?);
+            if tx < x || tx > x + w || ty < y || ty > y + h {
+                return None;
+            }
+            attr(tag, "style=\"font:")?
+                .split_whitespace()
+                .find_map(|s| s.strip_suffix("px")?.parse::<f64>().ok())
+        })
+        .fold(None, |a: Option<f64>, s| Some(a.map_or(s, |a| a.min(s))));
+    let tall = width_in * h / w;
+    let pt = smallest.map(|s| crate::ribbon::print_pt(s, w, width_in * 72.0));
+    let mut said = format!("on a page {width_in} in wide it is {tall:.1} in tall");
+    match pt {
+        Some(pt) => said.push_str(&format!(", its smallest text {pt:.1} pt")),
+        None => said.push_str(", with no text"),
+    }
+    if tall > PAGE_TALL_IN {
+        said.push_str(&format!(
+            ". WARNING: taller than {PAGE_TALL_IN} in; lay it out wider or split it"
+        ));
+    }
+    if pt.is_some_and(|p| p < crate::ribbon::PRINT_PT) {
+        said.push_str(&format!(
+            ". WARNING: text under {} pt is hard to read on paper: use larger text or a narrower picture",
+            crate::ribbon::PRINT_PT
+        ));
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +211,39 @@ mod tests {
         assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
         let p = tiny_skia::Pixmap::decode_png(b).unwrap();
         (p.width(), p.height(), p.data().to_vec())
+    }
+
+    #[test]
+    fn the_size_on_a_page_and_its_warnings() {
+        let text = |x: u32, px: u32, t: &str| {
+            format!("<text x=\"{x}\" y=\"50\" style=\"font:bold {px}px Roboto\">{t}</text>\n")
+        };
+        // 400 px wide at 6.5 in: 12 px is 14.0 pt, and 200 px tall is 3.25 in
+        let s = svg(&text(50, 12, "a"));
+        assert_eq!(
+            page_note(&s, None, 6.5),
+            "on a page 6.5 in wide it is 3.2 in tall, its smallest text 14.0 pt"
+        );
+        // the smallest text counts; an empty line and text outside the view do not
+        let s = svg(&[
+            text(50, 12, "a"),
+            text(60, 6, "b"),
+            text(70, 1, " "),
+            text(900, 2, "c"),
+        ]
+        .concat());
+        let said = page_note(&s, None, 6.5);
+        assert!(
+            said.contains("7.0 pt") && said.contains("WARNING: text under 8 pt"),
+            "{said}"
+        );
+        assert!(!said.contains("taller"), "{said}");
+        let said = page_note(&s, Some([0.0, 0.0, 100.0, 200.0]), 6.5);
+        assert!(
+            said.contains("13.0 in tall") && said.contains("WARNING: taller than 9 in"),
+            "{said}"
+        );
+        assert!(page_note(&svg(""), None, 6.5).ends_with("with no text"));
     }
 
     #[test]

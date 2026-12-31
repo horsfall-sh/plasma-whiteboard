@@ -152,7 +152,7 @@ fn tools() -> Value {
         }}
     },{
         "name":"wb_diagram",
-        "description":"Draw a whole diagram in one call (tips: server instructions). Use Mermaid for a diagram: give mermaid, a flowchart (TD|LR|BT|RL; A[t] A(t) A([t]) A[(t)] A{t} A{{t}} A[/t/]; --> --- -.-> ==> <--> with |t|; A & B; subgraph) or sequenceDiagram (participant, actor, ->> -->> -> -->, Note, activate, alt, opt, loop, par); other lines are refused. Or place boxes yourself: nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised); colours?: {meaning: colour} (draws a small key). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (whole board: fault counts and ids, `clean`, `readability`; see wb_read) and `notes` when something asked for could not be done. LIMITS (page, names, text, counts): see wb_read.",
+        "description":"Draw a whole diagram in one call. For a clean layout, read wb_guide {use_case: \"architecture\"} first. Use Mermaid for a diagram: give mermaid, a flowchart (TD|LR|BT|RL; A[t] A(t) A([t]) A[(t)] A{t} A{{t}} A[/t/]; --> --- -.-> ==> <--> with |t|; A & B; subgraph) or sequenceDiagram (participant, actor, ->> -->> -> -->, Note, activate, alt, opt, loop, par); other lines are refused. Or place boxes yourself: nodes: [{name, text?, shape?: rect|rrect|ellipse|tri|cylinder|diamond|hexagon|parallelogram|document|frame|text (free text: no outline, takes no arrow), x?, y?, w?, h?, group?, level_with?, emphasis?, style?}]; edges: [{from, to, name?, label?, dir?: forward|back|both|none, from_side?, to_side?, label_side?, label_at?: start|end, emphasis?, style?}] (from and to are node names of this call; name is the arrow's id from then on, unique on the board; from_side and to_side: top|right|bottom|left, pinned; label_side: above|below|left|right of the line; emphasis: true marks the main path in safe-blue); direction?: right|down; origin?: {x,y} (start corner); align?: partners|none (default none; partners lines each arrow's ends up where its two shapes overlap); group_frames?: true (a frame per group; ignores align, level_with); groups?: {group: frame title} (else the group, _ as space, capitalised); colours?: {meaning: colour} (draws a small key). Without x and y the nodes are laid out for you. With x and y on a node (its top-left, page units; w and h its size) you place it yourself: give every node its box and the arrows route themselves, so a planned board is one call (when every node has x and y the fit check is skipped; w up to 3, h up to 1.6875; a node past the page is refused by name). level_with names another node of the call to line up with. Long box text: style wrap true (the shape grows taller). style keys are those of wb_edit and may also be written directly on the node or edge. Returns the node names drawn, `edges` ([{from, to, id, name, label_box}]), `quality` (whole board: fault counts and ids, `clean`, `readability`; see wb_read) and `notes` when something asked for could not be done. LIMITS (page, names, text, counts): see wb_read.",
         "inputSchema":{"type":"object","properties":{
             "mermaid":{"type":"string","maxLength":64000},
             "align":{"type":"string"},
@@ -201,7 +201,7 @@ fn tools() -> Value {
         },"required":["handle","label"]}
     },{
         "name":"wb_ribbon",
-        "description":"Draw a ribbon chart (rows flowing through 2-6 ordered stages) in one call, as one undo step. name (1-24 letters, digits, - or _) is the chart: a repeat call with the same name redraws it in place. stages: [{key, label?, note?, order?: auto|[values]}]; rows: [{<stage key>: value, ..}] up to 600; mark: lines (one per row, up to 230, default to 150 rows) | bands (flows merged, sized by the weight field; default above 150 rows or when weight is given); color_by: a stage key with colors {value: #rrggbb}; weight: row field for bands; direction: down|right; title?, footer?. Boxes sort by weight and are ordered to cut crossings unless the stage gives order; one text size per stage; labels hold a value and its count. Returns boxes, totals, crossings, items_added, quality and `checks` (ribbon_total, ribbon_merge, ribbon_order, row_text_size, print_text) found at draw time.",
+        "description":"Draw a ribbon chart (rows flowing through 2-6 ordered stages) in one call, as one undo step. name (1-24 letters, digits, - or _) is the chart: a repeat call with the same name redraws it in place. Read wb_guide {use_case: \"ribbon\"} before the first chart. stages: [{key, label?, note?, order?: auto|[values]}]; rows: [{<stage key>: value, ..}] up to 600; mark: lines (one per row, up to 230, default to 150 rows) | bands (flows merged, sized by the weight field; default above 150 rows or when weight is given); color_by: a stage key with colors {value: #rrggbb}; weight: row field for bands; direction: down|right; title?, footer?. Boxes sort by weight and are ordered to cut crossings unless the stage gives order; one text size per stage; labels hold a value and its count. Returns boxes, totals, crossings, items_added, quality and `checks` (ribbon_total, ribbon_merge, ribbon_order, row_text_size, print_text) found at draw time.",
         "inputSchema":{"type":"object","properties":{
             "name":{"type":"string"},"title":{"type":"string"},"footer":{"type":"string"},
             "color_by":{"type":"string"},"colors":{"type":"object"},"weight":{"type":"string"},
@@ -209,6 +209,12 @@ fn tools() -> Value {
             "stages":{"type":"array","minItems":2,"maxItems":6,"items":{"type":"object"}},
             "rows":{"type":"array","maxItems":600,"items":{"type":"object"}}
         },"required":["name","stages","rows"]}
+    },{
+        "name":"wb_guide",
+        "description":"Guidance for what you are about to make. With no argument: the use cases, one line each on when to take it. With use_case: that guide, whole. Read the one that fits before you draw, and the writing guide before you word titles and labels.",
+        "inputSchema":{"type":"object","properties":{
+            "use_case":{"type":"string"}
+        }}
     }]})
 }
 
@@ -252,6 +258,16 @@ pub async fn answer(
         "tools/call" => {
             let p = req.get("params");
             let name = p.and_then(|p| p.get("name")).and_then(Value::as_str);
+            if name == Some("wb_guide") {
+                // Fixed text, like the instructions: no session is needed for it.
+                let use_case = p
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(|a| a.get("use_case"));
+                return Some(match crate::guides::answer(use_case) {
+                    Ok(said) => text(id, &said, false),
+                    Err(why) => text(id, &why, true),
+                });
+            }
             if name == Some("wb_read") {
                 let Some((room, secret)) = session(rooms, secret).await else {
                     return Some(text(id, NOPE, true));
@@ -524,6 +540,25 @@ mod tests {
             let name = format!("wb_{}", &rest[..end.unwrap_or(rest.len())]);
             assert!(listed.contains(&name.as_str()), "{name}");
         }
+        // and so is every tool a guide names
+        for (guide, text) in crate::guides::GUIDES {
+            for rest in text.split("wb_").skip(1) {
+                let end = rest.find(|c: char| !c.is_ascii_lowercase() && c != '_');
+                let name = format!("wb_{}", &rest[..end.unwrap_or(rest.len())]);
+                assert!(listed.contains(&name.as_str()), "{guide}: {name}");
+            }
+        }
+        // a guide needs no session
+        let v = a(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"wb_guide","arguments":{"use_case":"writing"}}}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["result"]["isError"], false);
+        assert_eq!(
+            v["result"]["content"][0]["text"],
+            crate::guides::answer(Some(&serde_json::json!("writing"))).unwrap()
+        );
         let v = a(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, None).unwrap();
         assert_eq!(v["result"]["tools"][3]["name"], "wb_edit");
         assert_eq!(v["result"]["tools"][4]["name"], "wb_export");

@@ -3589,6 +3589,139 @@ mod bridge_tests {
         s.stop().await;
     }
 
+    #[tokio::test]
+    async fn wb_guide_answers_with_no_board_open() {
+        let root = store_dir("guide");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("guide"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        let tools = b
+            .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await
+            .unwrap();
+        assert!(tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "wb_guide"));
+        let (t, bad) = tool(&mut b, "wb_guide", json!({})).await;
+        assert!(!bad && t.contains("- document: "), "{t}");
+        let (t, bad) = tool(&mut b, "wb_guide", json!({"use_case":"document"})).await;
+        assert!(!bad && t.starts_with("# document: "), "{t}");
+        assert!(t.contains("wb_render"), "{t}");
+        let (t, bad) = tool(&mut b, "wb_guide", json!({"use_case":"nope"})).await;
+        assert!(bad && t.contains("ribbon"), "{t}");
+        s.stop().await;
+    }
+
+    #[tokio::test]
+    async fn wb_render_fit_content_says_how_the_picture_sits_on_a_page() {
+        let root = store_dir("renderfit");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("renderfit"))).await;
+        let mut b = bridge(&dirs, &s, "claude-test");
+        tool(&mut b, "wb_create", json!({"name":"fit"})).await;
+        tool(&mut b, "wb_diagram", draw()).await;
+        let line = |r: &Value| {
+            r["result"]["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let r = render(&mut b, json!({"fit":"content"})).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let (_, _, bytes) = png_size(&r);
+        let said = line(&r);
+        assert!(
+            said.contains("exports/fit.png;")
+                && said.contains("on a page 6.5 in wide it is ")
+                && said.contains("its smallest text "),
+            "{said}"
+        );
+        assert_eq!(std::fs::read(root.join("exports/fit.png")).unwrap(), bytes);
+        // the same picture an inch wide is too small to read
+        let said = line(&render(&mut b, json!({"fit":"content","width_in":1.0})).await);
+        assert!(
+            said.contains("on a page 1 in wide") && said.contains("WARNING: text under 8 pt"),
+            "{said}"
+        );
+        // a call of before answers as before
+        let said = line(&render(&mut b, json!({})).await);
+        assert!(!said.contains("on a page"), "{said}");
+        for a in [
+            json!({"fit":"page"}),
+            json!({"fit":"content","region":{"x":0,"y":0,"w":1,"h":1}}),
+            json!({"fit":"content","ids":["a"]}),
+            json!({"width_in":0}),
+            json!({"width_in":"6"}),
+        ] {
+            assert_eq!(
+                render(&mut b, a.clone()).await["result"]["isError"],
+                true,
+                "{a}"
+            );
+        }
+        s.stop().await;
+    }
+
+    /// A label changed on a board someone else drew, and the change undone: the text is back and
+    /// the name an agent knows holds, but the stroke has a new id (none is used twice) and now
+    /// counts as the editor's.
+    #[tokio::test]
+    async fn an_undone_set_text_is_a_new_stroke_on_the_editors_layer() {
+        let root = store_dir("textundo");
+        let dirs = Dirs::prepare(&root).unwrap();
+        let s = start_with(local_cfg(&temp_db("textundo"))).await;
+        let mut a = bridge(&dirs, &s, "claude-one");
+        tool(&mut a, "wb_create", json!({"name":"gen"})).await;
+        let (t, bad) = tool(&mut a, "wb_diagram", draw()).await;
+        assert!(!bad, "{t}");
+        let file = root.join("boards/gen.wb.json");
+        // the live stroke labelled Alpha, in the saved file
+        let saved = || -> Value {
+            let doc: Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            doc["strokes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| {
+                    let sh = r["sh"].as_str().and_then(|t| serde_json::from_str(t).ok());
+                    r["state"] == 0 && sh.unwrap_or_else(|| r["sh"].clone())["l"] == "Alpha"
+                })
+                .unwrap_or_else(|| panic!("no Alpha: {doc}"))
+                .clone()
+        };
+        let known = |r: &Value| {
+            let sh: Value = match r["sh"].as_str() {
+                Some(t) => serde_json::from_str(t).unwrap(),
+                None => r["sh"].clone(),
+            };
+            sh["rf"].as_str().or(r["id"].as_str()).unwrap().to_string()
+        };
+        let (t, bad) = tool(&mut a, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        let before = saved();
+        // the board was drawn by someone else: the editor has a key, so a layer, of its own
+        std::fs::remove_file(root.join("secrets/gen.agent")).unwrap();
+        let mut b = bridge(&dirs, &s, "claude-two");
+        tool(&mut b, "wb_open", json!({"name":"gen"})).await;
+        for ops in [
+            json!([{"op":"set_text","id":"a","text":"Changed"}]),
+            json!([{"op":"undo"}]),
+        ] {
+            let (t, bad) = tool(&mut b, "wb_edit", json!({"ops":ops})).await;
+            assert!(!bad, "{t}");
+        }
+        let (t, bad) = tool(&mut a, "wb_save", json!({})).await;
+        assert!(!bad, "{t}");
+        let after = saved();
+        assert_eq!(known(&after), known(&before));
+        assert_ne!(after["id"], before["id"]);
+        assert_ne!(after["layer"], before["layer"], "{before} {after}");
+        s.stop().await;
+    }
+
     /// The whole MCP answer of `wb_render`: image content first (base64 PNG), then one text line.
     async fn render(b: &mut Bridge, args: Value) -> Value {
         b.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wb_render","arguments":args}}))

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.27 (guides for agents)
+
+- `wb_guide`: an agent can ask for the guidance for its use case and get all of it (a picture for a document,
+  a ribbon chart, an architecture diagram, the words on and around a picture).
+- The server instructions are shorter, so that a client that cuts long instructions passes them on whole.
+- `wb_render {fit: "content", width_in}`: a picture cropped to what is drawn, with its height and smallest text
+  on a page of that width, and a warning when it is too tall or too small to read.
+
 ## v0.5.26 (licence notices)
 
 - The program now carries the notices its fonts and crates ask for: `/NOTICE`, `/DEJAVU-LICENSE.txt` and

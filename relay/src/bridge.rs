@@ -52,6 +52,9 @@ fn identity(doc: &Value, name: &str) -> Result<bool, String> {
     }
 }
 
+/// Added to a guide that draws, on this computer's boards.
+const RENDER_LINE: &str = "\nTo render the open board to a picture: wb_render {fit: \"content\", width_in: 6.5, scale: 2}. It reports the height in inches and the smallest text in points.\n";
+
 /// The one writer of a board's file: an advisory lock on `secrets/<name>.writer`, held for as
 /// long as the bridge has the board open. The system drops it when the process ends, so a
 /// crash leaves no stale lock.
@@ -605,7 +608,7 @@ fn local_tools() -> Vec<Value> {
         json!({"name":"wb_create","description":"Make a new board and open it. You are signed in: no code or key is needed. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_open","description":"Open a board you made before (by name). Always returns the link of the LIVE board; loads it from its saved file only if the relay lost it. Returns a link to open it in a browser.","inputSchema":name}),
         json!({"name":"wb_save","description":"Write the open board to its file under the data folder's boards/ now and return the absolute path. Call this before you end a task.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"wb_render","description":"Look at a board (default the open one; board: NAME renders another board that is on the relay without switching to it; a board that is only a saved file needs wb_open first): render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also saved as a file, exports/NAME.png (the line says where): file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. A render of a region or of ids with file: NAME is written to exports/NAME-region.png, so it never replaces the full picture saved as NAME.png. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to render, default the open one; a board on the relay works without opening it, a saved file only needs wb_open first"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
+        json!({"name":"wb_render","description":"Look at a board (default the open one; board: NAME renders another board that is on the relay without switching to it; a board that is only a saved file needs wb_open first): render it to a PNG and get the picture back as an image (plus a line with its pixel size and the saved path), from the same SVG wb_export writes. Use it after a big edit to check what a person will see. For a picture that will sit in a document, read wb_guide {use_case: \"document\"} before you draw. fit: \"content\" crops to what is drawn with a small margin and saves under the plain name (not with region or ids); width_in is the width of the picture on the page in inches (6.5 with fit): the answer then gives its height in inches and its smallest text in points, and warns above 9 in or under 8 pt. region: {x, y, w, h} in board units (the page is x -1..2, y -0.5625..1.125) renders just that part; ids: [item ids] renders the box around those items with a small margin (give region or ids, not both). scale: output px per SVG px (1 = a 1000 px wide page unit; default 1); max_px caps the long side (an integer 16 to 4000, default 1600), so a big board never returns a huge image; ids takes at most 200. The PNG is also saved as a file, exports/NAME.png (the line says where): file: NAME (1 to 40 letters, digits, - or _) replaces one stable file, else a new numbered file is added. A render of a region or of ids with file: NAME is written to exports/NAME-region.png, so it never replaces the full picture saved as NAME.png. Local whiteboard only.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to render, default the open one; a board on the relay works without opening it, a saved file only needs wb_open first"},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}}},"ids":{"type":"array","items":{"type":"string"},"maxItems":200},"scale":{"type":"number"},"max_px":{"type":"integer"},"fit":{"type":"string","enum":["content"]},"width_in":{"type":"number"},"file":{"type":"string","description":"stable file name, replaced on each render"}}}}),
         json!({"name":"wb_snapshot","description":"Keep a board as it is now under a name (1 to 40 letters, digits, - or _), so you or the person can come back to it. Named snapshots are never removed. board: any board name, no wb_open needed; all: true snapshots every board in one call (one line per board). The state kept is the live board (unsaved changes included) when it is open or still on the relay, else the saved file. The bridge also keeps an automatic snapshot before every wb_diagram, wb_edit and wb_import call and before any overwrite of the board file (the newest 50 per board), labelled with who made the change (claude or page) and what.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to keep, default the open one. Any named board works without opening it: its live copy if the relay holds it, else its saved file"},"name":{"type":"string"},"all":{"type":"boolean","description":"true keeps every board under this name in one call (leave board out)"}},"required":["name"]}}),
         json!({"name":"wb_history","description":"List a board's snapshots (id, time, who, what, name, item count), oldest first. diff: {from, to} (snapshot ids or names; 'current' = the saved file on disk, 'live' = the board as it is on the relay now, unsaved changes included; to defaults to 'current') returns the items added, removed and changed between two versions, all as stroke ids (changes.names gives the shape name or reference of each id). board: any board name, default the open one. Snapshots live in <data folder>/history/<board>/.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board whose history to read, default the open one; no wb_open needed"},"diff":{"type":"object","properties":{"from":{},"to":{}}}}}}),
         json!({"name":"wb_restore","description":"Bring an earlier version of a board back (default the open one; board names another, no wb_open needed): id is a snapshot id or name from wb_history. The version it replaces is kept first as a snapshot, and the old content is put back on the live board in place, so nothing is lost. The live link does not change and open browser tabs update.","inputSchema":{"type":"object","properties":{"board":{"type":"string","description":"optional; the board to restore, default the open one; any named board works, the open board is put back afterwards"},"id":{}},"required":["id"]}}),
@@ -1424,6 +1427,24 @@ impl Bridge {
     }
 
     async fn call(&mut self, id: &Value, req: &Value) -> Value {
+        // A guide needs no board and no relay.
+        if req.pointer("/params/name").and_then(Value::as_str) == Some("wb_guide") {
+            let use_case = req.pointer("/params/arguments/use_case");
+            return match crate::guides::answer(use_case) {
+                Ok(mut t) => {
+                    // named here only: the guide files also go to boards with no such tool
+                    let draws = ["architecture", "document", "ribbon"];
+                    if use_case
+                        .and_then(Value::as_str)
+                        .is_some_and(|u| draws.contains(&u))
+                    {
+                        t.push_str(RENDER_LINE);
+                    }
+                    said(id, &t, false)
+                }
+                Err(why) => said(id, &why, true),
+            };
+        }
         if let Err(e) = self.fresh().await {
             return said(
                 id,
@@ -1613,6 +1634,21 @@ impl Bridge {
         if region.is_some() && !ids.is_empty() {
             return bad("give region or ids, not both");
         }
+        let fit = match a.get("fit").filter(|v| !v.is_null()) {
+            None => false,
+            Some(v) if v == "content" => true,
+            Some(_) => return bad("fit: only \"content\""),
+        };
+        if fit && (region.is_some() || !ids.is_empty()) {
+            return bad("fit crops to all that is drawn: give fit, region or ids, one of them");
+        }
+        let width_in = match a.get("width_in").filter(|v| !v.is_null()) {
+            None => fit.then_some(6.5),
+            Some(v) => match v.as_f64() {
+                Some(w) if (1.0..=100.0).contains(&w) => Some(w),
+                _ => return bad("width_in: the width on the page in inches, 1 to 100"),
+            },
+        };
         let scale = match a.get("scale").filter(|v| !v.is_null()) {
             None => None,
             Some(v) => match v.as_f64() {
@@ -1670,6 +1706,9 @@ impl Bridge {
         };
         let zoomed = region.is_some() || !ids.is_empty();
         let view = region.or(view);
+        let page = width_in.map(|w| crate::render::page_note(&svg, view, w));
+        // the whole picture, cropped to what is drawn, keeps one plain name
+        let stable = stable.or(fit.then_some(name.as_str()));
         let out =
             tokio::task::spawn_blocking(move || crate::render::png(&svg, view, scale, max_px))
                 .await
@@ -1706,10 +1745,13 @@ impl Bridge {
                     .map(|()| to)
             }
         };
-        let note = match written {
+        let mut note = match written {
             Ok(p) => format!("rendered {w}x{h} px PNG, saved to {}", p.display()),
             Err(e) => format!("rendered {w}x{h} px PNG, could not write the file: {e}"),
         };
+        if let Some(page) = page {
+            note = format!("{note}; {page}");
+        }
         ok(
             id,
             json!({"content":[

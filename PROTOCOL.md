@@ -203,7 +203,8 @@ Tools: `wb_read` (items of **all layers**, the people's and other agents' as wel
 (Mermaid text, or nodes and edges, laid out in one atomic batch, 200 nodes and 400 edges at most;
 what is read of Mermaid is in [docs/mermaid.md](docs/mermaid.md)), `wb_import` (the same), `wb_edit`
 (up to 100 ops on the agent's own items only, all or nothing, with `undo` of the last edit),
-`wb_export` (the board as one SVG, no script, no link, or as Mermaid text), `wb_join`. An agent
+`wb_export` (the board as one SVG, no script, no link, or as Mermaid text), `wb_join`, `wb_guide`
+(the guidance for one use case; it needs no board and no session). An agent
 draws on its own layer through the same checks as a person (the `x` batch and its limits) and shows
 as a named, coloured cursor (`cu`). Every refusal of a caller who is not let in is the same text,
 `not available`.

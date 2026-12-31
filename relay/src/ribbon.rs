@@ -29,7 +29,7 @@ const SIZE_TARGET: f64 = 0.017;
 const SIZE_FLOOR: f64 = 0.012;
 const SIZE_WARN: f64 = 0.014;
 const MERGE_GAP: f64 = 0.003;
-const PRINT_PT: f64 = 8.0;
+pub(crate) const PRINT_PT: f64 = 8.0;
 const PAGE_IN_PT: f64 = 468.0; // 6.5 inches
 const KEYS: [&str; 10] = [
     "name",
@@ -91,6 +91,12 @@ fn opt_text(o: &Map<String, Value>, k: &str, max: usize) -> Result<Option<String
         }
         _ => Err(format!("{k}: give text of 1 to {max} characters")),
     }
+}
+
+/// The size on paper, in points, of text of size `size` in a picture `width` wide (same units)
+/// that is printed `page_pt` points wide.
+pub(crate) fn print_pt(size: f64, width: f64, page_pt: f64) -> f64 {
+    size * page_pt / width
 }
 
 fn hex(s: &str) -> bool {
@@ -781,7 +787,7 @@ pub fn build(a: &Value) -> Result<Built, String> {
         }
     }
     let smallest = sizes.iter().cloned().fold(f64::MAX, f64::min);
-    let pt = smallest * PAGE_IN_PT / chart_len.max(0.1);
+    let pt = print_pt(smallest, chart_len.max(0.1), PAGE_IN_PT);
     if pt < PRINT_PT {
         warns.push(json!({"check":"print_text","detail":format!(
             "the smallest text is {pt:.1} pt on a page 6.5 inches wide, below {PRINT_PT}; a chart {chart_len:.2} wide shrinks it")}));

@@ -7,6 +7,7 @@ pub mod db;
 pub mod diagram;
 pub mod edit;
 pub mod geomlint;
+pub mod guides;
 pub mod history;
 pub mod import;
 pub mod instructions;
@@ -139,7 +140,7 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release: `--version` prints it and the about panel in `web/index.html` shows it (a test
 /// keeps the two equal).
-pub const RELEASE: &str = "0.5.26";
+pub const RELEASE: &str = "0.5.27";
 
 /// The licence and notice texts built into every program: (file name, text). The relay serves each
 /// at `/<file name>` and `wb-relay --licenses` prints them.
@@ -1770,6 +1771,17 @@ mod about_tests {
             ok.status.success(),
             "{}",
             String::from_utf8_lossy(&ok.stderr)
+        );
+        // Image recipes kept outside this repository copy these paths and no others, and
+        // editing TAR_PATHS does not change them: an embedded file must sit under one.
+        const IMAGE_PATHS: [&str; 7] = [
+            "relay", "web", "page", "smooth", "crumple", "LICENSE", "NOTICE",
+        ];
+        let image = run(&IMAGE_PATHS);
+        assert!(
+            image.status.success(),
+            "an image build would not copy it: {}",
+            String::from_utf8_lossy(&image.stderr)
         );
         // The guard bites: without LICENSE in the list it fails.
         let short: Vec<&str> = list.iter().copied().filter(|p| *p != "LICENSE").collect();

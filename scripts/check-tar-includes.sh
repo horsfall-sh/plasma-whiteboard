@@ -2,7 +2,7 @@
 # Fails when a non-test include_bytes!/include_str! in the shipped crates reaches a path
 # outside the directories the `make linux` Docker context tars (TAR_PATHS, passed as args).
 # Sees only literal include_bytes!/include_str! (not include!, #[path], concat!/env! forms or
-# build.rs); the project uses none of those. Test-only code (from the first column-0 #[cfg(test)] mod on) is skipped: release builds never
+# build.rs). The one such use is relay/build.rs, which embeds relay/guides/: inside relay. Test-only code (from the first column-0 #[cfg(test)] mod on) is skipped: release builds never
 # compile it. Usage: sh scripts/check-tar-includes.sh relay web page ... LICENSE NOTICE
 set -eu
 fail=0; n=0
