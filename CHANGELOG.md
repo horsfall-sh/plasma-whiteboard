@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.26 (licence notices)
+
+- The program now carries the notices its fonts and crates ask for: `/NOTICE`, `/DEJAVU-LICENSE.txt` and
+  `/THIRD-PARTY-NOTICES.txt`, linked from the About panel, and `wb-relay --licenses` prints them with the licence.
+- The notice names both font copyright holders, and the lab image holds the texts under `/licenses/`.
+
 ## v0.5.25 (A-301: nothing drawn is lost without a word)
 
 - Strokes and imports that have not reached the server yet are kept in the browser, and sent again after you

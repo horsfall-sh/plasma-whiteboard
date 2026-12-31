@@ -8,6 +8,7 @@
 # Mount a volume at /data: the boards database lives there (WB_DB=/data/whiteboard.db).
 FROM scratch
 COPY relay/target-linux/release/wb-relay /wb-relay
+COPY LICENSE NOTICE relay/THIRD-PARTY-NOTICES.txt relay/fonts/DEJAVU-LICENSE.txt /licenses/
 COPY --chown=10001:10001 deploy/lab/data/ /data/
 USER 10001:10001
 ENV WB_ADDR=0.0.0.0:8787 \

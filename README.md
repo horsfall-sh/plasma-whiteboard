@@ -225,6 +225,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only), from v0.5.10. See `
 Versions up to and including v0.5.9 were released under Apache-2.0. If you run a modified copy as a
 network service, section 13 of the AGPL asks you to offer its users the source; the board page has an
 info icon with a Source link, and the relay serves the licence at `/LICENSE`.
+The fonts and crates built into the program keep their own licences: `/DEJAVU-LICENSE.txt` and
+`/THIRD-PARTY-NOTICES.txt`, also printed by `wb-relay --licenses`.
 Commercial licences are available from the copyright holder.
 
 Author: James Horsfall. Copyright 2026 James Horsfall. Contact: james@quixoticv.io.

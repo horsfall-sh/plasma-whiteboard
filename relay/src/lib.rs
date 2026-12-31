@@ -139,10 +139,25 @@ connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; f
 
 /// The release: `--version` prints it and the about panel in `web/index.html` shows it (a test
 /// keeps the two equal).
-pub const RELEASE: &str = "0.5.25";
+pub const RELEASE: &str = "0.5.26";
+
+/// The licence and notice texts built into every program: (file name, text). The relay serves each
+/// at `/<file name>` and `wb-relay --licenses` prints them.
+pub const LICENCES: [(&str, &str); 4] = [
+    ("LICENSE", include_str!("../../LICENSE")),
+    ("NOTICE", include_str!("../../NOTICE")),
+    (
+        "DEJAVU-LICENSE.txt",
+        include_str!("../fonts/DEJAVU-LICENSE.txt"),
+    ),
+    (
+        "THIRD-PARTY-NOTICES.txt",
+        include_str!("../THIRD-PARTY-NOTICES.txt"),
+    ),
+];
 
 fn assets() -> Vec<Asset> {
-    let raw: [(&str, &str, &str, &[u8]); 7] = [
+    let raw: [(&str, &str, &str, &[u8]); 6] = [
         (
             "/",
             "index.html",
@@ -179,16 +194,21 @@ fn assets() -> Vec<Asset> {
             "image/svg+xml",
             include_bytes!("../../web/favicon.svg"),
         ),
-        // A-268: AGPL section 13 asks us to offer the licence to every user of the service.
-        (
-            "/LICENSE",
-            "LICENSE",
-            "text/plain; charset=utf-8",
-            include_bytes!("../../LICENSE"),
-        ),
     ];
+    // A-268: AGPL section 13 asks us to offer the licence to every user of the service; the
+    // fonts and crates built in ask for their notices to go with every copy.
+    let texts = [
+        "/LICENSE",
+        "/NOTICE",
+        "/DEJAVU-LICENSE.txt",
+        "/THIRD-PARTY-NOTICES.txt",
+    ]
+    .into_iter()
+    .zip(LICENCES)
+    .map(|(route, (file, text))| (route, file, "text/plain; charset=utf-8", text.as_bytes()));
     let mut all: Vec<Asset> = raw
         .into_iter()
+        .chain(texts)
         .map(|(route, file, mime, body)| Asset {
             route,
             file,
@@ -1546,6 +1566,9 @@ pub async fn serve(
         .route("/app.css", get(file))
         .route("/favicon.svg", get(file))
         .route("/LICENSE", get(file))
+        .route("/NOTICE", get(file))
+        .route("/DEJAVU-LICENSE.txt", get(file))
+        .route("/THIRD-PARTY-NOTICES.txt", get(file))
         .route(
             "/favicon.ico",
             get(|| async { plain(StatusCode::NO_CONTENT, "") }),
@@ -1628,7 +1651,9 @@ mod about_tests {
         let html = include_str!("../../web/index.html");
         assert!(html.contains(&format!("Whiteboard</b> v{RELEASE}")));
         assert!(html.contains("Licensed under AGPL-3.0-only"));
-        assert!(html.contains("href=\"/LICENSE\""));
+        for (file, _) in LICENCES {
+            assert!(html.contains(&format!("href=\"/{file}\"")), "{file}");
+        }
         assert!(html.contains("https://github.com/horsfall-sh/plasma-whiteboard"));
         assert!(html.contains("Copyright 2026 James Horsfall"));
         // It sits outside the board and needs no script, so nothing is drawn into a board.
@@ -1655,6 +1680,52 @@ mod about_tests {
         ] {
             assert!(toml.contains("license = \"AGPL-3.0-only\""));
         }
+    }
+
+    #[test]
+    fn the_notice_names_both_font_copyright_holders() {
+        let notice = include_str!("../../NOTICE");
+        assert!(notice.contains("Copyright (c) 2003 by Bitstream, Inc."));
+        assert!(notice.contains("Copyright (c) 2006 by Tavmjong Bah"));
+    }
+
+    // A dependency that changes without `python3 scripts/third-party-notices.py` fails here.
+    #[test]
+    fn the_third_party_notices_name_every_crate_the_lock_files_do() {
+        use std::collections::BTreeSet;
+        let mut locked = BTreeSet::new();
+        for lock in [
+            include_str!("../Cargo.lock"),
+            include_str!("../../page/Cargo.lock"),
+        ] {
+            for package in lock.split("[[package]]").skip(1) {
+                let field = |key: &str| {
+                    let line = package.lines().find_map(|l| l.strip_prefix(key));
+                    line.map(|v| v.trim_matches('"').to_string())
+                };
+                if field("source = ").is_some() {
+                    let name = field("name = ").expect("a name");
+                    locked.insert(format!(
+                        "{name} {}",
+                        field("version = ").expect("a version")
+                    ));
+                }
+            }
+        }
+        let text = include_str!("../THIRD-PARTY-NOTICES.txt");
+        let lists = text
+            .split_once("== Crates ==")
+            .and_then(|(_, rest)| rest.split_once("== Licence texts =="))
+            .expect("the two section headings")
+            .0;
+        let listed: BTreeSet<String> = lists
+            .lines()
+            .filter_map(|l| l.strip_prefix("* ").or_else(|| l.strip_prefix("- ")))
+            .map(|l| l.split(" | ").next().unwrap_or(l).to_string())
+            .collect();
+        assert_eq!(listed, locked);
+        // musl's own file, whole: it names parts under other licences.
+        assert!(text.contains("The TRE regular expression implementation"));
     }
 
     // A-249: v0.5.10.1 shipped still saying v0.5.10, because RELEASE was not bumped. The newest

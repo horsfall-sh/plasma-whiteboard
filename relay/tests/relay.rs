@@ -324,6 +324,16 @@ async fn page_and_headers() {
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/plain"));
     assert!(body.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));
+    for (path, words) in [
+        ("/NOTICE", "Tavmjong Bah"),
+        ("/DEJAVU-LICENSE.txt", "Bitstream Vera Fonts Copyright"),
+        ("/THIRD-PARTY-NOTICES.txt", "== Licence texts =="),
+    ] {
+        let (status, head, body) = http(&s.addr, "GET", path).await;
+        assert_eq!(status, 200, "{path}");
+        assert!(head.contains("content-type: text/plain"), "{path}");
+        assert!(body.contains(words), "{path}");
+    }
     assert_eq!(http(&s.addr, "GET", "/nope").await.0, 404);
     assert_eq!(http(&s.addr, "GET", "/api/boards").await.0, 405);
     assert_eq!(http(&s.addr, "GET", "/healthz").await.0, 200);
@@ -4584,4 +4594,19 @@ async fn a_local_board_connects_at_once() {
     }
     drop(idle);
     s.stop().await;
+}
+
+// A program handed out on its own has to be able to show what goes with it.
+#[test]
+fn the_program_prints_every_licence_and_notice() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_wb-relay"))
+        .arg("--licenses")
+        .output()
+        .expect("run wb-relay");
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).expect("text");
+    for (file, body) in wb_relay::LICENCES {
+        assert!(text.contains(&format!("===== {file} =====")), "{file}");
+        assert!(text.contains(body), "{file}");
+    }
 }

@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::PathBuf;
 use wb_relay::{serve, Config};
 
@@ -33,9 +34,19 @@ async fn main() -> std::io::Result<()> {
             println!("wb-relay {}", wb_relay::RELEASE);
             return Ok(());
         }
+        Some("--licenses") => {
+            let mut out = std::io::stdout().lock();
+            for (file, text) in wb_relay::LICENCES {
+                // A closed pipe (`| head`) ends the listing; it is not a failure.
+                if writeln!(out, "===== {file} =====\n\n{text}").is_err() {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         Some(other) => {
             eprintln!("wb-relay: unknown argument {other:?}");
-            eprintln!("usage: wb-relay [--version | local-mcp ... | local-serve [--data DIR]]");
+            eprintln!("usage: wb-relay [--version | --licenses | local-mcp ... | local-serve [--data DIR]]");
             std::process::exit(2);
         }
         None => {}
